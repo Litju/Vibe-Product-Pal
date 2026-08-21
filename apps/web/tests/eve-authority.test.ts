@@ -1,0 +1,366 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import {
+  bindEveSession,
+  eveBindingFor,
+  projectAuthorityService,
+  openWebProject,
+  prototypeApplicationServiceForRequest,
+  resetWebDevelopmentState,
+  resetEveBindings,
+} from '../src/server/services';
+import { executeBoundTool } from '../src/server/eve-tools';
+
+const originalEnvironment = { ...process.env };
+
+afterEach(() => {
+  process.env = { ...originalEnvironment };
+  resetEveBindings();
+});
+
+const binding = (principalSubject: string) => ({
+  projectId: 'project-1',
+  principalSubject,
+  arena: 'Brainstorm' as const,
+  expectedWorkingRevision: 1,
+  messageId: 'message-1',
+  boundAt: '2026-08-12T00:00:00.000Z',
+});
+
+describe('Eve user-principal authority', () => {
+  it('persists and reads a binding through the asynchronous authority seam', async () => {
+    const expected = binding('user-1');
+    await bindEveSession('eve-session-1', expected);
+
+    await expect(eveBindingFor('eve-session-1')).resolves.toEqual(expected);
+  });
+
+  it('pins a browser-bound Eve session to one Better Auth subject', async () => {
+    await bindEveSession('eve-session-1', binding('user-1'));
+    await expect(bindEveSession('eve-session-1', binding('user-2'))).rejects.toThrow(
+      'EVE_SESSION_PRINCIPAL_CONFLICT',
+    );
+  });
+
+  it('rejects a callback whose stamped user principal differs from the binding', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    await bindEveSession('eve-session-1', binding('user-1'));
+    const request = new NextRequest('http://localhost/api/eve/tools', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer callback-test-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        eveSessionId: 'eve-session-1',
+        callId: 'call-1',
+        toolName: 'inspect_workspace',
+        principalType: 'user',
+        principalId: 'user-2',
+        input: {},
+      }),
+    });
+
+    const response = await executeBoundTool(request);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ code: 'CALLBACK_PRINCIPAL_MISMATCH' });
+  });
+
+  it('rejects an empty callback token instead of treating it as configured', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = '';
+    const request = new NextRequest('http://localhost/api/eve/tools', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' },
+    });
+
+    const response = await executeBoundTool(request);
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({ code: 'CALLBACK_UNAUTHORIZED' });
+  });
+
+  it('reuses one Prototype service for a Vercel request OIDC token', () => {
+    const first = prototypeApplicationServiceForRequest('request-oidc-token');
+
+    expect(first).not.toBe(prototypeApplicationServiceForRequest());
+    expect(prototypeApplicationServiceForRequest('request-oidc-token')).toBe(first);
+  });
+
+  it('dispatches the flat prototype_execute task payload from Eve', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    resetWebDevelopmentState();
+    const projectId = 'project-prototype-execute-test';
+    const sessionId = 'eve-prototype-execute-session';
+    const record = await openWebProject(projectId);
+    const executePrototype = vi
+      .spyOn(prototypeApplicationServiceForRequest(), 'executePrototype')
+      .mockResolvedValue({
+        success: true,
+        canonicalRevision: record.project.revision,
+        workingRevision: record.project.arenas.Product.workingRevision,
+        workspaceFingerprint: 'prototype-execute-fingerprint',
+        data: {
+          ok: true,
+          task: 'test',
+          canonicalRevision: record.project.revision,
+          workspaceFingerprint: 'prototype-execute-fingerprint',
+          exitCode: 0,
+          output: 'tests passed',
+          timedOut: false,
+        },
+      });
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Product',
+      expectedWorkingRevision: record.project.arenas.Product.workingRevision,
+      messageId: 'prototype-execute-message',
+      boundAt: '2026-08-12T00:00:00.000Z',
+    });
+
+    const response = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'prototype-execute-call',
+          toolName: 'prototype_execute',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: { task: 'test' },
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ ok: true, data: { exitCode: 0 } });
+    expect(executePrototype).toHaveBeenCalledWith(
+      expect.objectContaining({ task: { task: 'test' } }),
+    );
+    executePrototype.mockRestore();
+  });
+
+  it('returns forbidden for a viewer Eve mutation', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    await bindEveSession('eve-session-1', binding('user-1'));
+    const roleFor = vi.spyOn(projectAuthorityService, 'roleFor').mockResolvedValue('viewer');
+    const request = new NextRequest('http://localhost/api/eve/tools', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer callback-test-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        eveSessionId: 'eve-session-1',
+        callId: 'call-1',
+        toolName: 'brainstorm_update',
+        principalType: 'user',
+        principalId: 'user-1',
+        input: { changes: { field: 'notes', value: 'viewer must not write' } },
+      }),
+    });
+
+    const response = await executeBoundTool(request);
+    roleFor.mockRestore();
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ code: 'PROJECT_WRITE_FORBIDDEN' });
+  });
+
+  it('checkpoints and advances the active arena for an authorized navigation tool', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    resetWebDevelopmentState();
+    const projectId = 'project-navigation-test';
+    const sessionId = 'eve-navigation-session';
+    await openWebProject(projectId);
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Brainstorm',
+      expectedWorkingRevision: 1,
+      messageId: 'navigation-message',
+      boundAt: '2026-08-12T00:00:00.000Z',
+    });
+
+    const mutation = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'call-brainstorm',
+          toolName: 'brainstorm_update',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: { changes: { field: 'audience', value: 'forensic QA teams' } },
+        }),
+      }),
+    );
+    expect(mutation.status).toBe(200);
+    const mutationPayload = await mutation.json();
+    expect(mutationPayload).toMatchObject({ ok: true });
+
+    const response = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'call-navigation',
+          toolName: 'navigate_arena',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: { target: 'System' },
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      ok: true,
+      arena: 'System',
+      data: { navigated: true, target: 'System' },
+    });
+    await expect(openWebProject(projectId)).resolves.toMatchObject({
+      project: { activeArena: 'System' },
+    });
+    await expect(eveBindingFor(sessionId)).resolves.toMatchObject({
+      arena: 'System',
+    });
+  });
+
+  it('lets Product Pal apply the pending System proposal after conversational approval', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    resetWebDevelopmentState();
+    const projectId = 'project-system-approval-test';
+    const sessionId = 'eve-system-approval-session';
+    const record = await openWebProject(projectId);
+    const draft = {
+      components: [
+        {
+          name: 'Product workspace',
+          boundary: 'Owns the interactive product experience.',
+          kind: 'Client',
+          traceIds: ['problem'],
+        },
+      ],
+    } as const;
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Brainstorm',
+      expectedWorkingRevision: record.project.arenas.Brainstorm.workingRevision,
+      messageId: 'system-approval-message',
+      boundAt: '2026-08-12T00:00:00.000Z',
+    });
+    const brief = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'system-brief-call',
+          toolName: 'brainstorm_update',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: { changes: { problem: 'The product workflow is fragmented.' } },
+        }),
+      }),
+    );
+    expect(brief.status).toBe(200);
+    const navigation = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'system-navigation-call',
+          toolName: 'navigate_arena',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: { target: 'System' },
+        }),
+      }),
+    );
+    expect(navigation.status).toBe(200);
+    const proposal = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'system-compose-call',
+          toolName: 'system_compose',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: draft,
+        }),
+      }),
+    );
+    const proposalBody = await proposal.json();
+    expect({ status: proposal.status, body: proposalBody }).toMatchObject({
+      status: 200,
+      body: { ok: true, arena: 'System' },
+    });
+
+    const response = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'system-apply-call',
+          toolName: 'system_apply',
+          principalType: 'user',
+          principalId: 'gate3-local',
+          input: {},
+        }),
+      }),
+    );
+
+    const responseBody = await response.json();
+    expect({ status: response.status, body: responseBody }).toMatchObject({
+      status: 200,
+      body: { ok: true, arena: 'System' },
+    });
+    await expect(openWebProject(projectId)).resolves.toMatchObject({
+      project: {
+        arenas: {
+          System: {
+            workingState: {
+              payload: {
+                components: [expect.objectContaining({ name: 'Product workspace' })],
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+});

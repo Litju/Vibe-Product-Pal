@@ -1,0 +1,28 @@
+{
+  "name": "@vibeproductpal/infrastructure",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fail-closed-execution-sandbox": "./src/fail-closed-execution-sandbox.ts",
+    "./neon-postgres-project-repository": "./src/neon-postgres-project-repository.ts",
+    "./vercel-sandbox-adapter": "./src/vercel-sandbox-adapter.ts",
+    "./local-file-project-repository": "./src/local-file-project-repository.ts"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.1.0",
+    "@vercel/sandbox": "3.0.0",
+    "@vibeproductpal/application": "workspace:*",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@vibeproductpal/domain": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "typecheck:ts7": "node ../../node_modules/ts7/bin/tsc --noEmit -p tsconfig.json",
+    "test:unit": "vitest run tests",
+    "db:migrate": "node scripts/migrate-neon.mjs"
+  }
+}

@@ -1,0 +1,576 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import {
+  normalizeSandboxPath,
+  validateSandboxDiffPromotion,
+  workspaceFingerprintFor,
+} from '@vibeproductpal/application';
+import type {
+  CanonicalSourceFile,
+  CleanroomQualificationResult,
+  ExecutionSandboxPort,
+  PrototypeSandboxIdentity,
+  SandboxDiagnostics,
+  SandboxHandle,
+  SandboxInspectionRequest,
+  SandboxTask,
+  SandboxTaskResult,
+  SandboxWorkingTreeDiff,
+} from '@vibeproductpal/application';
+
+const ROOT = '/vercel/sandbox/workspace';
+const COMMAND_TIMEOUT = 120_000;
+const INSTALL_TIMEOUT = 300_000;
+const MAX_OUTPUT = 64 * 1024;
+const sanitizeOutput = (value: string): string =>
+  value
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/gu,
+      '[redacted-jwt]',
+    )
+    .replace(/((?:api[_-]?key|token|secret|password|credential)\s*[:=]\s*)\S+/giu, '$1[redacted]')
+    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b/gu, '[redacted]')
+    .slice(-MAX_OUTPUT);
+const INSTALL_NETWORK = {
+  allow: ['registry.npmjs.org', '*.npmjs.org', '*.npmjs.com'],
+};
+
+interface RemoteCommandResult {
+  readonly exitCode: number;
+  output(): Promise<string>;
+  kill?(): Promise<void>;
+}
+
+export interface RemoteSandboxMachine {
+  readonly id: string;
+  readonly cwd: string;
+  writeFiles(files: readonly { readonly path: string; readonly content: string }[]): Promise<void>;
+  readFile(path: string): Promise<string | null>;
+  remove(path: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  run(input: {
+    readonly cmd: string;
+    readonly args: readonly string[];
+    readonly cwd: string;
+    readonly timeoutMs: number;
+    readonly detached?: boolean;
+  }): Promise<RemoteCommandResult>;
+  updateNetworkPolicy(policy: 'deny-all' | typeof INSTALL_NETWORK): Promise<void>;
+  domain(port: number): string;
+  stop(): Promise<void>;
+}
+
+export interface RemoteSandboxFactory {
+  create(input: {
+    readonly name: string;
+    readonly timeoutMs: number;
+    readonly ports: readonly number[];
+    readonly vcpus: number;
+    readonly networkPolicy: 'deny-all';
+    readonly tags: Readonly<Record<string, string>>;
+  }): Promise<RemoteSandboxMachine>;
+}
+
+export interface VercelSandboxCredentials {
+  readonly token: string;
+  readonly teamId: string;
+  readonly projectId: string;
+}
+
+export const createVercelSandboxFactory = (
+  credentials?: VercelSandboxCredentials,
+): RemoteSandboxFactory => ({
+  create: async (input) => {
+    const { Sandbox } = await import('@vercel/sandbox');
+    const sandbox = await Sandbox.create({
+      ...(credentials ?? {}),
+      name: input.name,
+      image: 'vercel/sandbox/node:24',
+      timeout: input.timeoutMs,
+      ports: [...input.ports],
+      resources: { vcpus: input.vcpus },
+      networkPolicy: input.networkPolicy,
+      tags: { ...input.tags },
+      env: { CI: '1', NO_COLOR: '1' },
+      persistent: false,
+    });
+    return {
+      id: sandbox.name,
+      cwd: sandbox.cwd,
+      writeFiles: (files) => sandbox.writeFiles(files.map((file) => ({ ...file }))),
+      readFile: async (path) => (await sandbox.fs.readFile(path, 'utf8').catch(() => null)) ?? null,
+      remove: async (path) => sandbox.fs.rm(path, { recursive: true, force: true }),
+      mkdir: async (path) => {
+        await sandbox.fs.mkdir(path, { recursive: true });
+      },
+      run: async (command) => {
+        const result = await sandbox.runCommand({
+          cmd: command.cmd,
+          args: [...command.args],
+          cwd: command.cwd,
+          detached: command.detached ?? false,
+          timeoutMs: command.timeoutMs,
+        });
+        const boundedOutput = async (): Promise<string> => {
+          if (command.detached !== true) return result.output('both');
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5_000);
+          let output = '';
+          try {
+            for await (const line of result.logs({ signal: controller.signal }))
+              output = (output + line.data).slice(-MAX_OUTPUT);
+          } catch (caught) {
+            if (!controller.signal.aborted) throw caught;
+          } finally {
+            clearTimeout(timer);
+          }
+          return output;
+        };
+        return {
+          exitCode: result.exitCode ?? 0,
+          output: boundedOutput,
+          kill: async () => result.kill(),
+        };
+      },
+      updateNetworkPolicy: async (policy) => {
+        await sandbox.updateNetworkPolicy(policy);
+      },
+      domain: (port) => sandbox.domain(port),
+      stop: async () => {
+        await sandbox.stop();
+      },
+    };
+  },
+});
+
+const sha = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
+
+export const validateRemoteDiffPromotion = (input: {
+  readonly projectId: string;
+  readonly canonicalRevision: number;
+  readonly workspaceFingerprint: string;
+  readonly canonicalFiles: readonly CanonicalSourceFile[];
+  readonly diff: SandboxWorkingTreeDiff;
+}): readonly CanonicalSourceFile[] => {
+  return validateSandboxDiffPromotion(input);
+};
+const safePath = (value: string): string => {
+  return normalizeSandboxPath(value);
+};
+const assertBinding = (handle: SandboxHandle, revision: number, fingerprint: string): void => {
+  if (handle.canonicalRevision !== revision || handle.workspaceFingerprint !== fingerprint)
+    throw new Error('Remote sandbox binding is stale and must reconcile before execution.');
+};
+const handleFor = (
+  machine: RemoteSandboxMachine,
+  identity: PrototypeSandboxIdentity,
+  kind: SandboxHandle['kind'],
+): SandboxHandle => ({
+  id: machine.id,
+  projectId: identity.projectId,
+  sessionId: identity.sessionId,
+  kind,
+  canonicalRevision: null,
+  workspaceFingerprint: null,
+});
+
+interface RemoteState {
+  readonly machine: RemoteSandboxMachine;
+  readonly handle: SandboxHandle;
+  base: Map<string, string>;
+  preview: RemoteCommandResult | null;
+  diagnostics: string[];
+}
+
+export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
+  private readonly prototypes = new Map<string, RemoteState>();
+  private readonly byHandle = new Map<string, RemoteState>();
+
+  public constructor(private readonly factory: RemoteSandboxFactory) {}
+
+  public async probe(): Promise<{
+    readonly ok: boolean;
+    readonly backend: string;
+    readonly detail: string;
+  }> {
+    return {
+      ok: true,
+      backend: 'vercel-sandbox-firecracker',
+      detail: 'Remote Node 24 microVM; deny-by-default network; bounded resources and timeouts.',
+    };
+  }
+
+  public async ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle> {
+    const key = `${input.projectId}:${input.sessionId}`;
+    const existing = this.prototypes.get(key);
+    if (existing !== undefined) return existing.handle;
+    const machine = await this.factory.create({
+      name: `vpp-prototype-${sha(key).slice(0, 16)}-${randomUUID().slice(0, 8)}`,
+      timeoutMs: 45 * 60_000,
+      ports: [4173],
+      vcpus: 2,
+      networkPolicy: 'deny-all',
+      tags: { owner: 'vpp', purpose: 'prototype' },
+    });
+    const state: RemoteState = {
+      machine,
+      handle: handleFor(machine, input, 'prototype'),
+      base: new Map(),
+      preview: null,
+      diagnostics: [],
+    };
+    this.prototypes.set(key, state);
+    this.byHandle.set(state.handle.id, state);
+    return state.handle;
+  }
+
+  public async syncCanonicalWorkspace(input: {
+    readonly sandbox: SandboxHandle;
+    readonly projectId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<void> {
+    const state = this.state(input.sandbox);
+    if (input.projectId !== input.sandbox.projectId)
+      throw new Error('Remote sandbox project mismatch.');
+    const unique = new Map(input.files.map((file) => [safePath(file.path), file.content]));
+    if (unique.size !== input.files.length)
+      throw new Error('Remote sandbox contains duplicate paths.');
+    if (workspaceFingerprintFor(input.files) !== input.workspaceFingerprint)
+      throw new Error('Remote sandbox workspace fingerprint is invalid.');
+    await state.machine.remove(ROOT);
+    await state.machine.mkdir(ROOT);
+    await state.machine.writeFiles(
+      [...unique].map(([path, content]) => ({ path: posix.join(ROOT, path), content })),
+    );
+    await state.machine.writeFiles([
+      {
+        path: posix.join(ROOT, '.vpp-sandbox-binding.json'),
+        content: JSON.stringify({
+          projectId: input.projectId,
+          canonicalRevision: input.canonicalRevision,
+          workspaceFingerprint: input.workspaceFingerprint,
+          sandboxSessionId: input.sandbox.id,
+        }),
+      },
+    ]);
+    state.base = unique;
+    input.sandbox.canonicalRevision = input.canonicalRevision;
+    input.sandbox.workspaceFingerprint = input.workspaceFingerprint;
+  }
+
+  public async executeTask(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly task: SandboxTask;
+  }): Promise<SandboxTaskResult> {
+    const state = this.state(input.sandbox);
+    assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    const script = input.task.task === 'package_script' ? input.task.name : input.task.task;
+    if (!/^[A-Za-z0-9:_-]+$/u.test(script)) throw new Error('Remote package script is invalid.');
+    const installing =
+      input.task.task === 'install_dependencies' || input.task.task === 'lock_dependencies';
+    if (installing) await state.machine.updateNetworkPolicy(INSTALL_NETWORK);
+    try {
+      const command = await state.machine.run({
+        cmd: 'pnpm',
+        args: installing
+          ? [
+              'install',
+              input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
+              '--ignore-scripts',
+            ]
+          : ['run', script],
+        cwd: ROOT,
+        timeoutMs: installing ? INSTALL_TIMEOUT : COMMAND_TIMEOUT,
+      });
+      const output = sanitizeOutput(await command.output());
+      state.diagnostics.push(output);
+      return {
+        ok: command.exitCode === 0,
+        task: input.task.task,
+        canonicalRevision: input.canonicalRevision,
+        workspaceFingerprint: input.workspaceFingerprint,
+        exitCode: command.exitCode,
+        output,
+        timedOut: false,
+      };
+    } finally {
+      if (installing) await state.machine.updateNetworkPolicy('deny-all');
+    }
+  }
+
+  public async inspectWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly request: SandboxInspectionRequest;
+  }): Promise<
+    readonly { readonly path: string; readonly content?: string; readonly line?: string }[]
+  > {
+    const state = this.state(input.sandbox);
+    assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    if (input.request.operation === 'read') {
+      const path = safePath(input.request.path);
+      const content = await state.machine.readFile(posix.join(ROOT, path));
+      if (content === null) throw new Error('Remote sandbox file does not exist.');
+      return [{ path, content: content.slice(0, MAX_OUTPUT) }];
+    }
+    const pattern = input.request.pattern;
+    if (pattern.length === 0 || pattern.length > 240)
+      throw new Error('Remote search pattern is invalid.');
+    const grepScope =
+      input.request.operation === 'grep' && input.request.path !== undefined
+        ? safePath(input.request.path)
+        : '.';
+    const command = await state.machine.run({
+      cmd: input.request.operation === 'glob' ? 'find' : 'grep',
+      args:
+        input.request.operation === 'glob'
+          ? ['.', '-type', 'f', '-path', pattern]
+          : ['-RIn', '--exclude=.vpp-sandbox-binding.json', '--', pattern, grepScope],
+      cwd: ROOT,
+      timeoutMs: 15_000,
+    });
+    const output = (await command.output()).slice(0, MAX_OUTPUT);
+    return output
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .slice(0, 200)
+      .map((line) => ({
+        path: safePath((line.split(':', 1)[0] ?? '').replace(/^\.\//u, '')),
+        line,
+      }));
+  }
+
+  public async editWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly edits: readonly {
+      readonly path: string;
+      readonly expectedSha256: string | null;
+      readonly content: string | null;
+    }[];
+  }): Promise<void> {
+    const state = this.state(input.sandbox);
+    assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    if (input.edits.length === 0 || input.edits.length > 20)
+      throw new Error('Remote edit set is not bounded.');
+    for (const edit of input.edits) {
+      const path = safePath(edit.path);
+      const current = await state.machine.readFile(posix.join(ROOT, path));
+      if ((current === null ? null : sha(current)) !== edit.expectedSha256)
+        throw new Error('Remote edit base hash is stale.');
+      if (edit.content === null) await state.machine.remove(posix.join(ROOT, path));
+      else
+        await state.machine.writeFiles([{ path: posix.join(ROOT, path), content: edit.content }]);
+    }
+  }
+
+  public async extractWorkingTreeDiff(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<SandboxWorkingTreeDiff> {
+    const state = this.state(input.sandbox);
+    assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    const pathsCommand = await state.machine.run({
+      cmd: 'find',
+      args: [
+        '.',
+        '-path',
+        './node_modules',
+        '-prune',
+        '-o',
+        '-path',
+        './dist',
+        '-prune',
+        '-o',
+        '-path',
+        './.git',
+        '-prune',
+        '-o',
+        '-type',
+        'f',
+        '-not',
+        '-path',
+        './.vpp-sandbox-binding.json',
+        '-print',
+      ],
+      cwd: ROOT,
+      timeoutMs: 15_000,
+    });
+    const currentPaths = (await pathsCommand.output())
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .map((path) => safePath(path.replace(/^\.\//u, '')));
+    if (currentPaths.length > 200)
+      throw new Error('Remote working tree exceeds the bounded source-file limit.');
+    const paths = [...new Set([...state.base.keys(), ...currentPaths])].sort();
+    const files = [];
+    for (const path of paths) {
+      const base = state.base.get(path) ?? null;
+      const current = await state.machine.readFile(posix.join(ROOT, path));
+      if (base === current) continue;
+      files.push({
+        path,
+        baseSha256: base === null ? null : sha(base),
+        currentSha256: current === null ? null : sha(current),
+        content: current,
+      });
+    }
+    return {
+      projectId: input.sandbox.projectId,
+      sandboxSessionId: input.sandbox.id,
+      baseCanonicalRevision: input.canonicalRevision,
+      baseWorkspaceFingerprint: input.workspaceFingerprint,
+      files,
+    };
+  }
+
+  public async preview(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly action: 'start' | 'restart' | 'stop';
+  }): Promise<{ readonly status: string; readonly url?: string }> {
+    const state = this.state(input.sandbox);
+    assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    if (input.action !== 'start' && state.preview !== null) {
+      await state.preview.kill?.();
+      state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
+    }
+    state.preview = null;
+    if (input.action === 'stop') return { status: 'stopped' };
+    state.preview = await state.machine.run({
+      cmd: 'pnpm',
+      args: ['run', 'dev', '--host', '0.0.0.0', '--port', '4173'],
+      cwd: ROOT,
+      timeoutMs: COMMAND_TIMEOUT,
+      detached: true,
+    });
+    return { status: 'running', url: `https://${state.machine.domain(4173)}` };
+  }
+
+  public async readDiagnostics(input: {
+    readonly sandbox: SandboxHandle;
+    readonly limit: number;
+  }): Promise<SandboxDiagnostics> {
+    const state = this.state(input.sandbox);
+    if (state.preview !== null)
+      state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
+    return {
+      status: state.preview === null ? 'idle' : 'running',
+      canonicalRevision: input.sandbox.canonicalRevision,
+      workspaceFingerprint: input.sandbox.workspaceFingerprint,
+      lines: state.diagnostics
+        .flatMap((line) => line.split(/\r?\n/u))
+        .slice(-Math.max(1, Math.min(input.limit, 200))),
+    };
+  }
+
+  public async qualifyExport(input: {
+    readonly projectId: string;
+    readonly sessionId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<CleanroomQualificationResult> {
+    const machine = await this.factory.create({
+      name: `vpp-export-${randomUUID()}`,
+      timeoutMs: 30 * 60_000,
+      ports: [],
+      vcpus: 2,
+      networkPolicy: 'deny-all',
+      tags: { owner: 'vpp', purpose: 'export-cleanroom' },
+    });
+    const handle = handleFor(machine, input, 'export-cleanroom');
+    const state: RemoteState = { machine, handle, base: new Map(), preview: null, diagnostics: [] };
+    this.byHandle.set(handle.id, state);
+    const checks: SandboxTaskResult[] = [];
+    let manifestSha256 = '';
+    try {
+      await this.syncCanonicalWorkspace({ sandbox: handle, ...input });
+      for (const task of ['install_dependencies', 'typecheck', 'lint', 'test', 'build'] as const)
+        checks.push(
+          await this.executeTask({
+            sandbox: handle,
+            canonicalRevision: input.canonicalRevision,
+            workspaceFingerprint: input.workspaceFingerprint,
+            task: { task },
+          }),
+        );
+      const manifest = [...input.files]
+        .map((file) => `${sha(file.content)}  ${safePath(file.path)}`)
+        .sort()
+        .join('\n');
+      manifestSha256 = sha(manifest);
+      const qualificationManifest = posix.join(ROOT, '.vpp-qualification-SHA256SUMS.txt');
+      await machine.writeFiles([{ path: qualificationManifest, content: `${manifest}\n` }]);
+      const checksum = await machine.run({
+        cmd: 'sha256sum',
+        args: ['--check', qualificationManifest],
+        cwd: ROOT,
+        timeoutMs: 30_000,
+      });
+      const checksumOutput = sanitizeOutput(await checksum.output());
+      await machine.remove(qualificationManifest);
+      checks.push({
+        ok: checksum.exitCode === 0,
+        task: 'verify_checksums',
+        canonicalRevision: input.canonicalRevision,
+        workspaceFingerprint: input.workspaceFingerprint,
+        exitCode: checksum.exitCode,
+        output: checksumOutput,
+        timedOut: false,
+      });
+      return {
+        ok: checks.every((check) => check.ok),
+        canonicalRevision: input.canonicalRevision,
+        workspaceFingerprint: input.workspaceFingerprint,
+        checks,
+        manifestSha256,
+        destroyed: true,
+      };
+    } finally {
+      await machine.stop();
+      this.byHandle.delete(handle.id);
+    }
+  }
+
+  public async stopPrototypeSession(projectId: string): Promise<void> {
+    const states = [...this.prototypes.entries()].filter(
+      ([, state]) => state.handle.projectId === projectId,
+    );
+    for (const [key, state] of states) {
+      await this.destroy(state.handle);
+      this.prototypes.delete(key);
+    }
+  }
+
+  public async destroy(handle: SandboxHandle): Promise<void> {
+    const state = this.byHandle.get(handle.id);
+    if (state === undefined) return;
+    await state.machine.stop();
+    this.byHandle.delete(handle.id);
+    for (const [key, candidate] of this.prototypes)
+      if (candidate === state) this.prototypes.delete(key);
+  }
+
+  private state(handle: SandboxHandle): RemoteState {
+    const state = this.byHandle.get(handle.id);
+    if (
+      state === undefined ||
+      state.handle.projectId !== handle.projectId ||
+      state.handle.sessionId !== handle.sessionId
+    )
+      throw new Error('Remote sandbox identity is invalid.');
+    return state;
+  }
+}
+
+/** Gate 2C compatibility name; production ownership is now infrastructure. */
+export const RemoteProductionSandboxBackend = VercelSandboxExecutionAdapter;

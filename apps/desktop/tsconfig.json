@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": ".webpack/types",
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node", "vitest/globals", "@testing-library/jest-dom"],
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "*.ts"],
+  "exclude": [
+    "tests/e2e/**",
+    "vitest.config.ts",
+    "wdio.conf.ts",
+    "forge.config.ts",
+    "webpack.main.config.ts",
+    "webpack.preload.config.ts"
+  ]
+}

@@ -1,0 +1,634 @@
+import { randomUUID } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, type Dirent } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
+import { createServer } from 'node:net';
+import {
+  sha256FileContent,
+  type CanonicalSourceFile,
+  type CleanroomQualificationResult,
+  type ExecutionSandboxPort,
+  type PrototypeSandboxIdentity,
+  type SandboxDiagnostics,
+  type SandboxHandle,
+  type SandboxInspectionRequest,
+  type SandboxInspectionResult,
+  type SandboxTask,
+  type SandboxTaskResult,
+  type SandboxWorkingTreeDiff,
+  normalizeSandboxPath,
+} from '@vibeproductpal/application';
+
+const MAX_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const INSTALL_TIMEOUT_MS = 300_000;
+
+interface ProcessResult {
+  readonly exitCode: number;
+  readonly output: string;
+  readonly timedOut: boolean;
+}
+
+interface LocalPreview {
+  readonly child: ChildProcess;
+  readonly port: number;
+  logs: string;
+}
+
+interface LocalState {
+  readonly handle: SandboxHandle;
+  readonly stagingRoot: string;
+  readonly base: Map<string, string>;
+  readonly files: Map<string, string>;
+  preview: LocalPreview | null;
+}
+
+const redact = (value: string): string =>
+  value
+    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}\b/gu, '[redacted]')
+    .replace(/((?:api[_-]?key|token|secret|password|credential)\s*[:=]\s*)\S+/giu, '$1[redacted]')
+    .slice(-MAX_OUTPUT_BYTES);
+
+const packageScripts = (
+  files: readonly CanonicalSourceFile[],
+): Readonly<Record<string, string>> => {
+  const source = files.find(({ path }) => path === 'package.json');
+  if (source === undefined) throw new Error('Canonical Prototype source has no package.json.');
+  const parsed = JSON.parse(source.content) as { readonly scripts?: unknown };
+  if (
+    parsed.scripts === null ||
+    typeof parsed.scripts !== 'object' ||
+    Array.isArray(parsed.scripts)
+  )
+    return {};
+  return Object.fromEntries(
+    Object.entries(parsed.scripts).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
+};
+
+/**
+ * The only environment a sandboxed process is given.
+ *
+ * `installing` distinguishes the one kind of run that is allowed to reach the
+ * registry -- and the one kind that must not be told the prototype is in
+ * production. The checks this product offers on a prototype, typecheck and
+ * test, are dev tooling, and pnpm skips devDependencies outright when NODE_ENV
+ * says production: the install would succeed and leave the very binaries those
+ * checks run out of the sandbox. Every other run sees the prototype as it
+ * actually ships.
+ */
+export const sandboxEnvironment = (root: string, installing: boolean): NodeJS.ProcessEnv => ({
+  PATH: process.env.PATH ?? '',
+  SystemRoot: process.env.SystemRoot ?? '',
+  ComSpec: process.env.ComSpec ?? '',
+  PATHEXT: process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD',
+  WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? '',
+  TEMP: root,
+  TMP: root,
+  HOME: root,
+  USERPROFILE: root,
+  CI: '1',
+  NO_COLOR: '1',
+  ELECTRON_RUN_AS_NODE: '1',
+  npm_config_registry: installing ? 'https://registry.npmjs.org/' : '',
+  npm_config_audit: 'false',
+  npm_config_fund: 'false',
+  NODE_ENV: installing ? 'development' : 'production',
+});
+
+const pnpmInvocation = (
+  args: readonly string[],
+): { readonly command: string; readonly args: readonly string[] } => {
+  if (process.platform !== 'win32') return { command: 'pnpm', args };
+  const appData = process.env.APPDATA;
+  const cli =
+    appData === undefined ? '' : join(appData, 'npm', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs');
+  if (!existsSync(cli)) throw new Error('The bounded local package manager is unavailable.');
+  if (args.some((arg) => !/^[A-Za-z0-9@._:/=-]+$/u.test(arg)))
+    throw new Error('The bounded package-manager argument is invalid.');
+  return { command: process.execPath, args: [cli, ...args] };
+};
+
+const reservePort = (): Promise<number> =>
+  new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (address === null || typeof address === 'string') {
+        server.close();
+        reject(new Error('Could not reserve a loopback preview port.'));
+        return;
+      }
+      server.close((error) => (error === undefined ? resolvePort(address.port) : reject(error)));
+    });
+  });
+
+const globRegExp = (pattern: string): RegExp => {
+  const normalized = pattern.replace(/^\.\//u, '');
+  const escaped = normalized.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replaceAll('*', '.*');
+  return new RegExp(`^${escaped}$`, 'u');
+};
+
+const safeInside = (root: string, path: string): string => {
+  const normalized = normalizeSandboxPath(path);
+  const candidate = resolve(root, ...normalized.split('/'));
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  if (!candidate.startsWith(prefix)) throw new Error('Sandbox path escaped its staging root.');
+  return candidate;
+};
+
+const runProcess = (
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<ProcessResult> =>
+  new Promise((resolveProcess, reject) => {
+    const child = spawn(command, [...args], {
+      cwd,
+      windowsHide: true,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let timedOut = false;
+    const append = (chunk: Buffer): void => {
+      output = (output + chunk.toString('utf8')).slice(-MAX_OUTPUT_BYTES * 2);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    child.once('error', reject);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      resolveProcess({ exitCode: code ?? 1, output: redact(output), timedOut });
+    });
+  });
+
+const filesUnder = async (root: string, current = ''): Promise<readonly string[]> => {
+  const entries: readonly Dirent[] = await readdir(current === '' ? root : join(root, current), {
+    withFileTypes: true,
+  });
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
+    const relative = current === '' ? entry.name : `${current}/${entry.name}`;
+    if (entry.isDirectory()) files.push(...(await filesUnder(root, relative)));
+    else if (entry.isFile() && entry.name !== '.vpp-sandbox-marker.json') files.push(relative);
+  }
+  return files;
+};
+
+export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
+  private readonly prototypes = new Map<string, LocalState>();
+  private readonly byHandle = new Map<string, LocalState>();
+  private readonly queues = new Map<string, Promise<void>>();
+
+  public async probe(): Promise<{
+    readonly ok: boolean;
+    readonly backend: string;
+    readonly detail: string;
+  }> {
+    const root = await mkdtemp(join(tmpdir(), 'vpp-local-probe-'));
+    try {
+      const result = await this.runLocal(root, 'node', ['--version'], 10_000);
+      return result.exitCode === 0
+        ? { ok: true, backend: 'bounded-local-development', detail: 'not-production-isolation' }
+        : { ok: false, backend: 'bounded-local-development', detail: 'node-runtime-unavailable' };
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  public async ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle> {
+    const existing = this.prototypes.get(input.projectId);
+    if (existing !== undefined) {
+      if (existing.handle.sessionId !== input.sessionId)
+        throw new Error('Prototype sandbox session identity mismatch.');
+      return existing.handle;
+    }
+    const state = await this.create(input, 'prototype');
+    this.prototypes.set(input.projectId, state);
+    return state.handle;
+  }
+
+  public async syncCanonicalWorkspace(input: {
+    readonly sandbox: SandboxHandle;
+    readonly projectId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<void> {
+    await this.serialized(input.sandbox.id, async () => {
+      const state = this.state(input.sandbox);
+      if (state.handle.projectId !== input.projectId)
+        throw new Error('Sandbox project identity mismatch.');
+      const unique = new Map(
+        input.files.map((file) => [normalizeSandboxPath(file.path), file.content]),
+      );
+      if (unique.size !== input.files.length)
+        throw new Error('Sandbox source contains duplicate paths.');
+      await rm(state.stagingRoot, { recursive: true, force: true });
+      await mkdir(state.stagingRoot, { recursive: true });
+      state.base.clear();
+      state.files.clear();
+      for (const [path, content] of unique) {
+        const target = safeInside(state.stagingRoot, path);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, content, 'utf8');
+        state.base.set(path, content);
+        state.files.set(path, content);
+      }
+      await writeFile(
+        join(state.stagingRoot, '.vpp-sandbox-marker.json'),
+        JSON.stringify({
+          projectId: input.projectId,
+          canonicalRevision: input.canonicalRevision,
+          workspaceFingerprint: input.workspaceFingerprint,
+          backend: 'bounded-local-development',
+        }),
+        'utf8',
+      );
+      input.sandbox.canonicalRevision = input.canonicalRevision;
+      input.sandbox.workspaceFingerprint = input.workspaceFingerprint;
+    });
+  }
+
+  public async executeTask(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly task: SandboxTask;
+  }): Promise<SandboxTaskResult> {
+    return this.serialized(input.sandbox.id, async () => {
+      const state = this.state(input.sandbox);
+      this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+      const scripts = packageScripts(this.currentFiles(state));
+      const script =
+        input.task.task === 'package_script'
+          ? input.task.name
+          : input.task.task === 'typecheck'
+            ? scripts.typecheck === undefined
+              ? null
+              : 'typecheck'
+            : input.task.task;
+      if (input.task.task === 'package_script' && !/^[A-Za-z0-9:_-]{1,128}$/u.test(input.task.name))
+        throw new Error('The canonical package script name is invalid.');
+      const installing =
+        input.task.task === 'install_dependencies' || input.task.task === 'lock_dependencies';
+      if (!installing && (script === null || scripts[script] === undefined))
+        return {
+          ok: false,
+          task: input.task.task,
+          canonicalRevision: input.canonicalRevision,
+          workspaceFingerprint: input.workspaceFingerprint,
+          exitCode: 2,
+          output: `Canonical package script '${script ?? 'typecheck'}' is unavailable.`,
+          timedOut: false,
+        };
+      const invocation = pnpmInvocation(
+        installing
+          ? [
+              'install',
+              input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
+              '--ignore-scripts',
+            ]
+          : ['run', script!],
+      );
+      const result = await this.runLocal(
+        state.stagingRoot,
+        invocation.command,
+        invocation.args,
+        installing ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
+        installing,
+      );
+      return {
+        ok: result.exitCode === 0 && !result.timedOut,
+        task: input.task.task,
+        canonicalRevision: input.canonicalRevision,
+        workspaceFingerprint: input.workspaceFingerprint,
+        ...result,
+      };
+    });
+  }
+
+  public async preview(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly action: 'start' | 'restart' | 'stop';
+  }): Promise<{ readonly status: string; readonly url?: string }> {
+    return this.serialized(input.sandbox.id, async () => {
+      const state = this.state(input.sandbox);
+      this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+      if (state.preview !== null && (input.action === 'stop' || input.action === 'restart')) {
+        state.preview.child.kill();
+        state.preview = null;
+      }
+      if (input.action === 'stop') return { status: 'stopped' };
+      const scripts = packageScripts(this.currentFiles(state));
+      const script =
+        scripts.dev === undefined ? (scripts.preview === undefined ? null : 'preview') : 'dev';
+      if (script === null) throw new Error('Canonical package has no approved preview script.');
+      const port = await reservePort();
+      const invocation = pnpmInvocation([
+        'run',
+        script,
+        '--',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(port),
+      ]);
+      const child = spawn(invocation.command, [...invocation.args], {
+        cwd: state.stagingRoot,
+        windowsHide: true,
+        env: this.safeEnvironment(state.stagingRoot, false),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const preview: LocalPreview = { child, port, logs: '' };
+      const append = (chunk: Buffer): void => {
+        preview.logs = redact((preview.logs + chunk.toString('utf8')).slice(-MAX_OUTPUT_BYTES));
+      };
+      child.stdout.on('data', append);
+      child.stderr.on('data', append);
+      child.once('close', () => {
+        if (state.preview === preview) state.preview = null;
+      });
+      state.preview = preview;
+      return { status: 'running', url: `http://127.0.0.1:${port}` };
+    });
+  }
+
+  public async readDiagnostics(input: {
+    readonly sandbox: SandboxHandle;
+    readonly limit: number;
+  }): Promise<SandboxDiagnostics> {
+    const state = this.state(input.sandbox);
+    const limit = Math.max(1, Math.min(200, Math.floor(input.limit)));
+    return {
+      status: state.preview === null ? 'idle' : 'running',
+      canonicalRevision: state.handle.canonicalRevision,
+      workspaceFingerprint: state.handle.workspaceFingerprint,
+      lines: (state.preview?.logs ?? '').split(/\r?\n/u).filter(Boolean).slice(-limit),
+    };
+  }
+
+  public async inspectWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly request: SandboxInspectionRequest;
+  }): Promise<readonly SandboxInspectionResult[]> {
+    const state = this.state(input.sandbox);
+    this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    if (input.request.operation === 'read') {
+      const path = normalizeSandboxPath(input.request.path);
+      const content = await readFile(safeInside(state.stagingRoot, path), 'utf8').catch(() => null);
+      if (content === null) throw new Error('Sandbox file does not exist.');
+      return [{ path, content: content.slice(0, MAX_OUTPUT_BYTES) }];
+    }
+    const paths = await filesUnder(state.stagingRoot);
+    if (input.request.operation === 'glob') {
+      const matcher = globRegExp(input.request.pattern);
+      return paths
+        .filter((path) => matcher.test(path))
+        .slice(0, 200)
+        .map((path) => ({ path }));
+    }
+    const matcher = (() => {
+      try {
+        return new RegExp(input.request.pattern, 'u');
+      } catch {
+        return null;
+      }
+    })();
+    const scope = input.request.operation === 'grep' ? input.request.path : undefined;
+    const scoped = scope === undefined ? paths : paths.filter((path) => path.startsWith(scope));
+    const matches: SandboxInspectionResult[] = [];
+    for (const path of scoped) {
+      const content = await readFile(safeInside(state.stagingRoot, path), 'utf8').catch(() => null);
+      if (content === null) continue;
+      for (const [index, line] of content.split(/\r?\n/u).entries()) {
+        if (
+          (matcher === null ? line.includes(input.request.pattern) : matcher.test(line)) &&
+          matches.length < 200
+        )
+          matches.push({ path, line: `${path}:${index + 1}:${line}` });
+      }
+      if (matches.length >= 200) break;
+    }
+    return matches;
+  }
+
+  public async editWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly edits: readonly {
+      readonly path: string;
+      readonly expectedSha256: string | null;
+      readonly content: string | null;
+    }[];
+  }): Promise<void> {
+    await this.serialized(input.sandbox.id, async () => {
+      const state = this.state(input.sandbox);
+      this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+      if (input.edits.length === 0 || input.edits.length > 20)
+        throw new Error('Local edit set is not bounded.');
+      for (const edit of input.edits) {
+        const path = normalizeSandboxPath(edit.path);
+        const target = safeInside(state.stagingRoot, path);
+        const current = await readFile(target, 'utf8').catch(() => null);
+        if ((current === null ? null : sha256FileContent(current)) !== edit.expectedSha256)
+          throw new Error('Local edit base hash is stale.');
+        if (edit.content === null) {
+          await rm(target, { force: true });
+          state.files.delete(path);
+        } else {
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, edit.content, 'utf8');
+          state.files.set(path, edit.content);
+        }
+      }
+    });
+  }
+
+  public async extractWorkingTreeDiff(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<SandboxWorkingTreeDiff> {
+    const state = this.state(input.sandbox);
+    this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+    const paths = new Set([...state.files.keys(), ...(await filesUnder(state.stagingRoot))]);
+    if (paths.size > 200)
+      throw new Error('Local working tree exceeds the bounded source-file limit.');
+    const files: SandboxWorkingTreeDiff['files'][number][] = [];
+    for (const path of [...paths].sort()) {
+      const base = state.base.get(path) ?? null;
+      const current = await readFile(safeInside(state.stagingRoot, path), 'utf8').catch(() => null);
+      if (base === current) continue;
+      files.push({
+        path,
+        baseSha256: base === null ? null : sha256FileContent(base),
+        currentSha256: current === null ? null : sha256FileContent(current),
+        content: current,
+      });
+    }
+    return {
+      projectId: input.sandbox.projectId,
+      sandboxSessionId: input.sandbox.id,
+      baseCanonicalRevision: input.canonicalRevision,
+      baseWorkspaceFingerprint: input.workspaceFingerprint,
+      files,
+    };
+  }
+
+  public async qualifyExport(input: {
+    readonly projectId: string;
+    readonly sessionId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<CleanroomQualificationResult> {
+    const state = await this.create(
+      { projectId: input.projectId, sessionId: input.sessionId },
+      'export-cleanroom',
+    );
+    const checks: SandboxTaskResult[] = [];
+    try {
+      await this.syncCanonicalWorkspace({ sandbox: state.handle, ...input });
+      checks.push(
+        await this.executeTask({
+          sandbox: state.handle,
+          ...input,
+          task: { task: 'install_dependencies' },
+        }),
+      );
+      const scripts = packageScripts(input.files);
+      for (const task of ['typecheck', 'lint', 'test', 'build'] as const) {
+        if (task === 'typecheck' ? scripts.typecheck === undefined : scripts[task] === undefined)
+          continue;
+        checks.push(await this.executeTask({ sandbox: state.handle, ...input, task: { task } }));
+      }
+      const manifest = input.files
+        .map(({ path, content }) => `${sha256FileContent(content)}  ${normalizeSandboxPath(path)}`)
+        .sort()
+        .join('\n');
+      return {
+        ok: checks.every(({ ok }) => ok),
+        canonicalRevision: input.canonicalRevision,
+        workspaceFingerprint: input.workspaceFingerprint,
+        checks,
+        manifestSha256: sha256FileContent(manifest),
+        destroyed: true,
+      };
+    } finally {
+      await this.destroy(state.handle);
+    }
+  }
+
+  public async stopPrototypeSession(projectId: string): Promise<void> {
+    const states = [...this.prototypes.entries()].filter(
+      ([, state]) => state.handle.projectId === projectId,
+    );
+    for (const [key, state] of states) {
+      await this.destroy(state.handle);
+      this.prototypes.delete(key);
+    }
+  }
+
+  public async destroy(handle: SandboxHandle): Promise<void> {
+    const state = this.byHandle.get(handle.id);
+    if (state === undefined) return;
+    state.preview?.child.kill();
+    state.preview = null;
+    this.byHandle.delete(handle.id);
+    for (const [key, candidate] of this.prototypes)
+      if (candidate === state) this.prototypes.delete(key);
+    await rm(state.stagingRoot, { recursive: true, force: true });
+  }
+
+  private async create(
+    identity: PrototypeSandboxIdentity,
+    kind: SandboxHandle['kind'],
+  ): Promise<LocalState> {
+    const handle: SandboxHandle = {
+      id: randomUUID(),
+      projectId: identity.projectId,
+      sessionId: identity.sessionId,
+      kind,
+      canonicalRevision: null,
+      workspaceFingerprint: null,
+    };
+    const state: LocalState = {
+      handle,
+      stagingRoot: await mkdtemp(join(tmpdir(), `vpp-${kind}-`)),
+      base: new Map(),
+      files: new Map(),
+      preview: null,
+    };
+    this.byHandle.set(handle.id, state);
+    return state;
+  }
+
+  private state(handle: SandboxHandle): LocalState {
+    const state = this.byHandle.get(handle.id);
+    if (
+      state === undefined ||
+      state.handle.projectId !== handle.projectId ||
+      state.handle.sessionId !== handle.sessionId
+    )
+      throw new Error('Local sandbox identity is invalid.');
+    return state;
+  }
+
+  private currentFiles(state: LocalState): readonly CanonicalSourceFile[] {
+    return [...state.files].map(([path, content]) => ({ path, content }));
+  }
+
+  private assertSynchronized(sandbox: SandboxHandle, revision: number, fingerprint: string): void {
+    if (sandbox.canonicalRevision !== revision || sandbox.workspaceFingerprint !== fingerprint)
+      throw new Error('Sandbox revision is stale and must be synchronized before execution.');
+  }
+
+  private safeEnvironment(root: string, installing: boolean): NodeJS.ProcessEnv {
+    return sandboxEnvironment(root, installing);
+  }
+
+  private runLocal(
+    root: string,
+    command: string,
+    args: readonly string[],
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    installing = false,
+  ): Promise<ProcessResult> {
+    return runProcess(command, args, root, this.safeEnvironment(root, installing), timeoutMs);
+  }
+
+  private async serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolvePromise) => {
+      release = resolvePromise;
+    });
+    this.queues.set(key, current);
+    await previous.catch(() => undefined);
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.queues.get(key) === current) this.queues.delete(key);
+    }
+  }
+}

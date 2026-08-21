@@ -1,0 +1,21 @@
+{
+  "name": "@vibeproductpal/auth",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@better-auth/passkey": "1.6.27",
+    "@neondatabase/serverless": "1.1.0",
+    "better-auth": "1.6.27",
+    "ws": "8.18.3"
+  },
+  "scripts": {
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "typecheck:ts7": "node ../../node_modules/ts7/bin/tsc --noEmit -p tsconfig.json",
+    "bootstrap-owner": "node ../../node_modules/tsx/dist/cli.mjs scripts/bootstrap-owner.ts",
+    "test:unit": "vitest run tests"
+  }
+}

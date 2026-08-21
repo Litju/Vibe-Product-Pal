@@ -1,0 +1,26 @@
+node_modules/
+dist/
+out/
+apps/desktop/preview-runtime/
+apps/desktop/product-pal-agent-runtime/
+apps/desktop/.eve/
+apps/web/.next/
+.webpack/
+coverage/
+*.log
+.vercel
+.env*
+# The example carries names only and is part of the public setup path.
+!.env.example
+apps/desktop/next-runtime/
+artifacts/
+
+# Local tool and harness scratch, never part of the product.
+.next/
+.eve/
+.pnpm-store/
+.playwright-cli/
+.codebase-memory/
+.live-e2e-receipt/
+output/
+

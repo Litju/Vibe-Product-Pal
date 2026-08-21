@@ -1,0 +1,217 @@
+import { sha256FileContent } from './export-service';
+
+export interface CanonicalSourceFile {
+  readonly path: string;
+  readonly content: string;
+}
+
+export interface PrototypeSandboxIdentity {
+  readonly projectId: string;
+  readonly sessionId: string;
+}
+
+/**
+ * Opaque identity and binding metadata for a Prototype working environment.
+ * Provider handles, host paths, container names, and SDK objects stay inside
+ * concrete adapters.
+ */
+export interface SandboxHandle {
+  readonly id: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly kind: 'prototype' | 'export-cleanroom';
+  canonicalRevision: number | null;
+  workspaceFingerprint: string | null;
+}
+
+export type SandboxTask =
+  | {
+      readonly task:
+        | 'typecheck'
+        | 'lint'
+        | 'test'
+        | 'build'
+        | 'lock_dependencies'
+        | 'install_dependencies'
+        | 'verify_checksums';
+    }
+  | { readonly task: 'package_script'; readonly name: string };
+
+export interface SandboxTaskResult {
+  readonly ok: boolean;
+  readonly task: SandboxTask['task'];
+  readonly canonicalRevision: number;
+  readonly workspaceFingerprint: string;
+  readonly exitCode: number;
+  readonly output: string;
+  readonly timedOut: boolean;
+}
+
+export interface SandboxDiagnostics {
+  readonly status: 'idle' | 'running' | 'stopped' | 'unavailable';
+  readonly canonicalRevision: number | null;
+  readonly workspaceFingerprint: string | null;
+  readonly lines: readonly string[];
+}
+
+export interface CleanroomQualificationResult {
+  readonly ok: boolean;
+  readonly canonicalRevision: number;
+  readonly workspaceFingerprint: string;
+  readonly checks: readonly SandboxTaskResult[];
+  readonly manifestSha256: string;
+  readonly destroyed: boolean;
+}
+
+export type SandboxInspectionRequest =
+  | { readonly operation: 'read'; readonly path: string }
+  | { readonly operation: 'glob'; readonly pattern: string }
+  | { readonly operation: 'grep'; readonly pattern: string; readonly path?: string };
+
+export interface SandboxInspectionResult {
+  readonly path: string;
+  readonly content?: string;
+  readonly line?: string;
+}
+
+export interface SandboxWorkingTreeDiff {
+  readonly projectId: string;
+  readonly sandboxSessionId: string;
+  readonly baseCanonicalRevision: number;
+  readonly baseWorkspaceFingerprint: string;
+  readonly files: readonly {
+    readonly path: string;
+    readonly baseSha256: string | null;
+    readonly currentSha256: string | null;
+    readonly content: string | null;
+  }[];
+}
+
+export interface ExecutionSandboxPort {
+  probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
+  ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle>;
+  syncCanonicalWorkspace(input: {
+    readonly sandbox: SandboxHandle;
+    readonly projectId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<void>;
+  executeTask(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly task: SandboxTask;
+  }): Promise<SandboxTaskResult>;
+  preview(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly action: 'start' | 'restart' | 'stop';
+  }): Promise<{ readonly status: string; readonly url?: string }>;
+  readDiagnostics(input: {
+    readonly sandbox: SandboxHandle;
+    readonly limit: number;
+  }): Promise<SandboxDiagnostics>;
+  inspectWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly request: SandboxInspectionRequest;
+  }): Promise<readonly SandboxInspectionResult[]>;
+  editWorkingTree(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly edits: readonly {
+      readonly path: string;
+      readonly expectedSha256: string | null;
+      readonly content: string | null;
+    }[];
+  }): Promise<void>;
+  extractWorkingTreeDiff(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<SandboxWorkingTreeDiff>;
+  qualifyExport(input: {
+    readonly projectId: string;
+    readonly sessionId: string;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+    readonly files: readonly CanonicalSourceFile[];
+  }): Promise<CleanroomQualificationResult>;
+  stopPrototypeSession(projectId: string): Promise<void>;
+  destroy(handle: SandboxHandle): Promise<void>;
+}
+
+export const normalizeSandboxPath = (value: string): string => {
+  const normalized = value.replaceAll('\\', '/');
+  if (
+    normalized.length === 0 ||
+    normalized.length > 240 ||
+    normalized.startsWith('/') ||
+    /^[A-Za-z]:($|\/)/u.test(normalized) ||
+    normalized.includes('\0') ||
+    normalized.split('/').some((part) => part === '' || part === '.' || part === '..')
+  )
+    throw new Error('Sandbox path is outside the bounded workspace.');
+  return normalized;
+};
+
+export const workspaceFingerprintFor = (files: readonly CanonicalSourceFile[]): string =>
+  `sha256:${sha256FileContent(
+    files
+      .map(({ path, content }) => `${normalizeSandboxPath(path)}\0${content}`)
+      .sort()
+      .join('\n'),
+  )}`;
+
+/**
+ * Validate a sandbox diff against the exact canonical source it was derived
+ * from. This is the promotion seam; it never writes canonical state.
+ */
+export const validateSandboxDiffPromotion = (input: {
+  readonly projectId: string;
+  readonly canonicalRevision: number;
+  readonly workspaceFingerprint: string;
+  readonly canonicalFiles: readonly CanonicalSourceFile[];
+  readonly diff: SandboxWorkingTreeDiff;
+}): readonly CanonicalSourceFile[] => {
+  if (
+    input.diff.projectId !== input.projectId ||
+    input.diff.baseCanonicalRevision !== input.canonicalRevision ||
+    input.diff.baseWorkspaceFingerprint !== input.workspaceFingerprint ||
+    workspaceFingerprintFor(input.canonicalFiles) !== input.workspaceFingerprint
+  )
+    throw new Error('Sandbox diff cannot be promoted from a stale canonical base.');
+  if (input.diff.files.length === 0 || input.diff.files.length > 20)
+    throw new Error('Sandbox diff promotion set is not bounded.');
+
+  const files = new Map<string, string>();
+  for (const file of input.canonicalFiles) {
+    const path = normalizeSandboxPath(file.path);
+    if (files.has(path)) throw new Error('Canonical source contains duplicate paths.');
+    files.set(path, file.content);
+  }
+  const changedPaths = new Set<string>();
+  for (const change of input.diff.files) {
+    const path = normalizeSandboxPath(change.path);
+    if (changedPaths.has(path)) throw new Error('Sandbox diff contains duplicate paths.');
+    changedPaths.add(path);
+    const canonical = files.get(path) ?? null;
+    const canonicalHash = canonical === null ? null : sha256FileContent(canonical);
+    if (canonicalHash !== change.baseSha256)
+      throw new Error('Sandbox diff base hash no longer matches canonical source.');
+    if (change.content === null) {
+      files.delete(path);
+      continue;
+    }
+    if (sha256FileContent(change.content) !== change.currentSha256)
+      throw new Error('Sandbox diff content hash is invalid.');
+    files.set(path, change.content);
+  }
+  return [...files]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([path, content]) => ({ path, content }));
+};

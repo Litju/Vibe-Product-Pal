@@ -1,0 +1,62 @@
+name: CI
+
+# Everything here runs on a plain GitHub-hosted runner with no secrets, so a
+# fork gets the same result the upstream repository does. Gates that need
+# credentials or a packaged desktop app live in `release-gates.yml` and are
+# skipped when their secrets are absent.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keeps `next build` off the network and out of telemetry on CI.
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  check:
+    name: format, lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Formatting
+        run: pnpm format:check
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Licences
+        run: pnpm audit:licenses
+
+      - name: Tests
+        run: pnpm test
+
+      - name: Web build
+        # The web build needs no credentials: auth migration only runs when
+        # VERCEL_ENV is production, and Product Pal degrades to unavailable
+        # rather than failing the build when no provider is configured.
+        run: pnpm -C apps/web build

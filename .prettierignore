@@ -1,0 +1,17 @@
+# Everything generated, vendored or captured. Prettier checks sources only.
+node_modules/
+.next/
+.webpack/
+.eve/
+out/
+dist/
+coverage/
+artifacts/
+output/
+apps/desktop/next-runtime/
+apps/desktop/preview-runtime/
+apps/desktop/product-pal-agent-runtime/
+apps/web/.next/
+pnpm-lock.yaml
+docs/images/
+docs/design/assets/

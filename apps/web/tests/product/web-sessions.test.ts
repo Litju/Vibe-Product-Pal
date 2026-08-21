@@ -1,0 +1,240 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebArenaSessionFacade, WebWorkspaceController } from '../../src/client/web-sessions';
+import type { ProductSessionSnapshot } from '../../src/product/studio/arena-sessions';
+
+afterEach(() => vi.restoreAllMocks());
+
+const sessionFor = (arena: 'Brainstorm' | 'System' | 'Design' | 'Product') => {
+  const controller = new WebWorkspaceController('project-test');
+  const mutate = vi.spyOn(controller, 'mutate').mockResolvedValue(true);
+  const mutateResult = vi.spyOn(controller, 'mutateResult').mockResolvedValue({
+    ok: true,
+    body: {
+      success: true,
+      data: {
+        promotion: {
+          sandboxSessionId: 'sandbox-test',
+          baseCanonicalRevision: 1,
+          baseWorkingRevision: 1,
+          baseWorkspaceFingerprint: 'fingerprint-test',
+          diff: {
+            sandboxSessionId: 'sandbox-test',
+            baseCanonicalRevision: 1,
+            baseWorkspaceFingerprint: 'fingerprint-test',
+            files: [],
+          },
+        },
+      },
+    },
+  });
+  return {
+    session: new WebArenaSessionFacade(arena, controller),
+    mutate,
+    mutateResult,
+  };
+};
+
+const flush = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+describe('real web arena command bridge', () => {
+  it('persists rejecting and reopening Product Brief fields', async () => {
+    const { session, mutate } = sessionFor('Brainstorm');
+
+    expect(session.applyManual('problem', 'Wrong problem', 'Rejected').ok).toBe(true);
+    expect(session.applyManual('problem', 'Needs another pass', 'Unresolved').ok).toBe(true);
+    await flush();
+
+    expect(mutate).toHaveBeenNthCalledWith(1, 'Brainstorm', '/commands/brainstorm', {
+      action: 'update',
+      field: 'problem',
+      value: 'Wrong problem',
+      status: 'Rejected',
+    });
+    expect(mutate).toHaveBeenNthCalledWith(2, 'Brainstorm', '/commands/brainstorm', {
+      action: 'update',
+      field: 'problem',
+      value: 'Needs another pass',
+      status: 'Unresolved',
+    });
+  });
+
+  it('persists new Structure parts and their canvas position', async () => {
+    const { session, mutate } = sessionFor('System');
+
+    expect(
+      session.applyManual({
+        type: 'create-system-element',
+        collection: 'components',
+        element: {
+          id: 'component-client',
+          name: 'Web client',
+          kind: 'Client',
+          boundary: 'Owns the browser experience.',
+          technology: 'React',
+          x: 120,
+          y: 180,
+        },
+      }).ok,
+    ).toBe(true);
+    session.applyManual({
+      type: 'update-system-element',
+      elementId: 'component-client',
+      element: { name: 'Web client', boundary: 'Browser UI', x: 240, y: 260 },
+    });
+    await flush();
+
+    expect(mutate).toHaveBeenNthCalledWith(1, 'System', '/commands/system', {
+      action: 'create',
+      element: expect.objectContaining({ id: 'component-client', x: 120, y: 180 }),
+    });
+    expect(mutate).toHaveBeenNthCalledWith(2, 'System', '/commands/system', {
+      action: 'patch',
+      targetId: 'component-client',
+      changes: expect.objectContaining({ x: 240, y: 260 }),
+    });
+  });
+
+  it('persists Design screens, semantic kinds, style and interactions', async () => {
+    const { session, mutate } = sessionFor('Design');
+
+    expect(
+      session.apply({
+        type: 'add-screen',
+        screen: { id: 'screen-settings', name: 'Settings', route: '/settings' },
+      }).ok,
+    ).toBe(true);
+    expect(
+      session.apply({
+        type: 'add-node',
+        node: {
+          kind: 'Button',
+          parentId: 'screen-root',
+          label: 'Save',
+          text: 'Save changes',
+          x: 40,
+          y: 80,
+          width: 180,
+          height: 44,
+          color: '#f5f5f5',
+          backgroundColor: '#171717',
+          borderRadius: 8,
+        },
+      }).ok,
+    ).toBe(true);
+    session.apply({
+      type: 'update-node',
+      nodeId: 'button-save',
+      patch: {
+        backgroundColor: '#202020',
+        action: { type: 'navigate', targetScreenId: 'screen-settings' },
+      },
+    });
+    await flush();
+
+    expect(mutate).toHaveBeenNthCalledWith(1, 'Design', '/commands/design', {
+      action: 'create-screen',
+      name: 'Settings',
+      route: '/settings',
+    });
+    expect(mutate).toHaveBeenNthCalledWith(
+      2,
+      'Design',
+      '/commands/design',
+      expect.objectContaining({
+        action: 'create',
+        kind: 'button',
+        style: expect.objectContaining({ backgroundColor: '#171717', borderRadius: 8 }),
+      }),
+    );
+    expect(mutate).toHaveBeenNthCalledWith(3, 'Design', '/commands/design', {
+      action: 'patch',
+      targetId: 'button-save',
+      changes: {
+        backgroundColor: '#202020',
+        action: { type: 'navigate', targetScreenId: 'screen-settings' },
+      },
+    });
+  });
+
+  it('patches and promotes CodeMirror edits instead of reporting a false save', async () => {
+    const { session, mutateResult } = sessionFor('Product');
+
+    expect(session.editSource('src/App.tsx', 'export default function App() {}').ok).toBe(true);
+    await flush();
+
+    expect(mutateResult).toHaveBeenNthCalledWith(1, 'Product', '/commands/prototype', {
+      action: 'patch',
+      files: [{ path: 'src/App.tsx', patch: 'export default function App() {}' }],
+    });
+    expect(mutateResult).toHaveBeenNthCalledWith(
+      2,
+      'Product',
+      '/commands/prototype',
+      expect.objectContaining({ action: 'promote' }),
+    );
+  });
+
+  it('runs real prototype checks and writes a prepared export to a chosen directory', async () => {
+    const controller = new WebWorkspaceController('project-test');
+    const writes: string[] = [];
+    const directory = {
+      getDirectoryHandle: vi.fn(async () => directory),
+      getFileHandle: vi.fn(async (_name: string, options?: { create?: boolean }) => {
+        if (options?.create !== true) throw new DOMException('Missing', 'NotFoundError');
+        return {
+          createWritable: async () => ({
+            write: async (content: string) => {
+              writes.push(content);
+            },
+            close: async () => undefined,
+          }),
+        };
+      }),
+    };
+    Object.assign(window, { showDirectoryPicker: vi.fn(async () => directory) });
+    vi.spyOn(controller, 'mutateResult').mockImplementation(async (_arena, _path, body) =>
+      body.action === 'prepare'
+        ? {
+            ok: true,
+            body: {
+              success: true,
+              data: {
+                artifact: { materializationProfile: 'complete-project' },
+                files: [{ path: 'src/App.tsx', content: 'export default App', sha256: 'hash' }],
+                manifest: {},
+                checksums: 'hash',
+              },
+            },
+          }
+        : { ok: true, body: { success: true, data: { exitCode: 0 } } },
+    );
+    const product = new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller);
+    const exportSession = new WebArenaSessionFacade('Export', controller);
+
+    expect(product.runChecks().ok).toBe(true);
+    expect(exportSession.prepare().ok).toBe(true);
+    await flush();
+    // A generated prototype has no lockfile, and the install is frozen on
+    // purpose; without the lock step first, checks can only ever fail.
+    expect(controller.mutateResult).toHaveBeenCalledWith('Product', '/commands/prototype', {
+      action: 'execute',
+      task: 'lock_dependencies',
+    });
+    expect(controller.mutateResult).toHaveBeenCalledWith('Product', '/commands/prototype', {
+      action: 'execute',
+      task: 'install_dependencies',
+    });
+    expect(controller.mutateResult).toHaveBeenCalledWith('Product', '/commands/prototype', {
+      action: 'execute',
+      task: 'typecheck',
+    });
+    expect(await exportSession.materialize('Demo export', true)).toBe(true);
+
+    expect(writes).toEqual(['export default App']);
+    expect(product.getSnapshot().diagnostics).toEqual([]);
+    expect(exportSession.getSnapshot().lastOutcome).toBe('Export saved.');
+  });
+});

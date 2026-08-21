@@ -1,0 +1,98 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import {
+  badRequest,
+  jsonBody,
+  projectResponse,
+  requireProjectId,
+  serviceFailure,
+} from '../../../../src/server/api-helpers';
+import { isAuthorizedResponse, requireProjectAccess } from '../../../../src/server/auth';
+import { projectDirectoryService } from '../../../../src/server/services';
+import type { ProjectDirectoryResult, ProjectSummary } from '@vibeproductpal/application';
+
+export const runtime = 'nodejs';
+
+const directoryResponse = (result: ProjectDirectoryResult<ProjectSummary | true>) => {
+  if (result.ok) return NextResponse.json({ success: true, project: result.value });
+  const status =
+    result.error.code === 'PROJECT_NOT_FOUND'
+      ? 404
+      : result.error.code === 'PROJECT_FORBIDDEN'
+        ? 403
+        : result.error.code === 'INVALID_NAME'
+          ? 400
+          : 503;
+  return NextResponse.json({ success: false, error: result.error }, { status });
+};
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ projectId: string }> },
+) {
+  const { projectId } = await context.params;
+  const invalid = requireProjectId(projectId);
+  if (invalid !== null) return invalid;
+  const access = await requireProjectAccess(request, projectId);
+  if (isAuthorizedResponse(access)) return access;
+  return projectResponse(projectId);
+}
+
+/**
+ * Renames a project, or puts it away and brings it back.
+ *
+ * None of this is a product decision, so none of it advances an arena or a
+ * canonical revision: it changes how the project appears in the person's own
+ * list, and nothing the arenas depend on.
+ */
+export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ projectId: string }> },
+) {
+  const { projectId } = await context.params;
+  const invalid = requireProjectId(projectId);
+  if (invalid !== null) return invalid;
+  const access = await requireProjectAccess(request, projectId);
+  if (isAuthorizedResponse(access)) return access;
+  const body = await jsonBody(request);
+  if (body === null) return badRequest('A project change is required.');
+  const principal = { subject: access.principal.subject };
+  try {
+    if (typeof body.name === 'string')
+      return directoryResponse(
+        await projectDirectoryService.rename(projectId, principal, body.name),
+      );
+    if (typeof body.archived === 'boolean')
+      return directoryResponse(
+        await projectDirectoryService.setArchived(projectId, principal, body.archived),
+      );
+    return badRequest('A project change names a new name or an archived state.');
+  } catch (error) {
+    return serviceFailure(
+      error instanceof Error ? error.message : 'The project could not be changed.',
+    );
+  }
+}
+
+/** Deletes a project permanently. Only its owner can. */
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ projectId: string }> },
+) {
+  const { projectId } = await context.params;
+  const invalid = requireProjectId(projectId);
+  if (invalid !== null) return invalid;
+  const access = await requireProjectAccess(request, projectId);
+  if (isAuthorizedResponse(access)) return access;
+  try {
+    const deleted = await projectDirectoryService.delete(projectId, {
+      subject: access.principal.subject,
+    });
+    return deleted.ok
+      ? NextResponse.json({ success: true, projectId })
+      : directoryResponse(deleted);
+  } catch (error) {
+    return serviceFailure(
+      error instanceof Error ? error.message : 'The project could not be deleted.',
+    );
+  }
+}

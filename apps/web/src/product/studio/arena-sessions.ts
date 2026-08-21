@@ -1,0 +1,225 @@
+'use client';
+
+import type { ExportPackage } from '@vibeproductpal/application';
+import type {
+  ApplicationResult,
+  DesignSceneArtifactV1,
+  ProductPrototypeArtifactV1,
+} from '@vibeproductpal/contracts';
+import type {
+  AcceptedSnapshot,
+  Arena,
+  ProductPalSuggestion,
+  ProductProject,
+  SystemPayloadV1,
+  WorkingChangeOrigin,
+} from '@vibeproductpal/domain';
+
+/**
+ * The canonical arena session contract.
+ *
+ * Arena components render against these interfaces and nothing else. The
+ * canonical application is server-authoritative: a session holds the latest
+ * canonical response and forwards intent to the application commands behind the
+ * Next routes. It owns no domain authority of its own, which is why there is
+ * exactly one implementation of it.
+ */
+export const BRAINSTORM_CATEGORIES = [
+  'product-direction',
+  'primary-user',
+  'problem',
+  'value-proposition',
+  'core-use-cases',
+  'constraints-and-boundaries',
+  'success-signals',
+  'open-decisions',
+] as const;
+
+export type BrainstormCategory = (typeof BRAINSTORM_CATEGORIES)[number];
+
+/** The states a brief field can actually be in. */
+export const DECISION_STATES = ['Not discussed', 'Confirmed', 'Rejected', 'Unresolved'] as const;
+
+export type BrainstormDecisionState = (typeof DECISION_STATES)[number];
+
+export interface BrainstormLineageEntry {
+  readonly origin: WorkingChangeOrigin;
+  readonly revision: number;
+  readonly at: string;
+  readonly instructionReference?: string;
+  readonly suggestionId?: string;
+}
+
+export interface BrainstormDecision {
+  readonly id: BrainstormCategory;
+  readonly label: string;
+  readonly value: string;
+  readonly status: BrainstormDecisionState;
+  readonly lineage: readonly BrainstormLineageEntry[];
+}
+
+export interface BrainstormDirection {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly tradeoff: string;
+  readonly state: 'Exploring' | 'Rejected' | 'Dismissed';
+}
+
+export interface BrainstormPayload {
+  readonly decisions: readonly BrainstormDecision[];
+  readonly directions: readonly BrainstormDirection[];
+  readonly unresolvedItems: readonly string[];
+  readonly contradictions: readonly string[];
+}
+
+export interface ProductRuntimeView {
+  readonly status: string;
+  readonly previewUrl?: string;
+}
+
+export interface SourceDiagnostic {
+  readonly severity: 'error' | 'warning';
+  readonly file: string;
+  readonly message: string;
+}
+
+export interface SourceProposal {
+  readonly proposalId?: string;
+  readonly path: string;
+  readonly before: string;
+  readonly after: string;
+  readonly rationale: string;
+  readonly expectedSourceRevision: number;
+}
+
+interface ArenaSnapshotBase {
+  readonly project: ProductProject;
+  readonly lastOutcome: string;
+  readonly lastError: string | null;
+}
+
+export interface BrainstormSessionSnapshot extends ArenaSnapshotBase {
+  readonly payload: BrainstormPayload;
+  readonly acceptedSnapshot: AcceptedSnapshot | null;
+  readonly pendingConfirmation: {
+    readonly decisionId: BrainstormCategory;
+    readonly origin: 'agent-initiated-approved';
+  } | null;
+}
+
+export interface SystemSessionSnapshot extends ArenaSnapshotBase {
+  readonly payload: SystemPayloadV1 | null;
+  readonly acceptedSnapshot: AcceptedSnapshot | null;
+}
+
+export interface DesignSessionSnapshot extends ArenaSnapshotBase {
+  readonly artifact: DesignSceneArtifactV1 | null;
+  readonly acceptedSnapshot: AcceptedSnapshot | null;
+}
+
+export interface ProductSessionSnapshot extends ArenaSnapshotBase {
+  readonly artifact: ProductPrototypeArtifactV1 | null;
+  readonly runtime: ProductRuntimeView | null;
+  readonly acceptedSnapshot: AcceptedSnapshot | null;
+  readonly diagnostics: readonly SourceDiagnostic[];
+}
+
+export interface ExportSessionSnapshot extends ArenaSnapshotBase {
+  readonly package: ExportPackage | null;
+}
+
+export type ExportMaterializationProfile = 'complete-project' | 'clean-source';
+
+export type SessionOutcome = { readonly ok: boolean };
+
+/** Everything every arena session can do, regardless of which arena it serves. */
+export interface ArenaSessionBase<TSnapshot> {
+  readonly arena: Arena;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => TSnapshot;
+  readonly getProject: () => ProductProject;
+  readonly initialize: () => void;
+  readonly refreshFromAuthority: () => void;
+  readonly ensureArenaEditable: (arena: Arena) => boolean;
+  readonly acceptSnapshot: () => SessionOutcome;
+  readonly recordInstruction: (messageId: string, text: string) => void;
+  /** A person's direct edit in this arena. */
+  readonly applyManual: (
+    command: Readonly<Record<string, unknown>> | string,
+    value?: string,
+    status?: string,
+  ) => SessionOutcome;
+  /** A change the person directed Product Pal to make. */
+  readonly applyUserDirected: (...args: readonly unknown[]) => SessionOutcome;
+  readonly apply: (command: Readonly<Record<string, unknown>>) => SessionOutcome;
+}
+
+export interface BrainstormArenaSession extends ArenaSessionBase<BrainstormSessionSnapshot> {
+  readonly applyBrainstorm: (decisionId: string, value: string) => SessionOutcome;
+  readonly continueToSystem: () => boolean;
+}
+
+export interface SystemArenaSession extends ArenaSessionBase<SystemSessionSnapshot> {
+  readonly reopenBrainstorm: () => SessionOutcome;
+  readonly continueToDesign: () => boolean;
+}
+
+export interface DesignArenaSession extends ArenaSessionBase<DesignSessionSnapshot> {
+  readonly continueToProduct: () => boolean;
+}
+
+export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnapshot> {
+  readonly continueToExport: () => boolean;
+  readonly runChecks: () => SessionOutcome;
+  readonly editSource: (path?: string, content?: string) => SessionOutcome;
+  /**
+   * Makes a change Product Pal prepared in the working sandbox canonical.
+   *
+   * Patching the prototype's working tree and promoting it to canonical state
+   * are deliberately separate: the assistant can prepare a change, and the
+   * person decides whether it becomes the product.
+   */
+  readonly promoteSourceChange: (promotion: unknown) => Promise<SessionOutcome>;
+  readonly applyUserDirectedSourceSet: (
+    changes: readonly unknown[],
+    expectedWorkingRevision?: number,
+  ) => SessionOutcome;
+  readonly applyUserDirectedSourceChange: (
+    path?: string,
+    content?: string,
+    expectedWorkingRevision?: number,
+  ) => SessionOutcome;
+}
+
+export interface ExportArenaSession extends ArenaSessionBase<ExportSessionSnapshot> {
+  readonly prepare: (
+    expectedWorkingRevision?: number,
+    materializationProfile?: ExportMaterializationProfile,
+  ) => SessionOutcome;
+  readonly materialize: (destination?: string, overwrite?: boolean) => Promise<boolean>;
+}
+
+export type AnyArenaSession =
+  | BrainstormArenaSession
+  | SystemArenaSession
+  | DesignArenaSession
+  | ProductArenaSession
+  | ExportArenaSession;
+
+export interface ArenaSessions {
+  readonly brainstorm: BrainstormArenaSession;
+  readonly system: SystemArenaSession;
+  readonly design: DesignArenaSession;
+  readonly product: ProductArenaSession;
+  readonly exportSession: ExportArenaSession;
+}
+
+export type { ApplicationResult, DesignSceneArtifactV1, ProductPrototypeArtifactV1 };
+export type {
+  SystemComponent,
+  SystemPayloadV1,
+  SystemRelationship,
+  SystemArchitectureDraft,
+  ExplainSystemElementRequest,
+} from '@vibeproductpal/domain';

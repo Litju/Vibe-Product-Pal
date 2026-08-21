@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+.git
+.vercel
+.next
+**/.next
+.playwright-cli
+.eve
+**/.eve
+apps/desktop/out
+apps/desktop/.eve
+apps/desktop/preview-runtime
+apps/desktop/.webpack
+apps/desktop/product-pal-agent-runtime
+docs/research
+*.log

@@ -1,0 +1,14 @@
+{
+  "name": "@vibeproductpal/domain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "typecheck:ts7": "node ../../node_modules/ts7/bin/tsc --noEmit -p tsconfig.json",
+    "test:unit": "vitest run tests"
+  }
+}
