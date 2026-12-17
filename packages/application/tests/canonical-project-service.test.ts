@@ -104,6 +104,8 @@ describe('CanonicalProjectService', () => {
       commitInput(opened.value, working.value.project, firstHistory as readonly JsonValue[]),
     );
     expect(first).toMatchObject({ ok: true, value: { canonicalRevision: 1, changed: true } });
+    if (repository.record === null) throw new Error('canonical record missing');
+    repository.record = { ...repository.record, library: { name: 'Route journal' } };
 
     const snapshot = acceptArenaSnapshot(
       working.value.project,
@@ -135,6 +137,7 @@ describe('CanonicalProjectService', () => {
           },
         },
         history: secondHistory,
+        library: { name: 'Route journal' },
       },
     });
 

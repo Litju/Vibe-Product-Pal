@@ -2,8 +2,8 @@ import type {
   CanonicalProjectRecord,
   ProjectLibraryEntry,
   ProjectRepository,
-  ProjectRepositoryResult,
 } from './canonical-project-service';
+import { canonicalProjectFingerprint } from './canonical-project-service';
 import type {
   AuthenticatedPrincipal,
   ProjectAuthorityRepository,
@@ -212,18 +212,22 @@ export class ProjectDirectoryService {
     const role = await this.repository.projectRole(projectId, principal.subject);
     if (role === null) return fail('PROJECT_NOT_FOUND', 'That project could not be found.');
     if (role === 'viewer') return fail('PROJECT_FORBIDDEN', 'An editor or owner role is required.');
-    const read = await this.repository.read(projectId);
-    if (!read.ok) return fail('REPOSITORY_FAILURE', read.error.message);
-    if (read.value === null) return fail('PROJECT_NOT_FOUND', 'That project could not be found.');
-    const record = read.value;
-    const library = change(record.library ?? {});
-    // Naming a project is not a product decision, so the canonical revision is
-    // deliberately unchanged: nothing downstream of an arena depends on it.
-    const persisted: ProjectRepositoryResult<true> = await this.repository.persist({
-      ...record,
-      library,
-    });
-    if (!persisted.ok) return fail('REPOSITORY_FAILURE', persisted.error.message);
-    return { ok: true, value: summarizeProject({ ...record, library }, role) };
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const read = await this.repository.read(projectId);
+      if (!read.ok) return fail('REPOSITORY_FAILURE', read.error.message);
+      if (read.value === null) return fail('PROJECT_NOT_FOUND', 'That project could not be found.');
+      const record = read.value;
+      const updated = { ...record, library: change(record.library ?? {}) };
+      // Compare the complete record without advancing the product revision.
+      const persisted = await this.repository.persist(updated, {
+        expectedRevision: record.project.revision,
+        expectedFingerprint: canonicalProjectFingerprint(record),
+        expectedCanonicalRecord: record,
+      });
+      if (persisted.ok) return { ok: true, value: summarizeProject(updated, role) };
+      if (persisted.error.code !== 'CONFLICT')
+        return fail('REPOSITORY_FAILURE', persisted.error.message);
+    }
+    return fail('REPOSITORY_FAILURE', 'The project changed concurrently. Try again.');
   };
 }

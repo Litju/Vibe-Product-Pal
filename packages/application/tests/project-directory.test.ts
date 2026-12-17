@@ -4,6 +4,7 @@ import type {
   CanonicalProjectRecord,
   ProjectAuthorityRepository,
   ProjectRepository,
+  ProjectRepositoryPersistOptions,
   ProjectRepositoryResult,
   ProjectRole,
 } from '../src/index';
@@ -60,7 +61,11 @@ class MemoryDirectory implements ProjectRepository, ProjectAuthorityRepository {
 
   public persist = async (
     record: CanonicalProjectRecord,
+    options?: ProjectRepositoryPersistOptions,
   ): Promise<ProjectRepositoryResult<true>> => {
+    const stored = this.records.get(record.project.projectId);
+    if (stored !== options?.expectedCanonicalRecord)
+      return { ok: false, error: { code: 'CONFLICT', message: 'The project changed.' } };
     this.records.set(record.project.projectId, record);
     return { ok: true, value: true };
   };
@@ -191,6 +196,20 @@ describe('project directory', () => {
     const restored = await service.setArchived('project-1', owner, false);
     expect(restored.ok && restored.value.archivedAt).toBeNull();
     expect(repository.records.get('project-1')!.library?.archivedAt).toBeUndefined();
+  });
+
+  it('reconciles a rename and archival of the same project without losing either change', async () => {
+    const { repository, service } = seeded();
+    await repository.createProjectWithOwner(recordFor('project-1'), owner.subject);
+    const results = await Promise.all([
+      service.rename('project-1', owner, 'Belay Log'),
+      service.setArchived('project-1', owner, true),
+    ]);
+    expect(results.every((result) => result.ok)).toBe(true);
+    expect(repository.records.get('project-1')?.library).toEqual({
+      name: 'Belay Log',
+      archivedAt: '2026-08-20T12:00:00.000Z',
+    });
   });
 
   it('deletes a project only for its owner, and never for a stranger', async () => {
