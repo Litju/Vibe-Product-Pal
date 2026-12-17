@@ -22,6 +22,8 @@ import {
 
 export const runtime = 'nodejs';
 
+const MAX_PRODUCT_PAL_MESSAGE_LENGTH = 32_000;
+
 const statusForPersistenceCode = (code: string): number =>
   code === 'REPOSITORY_FAILURE' ? 503 : code.includes('STALE') ? 409 : 422;
 
@@ -41,6 +43,17 @@ export async function POST(
   const actor = requiredString(body, 'actor');
   const content = typeof body.content === 'string' ? body.content : null;
   const status = requiredString(body, 'status');
+  if (actor === 'user' && content !== null && content.length > MAX_PRODUCT_PAL_MESSAGE_LENGTH)
+    return NextResponse.json(
+      {
+        success: false,
+        error: {
+          code: 'MESSAGE_TOO_LARGE',
+          message: 'Messages must be 32,000 characters or fewer.',
+        },
+      },
+      { status: 413 },
+    );
   const memoryArena = arena !== null && isArena(arena) ? productPalArenaFor(arena as Arena) : null;
   if (
     turnId === null ||

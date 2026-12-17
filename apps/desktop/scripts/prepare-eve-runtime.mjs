@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createPackagingEnvironment } from './packaging-environment.mjs';
 
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(scriptRoot, '..');
@@ -10,6 +11,7 @@ const agentRoot = path.resolve(desktopRoot, '..', 'product-pal-agent');
 const output = path.join(agentRoot, '.output');
 const host = path.join(agentRoot, 'runtime-host.mjs');
 const destination = path.join(desktopRoot, 'product-pal-agent-runtime');
+const packagingEnvironment = createPackagingEnvironment(process.env, desktopRoot);
 const electronBinary = path.resolve(
   desktopRoot,
   '..',
@@ -29,7 +31,7 @@ if ((!currentNodeIsSupported && !existsSync(electronBinary)) || !existsSync(eveC
 const build = spawnSync(buildRuntime, [eveCli, 'build'], {
   cwd: agentRoot,
   env: {
-    ...process.env,
+    ...packagingEnvironment,
     ...(currentNodeIsSupported ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
   },
   stdio: 'inherit',
@@ -38,6 +40,13 @@ if (build.status !== 0) throw new Error(`Pinned Eve build failed with status ${b
 
 if (!existsSync(path.join(output, 'server', 'index.mjs')) || !existsSync(host))
   throw new Error('Build apps/product-pal-agent with pinned Eve before packaging the desktop app.');
+
+// The Eve CLI's build hook and the explicit built-app prewarm below both
+// resolve defaultBackend from this process environment. Constrain that probe
+// to just-bash while creating the portable fallback cache. The packaged
+// runtime starts in a separate process and retains Eve's normal host-based
+// backend selection and isolation behavior.
+process.env.EVE_DOCKER_PATH = packagingEnvironment.EVE_DOCKER_PATH;
 
 /**
  * Replaces every unresolvable dependency link in the copied runtime with real

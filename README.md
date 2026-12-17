@@ -10,6 +10,16 @@ the browser does.
 
 ![The Plan stage](docs/images/plan.png)
 
+## Getting started
+
+Open the hosted application from the [latest release](https://github.com/Litju/Vibe-Product-Pal/releases/latest). Create an account, verify your email, and create a project from the Projects screen.
+
+For Windows x64, download the desktop ZIP and its `SHA256SUMS.txt` from the same release. Verify the download with `Get-FileHash -Algorithm SHA256`, compare it with the published checksum, and extract the entire archive. Open `VibeProductPal.exe` from the extracted folder. Keep the bundled resources with the application. Projects are stored in your Windows user profile.
+
+For desktop inference, connect OpenCode Go with your own provider credentials. The app can use an existing OpenCode Go login, or you can set `OPENCODE_API_KEY` in your launch environment. See [configuration and release operations](docs/RELEASING.md).
+
+Start in **Plan** and tell Product Pal who your product is for and what it should do. Review proposed changes before applying them. Use **Structure** to map dependencies, **Design** to refine screens, **Preview** to run and edit the prototype, and **Export** to download or save a standalone project with its build instructions.
+
 ## Overview
 
 Agents that build products for you have one recurring failure: they change
@@ -18,10 +28,8 @@ and cannot tell what you decided from what was decided for you.
 
 Vibe Product Pal separates the two, structurally:
 
-- **Product Pal has no write authority.** It cannot reach storage. It can only
-  call the application's own tools, and those tools produce a _proposal_.
-- **A proposal is inert.** The application renders a preview of the change. It
-  becomes real only when you press Apply. Reject, and nothing happened.
+- **Product Pal works through application tools.** Application services check the current project, turn, and revision before accepting changes.
+- **Proposals await approval.** Review and apply a proposed change to update the project. Product Pal can also carry out a direct edit when you explicitly ask for it.
 - **Nothing is pre-accepted.** A fresh project shows `0 of 8 written`, because
   nothing has been written. There are no seeded decisions.
 
@@ -150,7 +158,7 @@ older Node fails loudly rather than producing a subtly broken tree.
 
 Desktop packaging additionally requires Windows x64.
 
-## Installation
+## Build from source
 
 ```bash
 git clone https://github.com/Litju/Vibe-Product-Pal.git
@@ -176,8 +184,7 @@ required only for Product Pal to answer.
 
 ## Provider setup
 
-Product Pal runs on [Eve](https://www.npmjs.com/package/eve) against any
-**OpenAI-compatible** provider. Four variables in `.env.local` configure it:
+Product Pal runs on [Eve](https://www.npmjs.com/package/eve) with OpenCode Go using the Responses API. Four variables in `.env.local` configure the web development runtime:
 
 | Variable           | What it is                     |
 | ------------------ | ------------------------------ |
@@ -186,8 +193,7 @@ Product Pal runs on [Eve](https://www.npmjs.com/package/eve) against any
 | `VPP_EVE_MODEL`    | Model id to run Product Pal on |
 | `VPP_EVE_BASE_URL` | Provider base URL              |
 
-Without them the product still opens and every stage still works — Product Pal
-reports itself as unavailable rather than pretending. To develop against a
+Without them, the application reports that Product Pal is unavailable. To develop against a
 deterministic fixture model instead of a real provider, set
 `VPP_EVE_MOCK_MODEL=1`; this is what the tests use.
 
@@ -297,3 +303,7 @@ Vibe Product Pal is built on open-source software. Every production dependency
 is MIT, Apache-2.0 or ISC; components adapted from other projects carry
 provenance comments naming their upstream source. See
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## Hosted Product Pal usage limits
+
+Hosted Neon deployments admit up to 100 Product Pal turns per authenticated account per UTC day by default. Set VPP_PRODUCT_PAL_DAILY_TURN_LIMIT to a positive integer to change the limit. Retries of the same project turn do not consume another admission; new turns across projects share the account limit. Development and desktop repositories do not use this quota. User messages over 32,000 characters are rejected with HTTP 413.

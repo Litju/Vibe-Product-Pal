@@ -100,6 +100,23 @@ describe('VPP semantic tool gateway', () => {
     );
   });
 
+  it('routes configured Vercel deployments to their own tool gateway before promotion', async () => {
+    vi.stubEnv('VERCEL', '1');
+    vi.stubEnv('VERCEL_URL', 'atelier-candidate.vercel.app');
+    vi.stubEnv('VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL', '1');
+    vi.stubEnv('VPP_TOOL_CALLBACK_URL', 'https://vibe-product-pal.example/api/eve/tools');
+    vi.stubEnv('VPP_TOOL_CALLBACK_TOKEN', 'callback-token');
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await executeSemanticTool('brainstorm_update', {}, userContext as never);
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://atelier-candidate.vercel.app/api/eve/tools',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
   it('preserves nested deployment-protection errors instead of hiding them as generic gateway failures', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('VPP_TOOL_CALLBACK_URL', 'https://vibe-product-pal.example/api/eve/tools');

@@ -509,7 +509,10 @@ const fixtureModel = mockModel({
 });
 
 export default defineAgent({
-  model: process.env.VPP_EVE_MOCK_MODEL === '1' ? fixtureModel : openCodeGoModel,
+  model:
+    process.env.VERCEL !== '1' && process.env.VPP_EVE_MOCK_MODEL === '1'
+      ? fixtureModel
+      : openCodeGoModel,
   modelContextWindowTokens: 200_000,
   limits: { maxInputTokensPerSession: 2_000_000, maxOutputTokensPerSession: 250_000 },
 });

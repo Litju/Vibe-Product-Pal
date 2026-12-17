@@ -63,14 +63,14 @@ const allowedEmails = (): readonly string[] =>
     .map((value) => normalizedEmail(value))
     .filter((value) => value.length > 0);
 
-/**
- * Private-alpha admission is deliberately evaluated on the server for every
- * authenticated request. Production has no implicit fallback identity or
- * allow-all behavior.
- */
+export const isPublicRegistrationEnabled = (): boolean =>
+  process.env.VPP_PUBLIC_REGISTRATION?.trim().toLowerCase() === 'true';
+
+/** Admission is evaluated on the server for every authenticated request. */
 export const isPrivateAlphaEmailAllowed = (email: string): boolean => {
   const candidate = normalizedEmail(email);
   if (candidate.length === 0) return false;
+  if (isPublicRegistrationEnabled()) return true;
   const configured = allowedEmails();
   if (isProduction() && configured.length === 0) return false;
   if (configured.length === 0) return !isProduction();
@@ -144,20 +144,50 @@ const normalizedOrigin = (value: string | undefined): string | null => {
   }
 };
 
-const deliverVerificationEmail = async (email: string, url: string): Promise<void> => {
+const exactVercelOrigin = (): string | null => {
+  if (process.env.VERCEL !== '1') return null;
+  const host = nonEmptyEnvironmentValue('VERCEL_URL');
+  if (host === null || host.includes('/') || host.includes('@') || host.includes(':')) return null;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app$/i.test(host)) return null;
+  return `https://${host.toLowerCase()}`;
+};
+
+const allowedAuthOrigins = (canonicalOrigin: string): readonly string[] => [
+  ...new Set(
+    [canonicalOrigin, exactVercelOrigin()].filter((value): value is string => value !== null),
+  ),
+];
+
+const deliverAuthEmail = async (
+  email: string,
+  url: string,
+  kind: 'verification' | 'password-reset',
+): Promise<void> => {
   const apiKey = nonEmptyEnvironmentValue('RESEND_API_KEY');
   const from = nonEmptyEnvironmentValue('AUTH_EMAIL_FROM');
   if (apiKey === null || from === null)
     throw new Error('AUTH_EMAIL_NOT_CONFIGURED: missing RESEND_API_KEY or AUTH_EMAIL_FROM');
 
-  const verificationURL = new URL(url);
+  const actionURL = new URL(url);
   const expectedOrigin = normalizedOrigin(nonEmptyEnvironmentValue('BETTER_AUTH_URL') ?? undefined);
   if (
     expectedOrigin === null ||
-    verificationURL.origin !== expectedOrigin ||
-    (isProduction() && verificationURL.protocol !== 'https:')
+    !allowedAuthOrigins(expectedOrigin).includes(actionURL.origin) ||
+    (isProduction() && actionURL.protocol !== 'https:')
   )
-    throw new Error('AUTH_EMAIL_INVALID_VERIFICATION_URL');
+    throw new Error(
+      kind === 'verification'
+        ? 'AUTH_EMAIL_INVALID_VERIFICATION_URL'
+        : 'AUTH_EMAIL_INVALID_PASSWORD_RESET_URL',
+    );
+
+  const verification = kind === 'verification';
+  const subject = verification
+    ? 'Verify your VibeProductPal account'
+    : 'Reset your VibeProductPal password';
+  const instruction = verification
+    ? 'Verify your email address to finish creating your VibeProductPal account:'
+    : 'Use this link to reset your VibeProductPal password:';
 
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -168,8 +198,8 @@ const deliverVerificationEmail = async (email: string, url: string): Promise<voi
     body: JSON.stringify({
       from,
       to: [email],
-      subject: 'Verify your VibeProductPal account',
-      text: `Verify your email address to finish creating your VibeProductPal account:\n\n${verificationURL.toString()}\n\nThis link expires in one hour. If you did not request this, you can ignore this email.`,
+      subject,
+      text: `${instruction}\n\n${actionURL.toString()}\n\nThis link expires in one hour. If you did not request this, you can ignore this email.`,
     }),
   });
   if (!response.ok) throw new Error('AUTH_EMAIL_DELIVERY_FAILED');
@@ -177,7 +207,7 @@ const deliverVerificationEmail = async (email: string, url: string): Promise<voi
 
 export const emailVerificationOptions = {
   sendVerificationEmail: async ({ user, url }: { user: { email: string }; url: string }) => {
-    await deliverVerificationEmail(user.email, url);
+    await deliverAuthEmail(user.email, url, 'verification');
   },
   sendOnSignUp: true,
   autoSignInAfterVerification: false,
@@ -190,6 +220,11 @@ export const emailAndPasswordOptions = {
   requireEmailVerification: true,
   minPasswordLength: 8,
   maxPasswordLength: 128,
+  revokeSessionsOnPasswordReset: true,
+  sendResetPassword: async ({ user, url }: { user: { email: string }; url: string }) => {
+    await deliverAuthEmail(user.email, url, 'password-reset');
+  },
+  resetPasswordTokenExpiresIn: 3600,
 } as const;
 
 type SocialProvider = 'google' | 'github';
@@ -261,9 +296,23 @@ export const createBetterAuth = () => {
 
   return betterAuth({
     database: databasePool,
-    baseURL: environment.baseUrl,
+    baseURL:
+      exactVercelOrigin() === null
+        ? environment.baseUrl
+        : {
+            allowedHosts: allowedAuthOrigins(environment.origin).map(
+              (origin) => new URL(origin).host,
+            ),
+            fallback: environment.origin,
+            protocol: 'https',
+          },
     secret: environment.secret,
-    trustedOrigins: [...new Set(trustedOrigins)],
+    trustedOrigins: [
+      ...new Set([
+        ...trustedOrigins,
+        ...(exactVercelOrigin() ? [exactVercelOrigin() as string] : []),
+      ]),
+    ],
     socialProviders: configuredSocialProviders(),
     account: {
       accountLinking: socialAccountLinkingOptions,

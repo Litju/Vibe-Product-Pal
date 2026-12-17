@@ -218,6 +218,7 @@ export class NeonPostgresProjectRepository
   public constructor(
     private readonly database: PostgresPool,
     private readonly now: () => string = () => new Date().toISOString(),
+    private readonly dailyTurnLimit = 100,
   ) {}
 
   public async read(
@@ -655,6 +656,61 @@ export class NeonPostgresProjectRepository
         }
         await client.query('COMMIT');
         return { ok: true, value: existing };
+      }
+      // Serialize all projects for an account on one transaction lock. The
+      // quota row is independent of projects and survives their deletion.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        lease.principalSubject,
+      ]);
+      // A concurrent retry may have waited for the first request's account
+      // lock. Re-read after that wait so it replays without charging.
+      const retriedResult = await client.query<TurnLeaseRow>(
+        `SELECT turn_id, project_id, principal_subject, arena,
+                expected_working_revision, eve_session_id, status,
+                started_at::text, updated_at::text
+           FROM vpp_product_pal_turn_leases
+          WHERE project_id = $1 AND turn_id = $2
+          FOR UPDATE`,
+        [lease.projectId, lease.turnId],
+      );
+      const retriedRow = retriedResult.rows[0];
+      if (retriedRow !== undefined) {
+        const retried = decodeTurnLease(retriedRow);
+        if (
+          retried === null ||
+          retried.projectId !== lease.projectId ||
+          retried.principalSubject !== lease.principalSubject ||
+          retried.eveSessionId !== lease.eveSessionId ||
+          retried.arena !== lease.arena ||
+          retried.expectedWorkingRevision !== lease.expectedWorkingRevision ||
+          retried.status !== 'active'
+        ) {
+          await client.query('ROLLBACK');
+          return conflictFailure('The Product Pal turn identity is already bound.');
+        }
+        await client.query('COMMIT');
+        return { ok: true, value: retried };
+      }
+      const usageDay = lease.startedAt.slice(0, 10);
+      const admission = await client.query<{ readonly admitted: boolean }>(
+        `INSERT INTO vpp_product_pal_daily_admissions
+           (principal_subject, usage_day, admitted_count)
+         VALUES ($1, $2::date, 1)
+         ON CONFLICT (principal_subject) DO UPDATE
+           SET usage_day = EXCLUDED.usage_day,
+               admitted_count = CASE
+                 WHEN vpp_product_pal_daily_admissions.usage_day = EXCLUDED.usage_day
+                   THEN vpp_product_pal_daily_admissions.admitted_count + 1
+                 ELSE 1
+               END
+         WHERE vpp_product_pal_daily_admissions.usage_day <> EXCLUDED.usage_day
+            OR vpp_product_pal_daily_admissions.admitted_count < $3
+         RETURNING admitted_count <= $3 AS admitted`,
+        [lease.principalSubject, usageDay, this.dailyTurnLimit],
+      );
+      if (admission.rows[0]?.admitted !== true) {
+        await client.query('ROLLBACK');
+        return conflictFailure('The account has reached its daily Product Pal turn limit.');
       }
       const activeResult = await client.query<TurnLeaseRow>(
         `SELECT turn_id, project_id, principal_subject, arena,

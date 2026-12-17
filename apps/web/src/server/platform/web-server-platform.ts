@@ -21,6 +21,15 @@ export const webDevelopmentRepository = developmentRepository;
 const isHostedProduction = (environment: NodeJS.ProcessEnv): boolean =>
   environment.NODE_ENV === 'production';
 
+const productionDailyTurnLimit = (environment: NodeJS.ProcessEnv): number => {
+  const configured = environment.VPP_PRODUCT_PAL_DAILY_TURN_LIMIT?.trim();
+  if (configured === undefined || configured.length === 0) return 100;
+  const limit = Number(configured);
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw new Error('INVALID_VPP_PRODUCT_PAL_DAILY_TURN_LIMIT');
+  return limit;
+};
+
 const productionDatabaseUrl = (environment: NodeJS.ProcessEnv): string => {
   const value = environment.DATABASE_URL?.trim();
   if (value === undefined || value.length === 0) throw new Error('PRODUCTION_DATABASE_REQUIRED');
@@ -36,6 +45,7 @@ export const createWebServerPlatform = (
     productionRepository ??= new NeonPostgresProjectRepository(
       createNeonPostgresPool(productionDatabaseUrl(environment)),
       now,
+      productionDailyTurnLimit(environment),
     );
     return productionRepository;
   };

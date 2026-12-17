@@ -310,6 +310,23 @@ describe('live web reliability protocol reproducers', () => {
     });
   });
 
+  it('rejects oversized user messages before writing Product Pal memory', async () => {
+    const response = await postProductPalTurn(
+      requestFor(`/api/projects/${projectId}/product-pal/turns`, {
+        turnId: 'oversized-message-turn',
+        arena: 'Brainstorm',
+        actor: 'user',
+        content: 'x'.repeat(32_001),
+        status: 'completed',
+      }),
+      params(),
+    );
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({
+      success: false,
+      error: { code: 'MESSAGE_TOO_LARGE' },
+    });
+  });
   it('maps a canonical storage outage to service-unavailable instead of conflict', async () => {
     const update = vi.spyOn(canonicalProjectService, 'updateProductPal').mockResolvedValue({
       ok: false,

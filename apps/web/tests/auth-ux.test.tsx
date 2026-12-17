@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const authMocks = vi.hoisted(() => ({
   email: vi.fn(),
   signUpEmail: vi.fn(),
+  requestPasswordReset: vi.fn(),
   social: vi.fn(),
   addPasskey: vi.fn(),
   signOut: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../src/client/auth-client', () => ({
     signUp: {
       email: authMocks.signUpEmail,
     },
+    requestPasswordReset: authMocks.requestPasswordReset,
     passkey: {
       addPasskey: authMocks.addPasskey,
     },
@@ -48,6 +50,7 @@ const user = userEvent.setup;
 beforeEach(() => {
   authMocks.email.mockReset().mockResolvedValue({ error: null });
   authMocks.signUpEmail.mockReset().mockResolvedValue({ error: null });
+  authMocks.requestPasswordReset.mockReset().mockResolvedValue({ error: null });
   authMocks.social.mockReset().mockResolvedValue({ error: null });
   authMocks.addPasskey.mockReset().mockResolvedValue({ error: null, data: {} });
   authMocks.signOut.mockReset().mockResolvedValue({ error: null });
@@ -77,6 +80,21 @@ describe('auth UX', () => {
     expect(screen.getByLabelText('Email')).toBeTruthy();
     expect(screen.getByLabelText('Password')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign in with email' })).toBeTruthy();
+  });
+
+  it('requests account recovery with the reset page and a generic receipt', async () => {
+    render(<AuthScreen publicRegistration />);
+    expect(screen.queryByText('Private alpha')).toBeNull();
+    await user().click(screen.getByRole('button', { name: 'Forgot password?' }));
+    await user().type(screen.getByLabelText('Email'), 'founder@example.com');
+    await user().click(screen.getByRole('button', { name: 'Send reset link' }));
+    expect(authMocks.requestPasswordReset).toHaveBeenCalledWith({
+      email: 'founder@example.com',
+      redirectTo: '/reset-password',
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'If an account exists for that email',
+    );
   });
 
   it('SOCIAL_SIGNIN_REQUEST calls Better Auth with the selected provider', async () => {
