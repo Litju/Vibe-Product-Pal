@@ -6,8 +6,9 @@
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { seedJourneyProject } from '../../scripts/seed-journey-project.mjs';
 
 export const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, '..', '..');
@@ -133,7 +134,6 @@ export const writeBrief = async (id, field, value, status) => {
 };
 
 export const seedRouteLog = async () => {
-  const { seedJourneyProject } = await import(join(repoRoot, 'scripts', 'seed-journey-project.mjs'));
   return seedJourneyProject(origin, headers);
 };
 
@@ -316,7 +316,7 @@ export const boardSize = (name) => {
 export const renderBoard = async (browser, name, path) => {
   const { width, height } = boardSize(name);
   const page = await newPage(browser, width, height);
-  await page.goto(`file://${join(boardsDir, `${name}.svg`)}`, { waitUntil: 'load' });
+  await page.goto(pathToFileURL(join(boardsDir, `${name}.svg`)).href, { waitUntil: 'load' });
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path });
   await page.close();

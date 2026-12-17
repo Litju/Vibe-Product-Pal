@@ -16,6 +16,7 @@
  */
 import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { analyse, anchorPairs, anchoredDiff, checkExpectations, domSnapshot, structureDiff, svgSnapshot, verdictFor } from './fidelity.mjs';
 import { DATA, EXPECT } from './boards.mjs';
 import {
@@ -574,7 +575,7 @@ try {
       const expected = await checkExpectations(page, expectations);
 
       const designPage = await newPage(browser, w, h);
-      await designPage.goto(`file://${join(boardsDir, `${board}.svg`)}`, { waitUntil: 'load' });
+      await designPage.goto(pathToFileURL(join(boardsDir, `${board}.svg`)).href, { waitUntil: 'load' });
       await designPage.evaluate(() => document.fonts.ready);
       const designPath = join(out, `${board}-design.png`);
       await designPage.screenshot({ path: designPath });

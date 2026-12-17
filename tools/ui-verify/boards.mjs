@@ -82,6 +82,7 @@ export const DATA = {
       [...PAL_STAGE_TALK, LIVE_TURN],
       [690, 826, 620, 46, 'the composer shows a live turn: its status line and the Stop button'],
       [600, 60, 400, 40, 'the header status follows the live turn'],
+      [672, 100, 128, 12, 'the SVG live status label extends below the declared header status region; the seed deliberately holds the DOM at Ready'],
     ],
     texts: [/working revision \d+/u],
     allow: [PROVENANCE, SAVING_NOTE, PLAN_PLACEHOLDER],

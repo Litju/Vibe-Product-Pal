@@ -2041,6 +2041,10 @@ textarea.input {
   flex-basis: 100%;
 }
 
+.product-pal-dialog-popup[data-variant='sheet'] .pal-context-line {
+  border-bottom: 0;
+}
+
 .pal-context-item + .pal-context-item {
   margin-left: 10.8px;
 }
@@ -2960,7 +2964,7 @@ textarea.input {
 .pal-margin-tab-name {
   position: relative;
   left: 9px;
-  margin-top: 10px;
+  margin-top: 8px;
   color: var(--ink-2);
   font-family: var(--font-serif-stack);
   font-size: 15px;
