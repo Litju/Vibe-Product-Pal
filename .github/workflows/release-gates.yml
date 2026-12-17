@@ -55,20 +55,34 @@ jobs:
       - name: Responsive and accessibility
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
+        env:
+          VPP_EVE_MOCK_MODEL: '1'
         run: |
           $web = Join-Path $env:GITHUB_WORKSPACE 'apps/web'
-          $server = Start-Process -FilePath node -ArgumentList @('node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', '3097') -WorkingDirectory $web -PassThru -WindowStyle Hidden
+          Push-Location $web
+          try {
+            $next = node -p "require.resolve('next/dist/bin/next')"
+            if ($LASTEXITCODE -ne 0) { throw 'Next.js could not be resolved.' }
+          } finally {
+            Pop-Location
+          }
+          $stdout = Join-Path $env:RUNNER_TEMP 'vpp-responsive-web.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'vpp-responsive-web-error.log'
+          $server = Start-Process -FilePath node -ArgumentList @(('"' + $next + '"'), 'dev', '--hostname', '127.0.0.1', '--port', '3097') -WorkingDirectory $web -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
           try {
             $origin = 'http://127.0.0.1:3097'
             $deadline = (Get-Date).AddMinutes(4)
             do {
               $server.Refresh()
-              if ($server.HasExited) { throw 'The web application exited during startup.' }
+              if ($server.HasExited) { break }
               try { $status = (Invoke-WebRequest $origin -TimeoutSec 10).StatusCode } catch { $status = 0 }
               if ($status -eq 200) { break }
               Start-Sleep -Seconds 2
             } while ((Get-Date) -lt $deadline)
-            if ($status -ne 200) { throw 'The web application did not become ready.' }
+            if ($status -ne 200) {
+              Get-Content -LiteralPath $stdout, $stderr -Tail 30
+              throw 'The web application did not become ready.'
+            }
             pnpm test:responsive $origin
             if ($LASTEXITCODE -ne 0) { throw 'The responsive and accessibility gate failed.' }
           } finally {

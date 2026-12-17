@@ -4,6 +4,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import { appendFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { openCodeSessionHeaders } from './lib/opencode-session.js';
+import { statelessOpenCodeModel } from './lib/opencode-model.js';
 
 const modelName = process.env.VPP_EVE_MODEL ?? 'gpt-5.6-luna';
 const providerId = process.env.VPP_EVE_PROVIDER ?? 'opencode-go';
@@ -25,6 +26,9 @@ type JsonRecord = Record<string, unknown>;
 
 const isRecord = (value: unknown): value is JsonRecord =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const safeProviderLabel = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/u.test(value) ? value : undefined;
 
 /** OpenCode rejects top-level oneOf/anyOf tool schemas; Eve still validates the original input. */
 const openCodeToolParameters = (schema: unknown): unknown => {
@@ -278,8 +282,8 @@ const providerResponseClassification = async (
       const parsed: unknown = await response.clone().json();
       const root = isRecord(parsed) ? parsed : {};
       const error = isRecord(root.error) ? root.error : root;
-      if (typeof error.type === 'string') errorType = error.type.slice(0, 80);
-      if (typeof error.code === 'string') errorCode = error.code.slice(0, 80);
+      errorType = safeProviderLabel(error.type) ?? 'HTTP_ERROR';
+      errorCode = safeProviderLabel(error.code) ?? 'none';
     } catch {
       errorType = 'HTTP_ERROR';
     }
@@ -383,7 +387,7 @@ const createOpenCodeGoModel = (sessionId?: string) => {
       }
     },
   });
-  return openCodeGo.responses(modelName);
+  return statelessOpenCodeModel(openCodeGo.responses(modelName));
 };
 
 /* Keep image detail explicit while preserving the SDK request shape sent to Responses. */
