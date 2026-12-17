@@ -35,7 +35,8 @@ afterEach(async () => {
   for (const port of ports.splice(0)) await port.stopPrototypeSession('project-sandbox');
 });
 
-describe('ExecutionSandboxPort bounded local development backend', () => {
+// This integration suite spawns real package-manager processes, including a clean install.
+describe('ExecutionSandboxPort bounded local development backend', { timeout: 60_000 }, () => {
   it('reuses one warm sandbox per project/session and synchronizes an exact fingerprint', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);
@@ -174,7 +175,7 @@ describe('ExecutionSandboxPort bounded local development backend', () => {
     ]);
     expect(qualified.ok, JSON.stringify(qualified.checks)).toBe(true);
     expect(qualified.manifestSha256).toMatch(/^[a-f0-9]{64}$/u);
-  }, 15000);
+  });
   it('still rejects a working tree with more than 200 actual source files', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);

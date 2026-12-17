@@ -1,0 +1,57 @@
+﻿▶ responsive/accessibility gate: surfaces
+  ✔ accepts each arena only when shell, workspace, journey and heading agree (5.9348ms)
+  ✔ rejects an arena that was clicked but not selected (0.4948ms)
+  ✔ rejects a surface whose label matches but whose arena does not (0.328ms)
+  ✔ rejects Product Pal and the account dialog when they are not open (1.2146ms)
+  ✔ has no answer for a missing probe or an unknown surface (0.8164ms)
+✔ responsive/accessibility gate: surfaces (16.4457ms)
+▶ responsive/accessibility gate: coverage
+  ✔ passes only with every required surface measured once at every viewport (0.5938ms)
+  ✔ fails a skipped surface (0.381ms)
+  ✔ fails a surface measured twice (a mis-selected arena counted as another) (3.9438ms)
+  ✔ fails an empty run (0.361ms)
+  ✔ treats a reading without measurements as not measured (5.2446ms)
+  ✔ fails text cut by its container, with what was cut and by what (0.2688ms)
+✔ responsive/accessibility gate: coverage (12.6694ms)
+▶ journey seed: failed commands
+  ✔ stops on a rejected Design creation instead of seeding a quieter fixture (7.9238ms)
+  ✔ stops on a route conflict for the second screen (7.1359ms)
+  ✔ stops on a failed acceptance (3.9561ms)
+  ✔ sends Design kinds the API accepts and always names a parent (12.1431ms)
+✔ journey seed: failed commands (31.759ms)
+▶ journey seed: fixture validation
+  ✔ accepts a fixture that holds what the seed wrote (0.8655ms)
+  ✔ rejects two screens on one route (0.3593ms)
+  ✔ rejects an orphaned node (0.4241ms)
+  ✔ rejects a design item missing from its screen (1.0673ms)
+  ✔ rejects an arena that was never accepted (1.0741ms)
+  ✔ rejects a prototype that does not carry the saved design (0.4106ms)
+✔ journey seed: fixture validation (7.4787ms)
+▶ a check listed with a known defect
+  ✔ is an ERROR, not the defect, when seeding fails with "fetch failed" before the operation (3.9374ms)
+  ✔ is a FAIL when an unrelated expectation fails before the operation (checks did not pass) (0.7205ms)
+  ✔ is a FAIL when the defect assertion is reached without the operation having run (0.5998ms)
+  ✔ is a FAIL when the operation ran but the evidence is a different failure (0.5073ms)
+  ✔ is a DEFECT only when the operation ran and the evidence carries the defect’s words — and the run is still red (2.7892ms)
+  ✔ is a PASS with a note when the defect no longer reproduces (0.4879ms)
+✔ a check listed with a known defect (11.7578ms)
+▶ a check with no known defect
+  ✔ cannot call its failure a defect (0.5309ms)
+✔ a check with no known defect (0.7688ms)
+▶ unexpected exceptions are fatal
+  ✔ stops the run at the first ERROR and reports the rest as NOT RUN (6.2531ms)
+  ✔ treats a harness TypeError (a bug in a check) as an ERROR, not a FAIL (0.3728ms)
+  ✔ exits non-zero when the filter matches nothing (2.1111ms)
+✔ unexpected exceptions are fatal (9.166ms)
+▶ the building blocks
+  ✔ expect throws a CheckFailure (9.5179ms)
+  ✔ a DefectReproduced with matching evidence but no listing on the check is a FAIL (0.3005ms)
+✔ the building blocks (10.052ms)
+ℹ tests 33
+ℹ suites 8
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 495.7015
