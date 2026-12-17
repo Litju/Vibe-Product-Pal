@@ -137,13 +137,19 @@ const acceptingSessions = (): ArenaSessions => {
         runtime: null,
         acceptedSnapshot: null,
         diagnostics: [],
+        verification: 'not-checked',
+        canAccept: true,
+        accepting: false,
+        sourceDrafts: new Map(),
+        sourceSaveError: null,
       }),
       continueToExport: () => true,
-      editSource: ok,
+      stageSourceEdit: () => undefined,
+      flushSourceEdits: async () => true,
       runChecks: ok,
       promoteSourceChange: async () => ok(),
-      applyUserDirectedSourceSet: ok,
-      applyUserDirectedSourceChange: ok,
+      applyUserDirectedSourceSet: async () => ok(),
+      applyUserDirectedSourceChange: async () => ok(),
     },
     exportSession: {
       ...base,
@@ -203,8 +209,8 @@ const renderRail = (
 };
 
 const send = async (prompt: string): Promise<void> => {
-  await screen.findByText('Assistant: Available');
-  fireEvent.change(screen.getByLabelText('Message assistant'), { target: { value: prompt } });
+  await screen.findByText('Product Pal: Available');
+  fireEvent.change(screen.getByLabelText('Message Product Pal'), { target: { value: prompt } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await act(async () => undefined);
 };
@@ -360,7 +366,7 @@ describe('Product Pal canonical synchronization', () => {
     ];
     renderRail(runtime.harness, async () => 0, longConversation);
 
-    const conversation = await screen.findByLabelText('Assistant conversation');
+    const conversation = await screen.findByLabelText('Product Pal conversation');
     Object.defineProperties(conversation, {
       clientHeight: { configurable: true, value: 160 },
       scrollHeight: { configurable: true, value: 1_600 },
@@ -804,7 +810,7 @@ describe('a change Product Pal prepared', () => {
     expect(screen.getByLabelText('After change').textContent).toBe('export default New');
     expect(promote).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Apply change' }));
     await waitFor(() => expect(promote).toHaveBeenCalledTimes(1));
     // The promotion is handed back exactly as the server prepared it.
     expect(promote.mock.calls.at(0)?.at(0)).toMatchObject({ sandboxSessionId: 'sandbox-1' });

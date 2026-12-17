@@ -14,11 +14,16 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { seedJourneyProject } from './seed-journey-project.mjs';
 import {
+  ARENA_SURFACES,
   AXE_SOURCE,
   LAYOUT_PROBE,
+  REQUIRED_SURFACES,
+  SURFACE_PROBE,
   VIEWPORTS,
+  coverageFailures,
   failuresFor,
   summarizeAxe,
+  surfaceMismatch,
 } from './responsive-accessibility.mjs';
 
 const here = resolve(fileURLToPath(import.meta.url), '..');
@@ -51,17 +56,35 @@ const openProjects = async (page) => {
   await page.waitForSelector('.projects-workspace', { timeout: 30_000 });
 };
 
-const selectArena = async (page, label) => {
+/**
+ * Waits until the live DOM is the surface asked for, or says why it is not.
+ * Returns the mismatch reasons of the last probe; empty means reached.
+ */
+const waitForSurface = async (page, surface, timeout = 15_000) => {
+  const deadline = Date.now() + timeout;
+  let reasons = ['not probed'];
+  while (Date.now() < deadline) {
+    const probe = await page.evaluate(SURFACE_PROBE).catch(() => null);
+    reasons = surfaceMismatch(surface, probe);
+    if (reasons.length === 0) return reasons;
+    await sleep(250);
+  }
+  return reasons;
+};
+
+/** Selects an arena by its step and proves the shell actually shows it. */
+const selectArena = async (page, entry) => {
   const clicked = await page.evaluate((name) => {
     const target = [...document.querySelectorAll('nav[aria-label="Project steps"] button')].find(
       (node) => (node.querySelector('.journey-step-name')?.textContent ?? '').trim() === name,
     );
-    if (target === undefined || target.disabled) return false;
+    if (target === undefined) return 'no step button';
+    if (target.disabled) return 'step is locked';
     target.click();
-    return true;
-  }, label);
-  if (clicked) await sleep(500);
-  return clicked;
+    return null;
+  }, entry.label);
+  if (clicked !== null) return [clicked];
+  return await waitForSurface(page, entry.surface);
 };
 
 /**
@@ -111,7 +134,7 @@ const run = async () => {
   const projectId = await seedJourneyProject(origin, headers);
   process.stdout.write(`  seeded ${projectId}\n`);
 
-  const executablePath = CHROME_CANDIDATES.find(Boolean);
+  const executablePath = process.env.CHROME_PATH ?? CHROME_CANDIDATES.find(Boolean);
   const browser = await puppeteer.launch({
     executablePath,
     headless: 'new',
@@ -135,65 +158,70 @@ const run = async () => {
       await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
       await page.goto(origin, { waitUntil: 'networkidle2' });
 
+      // Every surface is either measured after proving it is the right one,
+      // or recorded as a failure with the reason it could not be reached.
       const surfaces = [];
+      const reach = async (surface, reasons) => {
+        if (reasons.length === 0) surfaces.push([surface, await measure(page)]);
+        else surfaces.push([surface, { unreached: reasons.join('; ') }]);
+      };
+
       await openProjects(page);
-      surfaces.push(['Projects', await measure(page)]);
+      await reach('Projects', await waitForSurface(page, 'Projects'));
 
       await openProject(page, projectId);
       // A seeded project opens on the arena it reached, so every surface --
       // Plan included -- has to be selected rather than assumed.
-      for (const [surface, label] of [
-        ['Plan', 'Plan'],
-        ['Structure', 'Structure'],
-        ['Design', 'Design'],
-        ['Preview', 'Preview'],
-        ['Export', 'Export'],
-      ]) {
-        const reached = await selectArena(page, label);
-        if (!reached) {
-          surfaces.push([surface, { skipped: 'arena not reachable in this project' }]);
-          continue;
-        }
-        surfaces.push([surface, await measure(page)]);
-      }
+      for (const entry of ARENA_SURFACES)
+        await reach(entry.surface, await selectArena(page, entry));
 
       // Product Pal: the persistent rail where there is room, the drawer where
-      // there is not. Both have to be measured as the person meets them.
-      const drawerOpened = await page.evaluate(() => {
-        const trigger = [...document.querySelectorAll('button')].find((node) =>
-          /open assistant|assistant/i.test(node.getAttribute('aria-label') ?? ''),
-        );
-        if (trigger === undefined) return false;
-        trigger.click();
-        return true;
-      });
-      await sleep(400);
-      surfaces.push(['Product Pal', await measure(page)]);
-      if (drawerOpened) await page.keyboard.press('Escape').catch(() => undefined);
-      await sleep(200);
+      // there is not. Either way it has to be open when it is measured.
+      const palAlreadyOpen = (await page.evaluate(SURFACE_PROBE)).palOpen;
+      let drawerOpened = false;
+      if (!palAlreadyOpen)
+        drawerOpened = await page.evaluate(() => {
+          const trigger = [...document.querySelectorAll('.product-pal-collapsed button')].find(
+            (node) => /open product pal/iu.test(node.getAttribute('aria-label') ?? ''),
+          );
+          if (trigger === undefined) return false;
+          trigger.click();
+          return true;
+        });
+      await reach(
+        'Product Pal',
+        palAlreadyOpen || drawerOpened
+          ? await waitForSurface(page, 'Product Pal')
+          : ['no way to open Product Pal'],
+      );
+      if (drawerOpened) {
+        await page.keyboard.press('Escape');
+        await sleep(300);
+      }
 
       const accountOpened = await page.evaluate(() => {
         const trigger = [...document.querySelectorAll('button')].find(
-          (node) => (node.textContent ?? '').trim() === 'Account',
+          (node) =>
+            (node.textContent ?? '').trim() === 'Account' ||
+            node.getAttribute('aria-label') === 'Account',
         );
         if (trigger === undefined) return false;
         trigger.click();
         return true;
       });
-      await sleep(400);
-      surfaces.push([
+      await reach(
         'Account/Security',
-        accountOpened ? await measure(page) : { skipped: 'no account panel on this host' },
-      ]);
+        accountOpened ? await waitForSurface(page, 'Account/Security') : ['no account control'],
+      );
 
       for (const [surface, reading] of surfaces) {
-        if (reading.skipped !== undefined) {
-          process.stdout.write(`  ${viewport.name} ${surface}: skipped (${reading.skipped})\n`);
-          continue;
-        }
-        const surfaceFailures = failuresFor(surface, viewport.name, reading.layout, reading.axe);
+        const surfaceFailures =
+          reading.unreached !== undefined
+            ? [`${surface} @ ${viewport.name}: SURFACE_NOT_REACHED (${reading.unreached})`]
+            : failuresFor(surface, viewport.name, reading.layout, reading.axe);
         failures.push(...surfaceFailures);
-        readings.push({ viewport: viewport.name, surface, ...reading });
+        if (reading.unreached === undefined)
+          readings.push({ viewport: viewport.name, surface, ...reading });
         process.stdout.write(
           `  ${viewport.name} ${surface}: ${surfaceFailures.length === 0 ? 'ok' : surfaceFailures.join('; ')}\n`,
         );
@@ -209,11 +237,16 @@ const run = async () => {
     await browser.close();
   }
 
+  // Nothing counts as a pass unless every surface at every viewport was measured.
+  failures.push(...coverageFailures(VIEWPORTS, readings));
+
   const receipt = {
     origin,
     projectId,
     at: new Date().toISOString(),
     viewports: VIEWPORTS.map((viewport) => viewport.name),
+    required: VIEWPORTS.length * REQUIRED_SURFACES.length,
+    measured: readings.length,
     failures,
     readings,
   };
@@ -224,7 +257,7 @@ const run = async () => {
   );
   process.stdout.write(
     failures.length === 0
-      ? '\nRESPONSIVE=PASS\nACCESSIBILITY=PASS\n'
+      ? `\nSURFACES=${String(readings.length)}/${String(receipt.required)}\nRESPONSIVE=PASS\nACCESSIBILITY=PASS\n`
       : `\nRESPONSIVE/ACCESSIBILITY FAILURES (${String(failures.length)}):\n${failures.map((line) => `  ${line}`).join('\n')}\n`,
   );
   process.exitCode = failures.length === 0 ? 0 : 1;

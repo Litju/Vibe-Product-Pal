@@ -23,6 +23,18 @@ be preserved when the file is moved or edited.
 | `apps/web/src/product/components/prompt-kit/PromptInput.tsx`            | prompt-kit — `https://prompt-kit.com/c/prompt-input.json`                  | MIT (github.com/ibelick/prompt-kit)                                                                                                                                                                                                                                               | Replaces shadcn/Tailwind primitives with the VPP shell CSS; binds value/focus/autosize to the assistant-ui external store. |
 | `apps/web/src/product/components/beautiful-ui/ProductPalPrimitives.tsx` | Beautiful UI — `https://beautifului.dev/`                                  | No licence file published by the upstream catalog at the time of audit. VPP's file is an independent implementation of the documented interaction patterns (Thinking, Tool Chips, Task Rows, Prompt Bar, Recommendation, Context, Diff, Approval), not a copy of upstream source. | Typed Product Pal state and VPP CSS tokens replace the catalog's demo state and Tailwind.                                  |
 
+## Bundled fonts
+
+The Atelier interface ships three typefaces as self-hosted `woff2` files in
+`apps/web/app/fonts/`, loaded through `next/font/local`. They are the fontsource
+builds of each family; the full licence text sits beside each file.
+
+| Font           | Files                                           | Licence                                                                      |
+| -------------- | ----------------------------------------------- | ---------------------------------------------------------------------------- |
+| EB Garamond    | `eb-garamond.woff2`, `eb-garamond-italic.woff2` | SIL Open Font License 1.1, Copyright 2017 The EB Garamond Project Authors    |
+| Inter          | `inter.woff2`                                   | SIL Open Font License 1.1, Copyright 2016 The Inter Project Authors          |
+| JetBrains Mono | `jetbrains-mono.woff2`                          | SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors |
+
 ## Installed production dependencies
 
 | Package                       | Version | Licence    |

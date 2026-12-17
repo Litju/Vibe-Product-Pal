@@ -2,7 +2,9 @@
 
 import React, { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
+import { CircleAlert, FingerprintPattern, LoaderCircle, LogOut, Plus, X } from 'lucide-react';
 import { authClient } from './auth-client';
+import { BrandMark, Rosette } from '../product/components/atelier/Atelier';
 
 type AuthAction = 'email' | 'signup' | 'google';
 type AuthMode = 'signin' | 'signup';
@@ -114,17 +116,32 @@ export const AuthScreen = () => {
     setPasswordConfirmation('');
   };
 
+  const mismatch = message === 'Passwords do not match.';
   return (
     <main className="auth-screen">
+      <div className="auth-backdrop" aria-hidden="true">
+        <Rosette states={AUTH_ROSETTE} r={330} inner={0.985} label={false} />
+      </div>
+      <header className="auth-masthead">
+        <span className="brand-lockup">
+          <BrandMark />
+        </span>
+        <span className="wordmark">
+          Vibe<span>Product</span>Pal
+        </span>
+        <span className="auth-journey" aria-hidden="true">
+          Plan · Structure · Design · Preview · Export
+        </span>
+      </header>
       <section className="auth-card" aria-labelledby="auth-title">
         <div className="auth-brand-mark" aria-hidden="true">
-          VP
+          <BrandMark size={40} />
         </div>
-        <p className="auth-eyebrow">Private alpha</p>
+        <p className="auth-eyebrow overline">Private alpha</p>
         <h1 id="auth-title">Welcome to VibeProductPal</h1>
         <p className="auth-intro">Sign in or create an approved account to continue.</p>
 
-        <div className="auth-mode-switch" aria-label="Email account action">
+        <div className="auth-mode-switch segmented" role="group" aria-label="Email account action">
           <button
             type="button"
             aria-pressed={mode === 'signin'}
@@ -161,7 +178,7 @@ export const AuthScreen = () => {
         </div>
 
         <div className="auth-divider" role="separator">
-          <span>or use email</span>
+          <span>or with email</span>
         </div>
 
         <form
@@ -171,7 +188,7 @@ export const AuthScreen = () => {
           aria-busy={busy !== null}
         >
           {mode === 'signup' ? (
-            <>
+            <div className="field">
               <label htmlFor="auth-name">Name</label>
               <input
                 id="auth-name"
@@ -182,31 +199,35 @@ export const AuthScreen = () => {
                 required
                 disabled={busy !== null}
               />
-            </>
+            </div>
           ) : null}
-          <label htmlFor="auth-email">Email</label>
-          <input
-            id="auth-email"
-            type="email"
-            autoComplete="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            required
-            disabled={busy !== null}
-          />
-          <label htmlFor="auth-password">Password</label>
-          <input
-            id="auth-password"
-            type="password"
-            autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            minLength={8}
-            required
-            disabled={busy !== null}
-          />
+          <div className="field">
+            <label htmlFor="auth-email">Email</label>
+            <input
+              id="auth-email"
+              type="email"
+              autoComplete="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              disabled={busy !== null}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="auth-password">Password</label>
+            <input
+              id="auth-password"
+              type="password"
+              autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              minLength={8}
+              required
+              disabled={busy !== null}
+            />
+          </div>
           {mode === 'signup' ? (
-            <>
+            <div className="field">
               <label htmlFor="auth-password-confirmation">Confirm password</label>
               <input
                 id="auth-password-confirmation"
@@ -217,26 +238,43 @@ export const AuthScreen = () => {
                 minLength={8}
                 required
                 disabled={busy !== null}
+                aria-invalid={mismatch}
+                aria-describedby={mismatch ? 'auth-mismatch' : undefined}
               />
-            </>
+              {mismatch ? (
+                <p id="auth-mismatch" className="field-error" role="alert">
+                  <CircleAlert aria-hidden="true" />
+                  {message}
+                </p>
+              ) : null}
+            </div>
           ) : null}
-          <button type="submit" className="auth-submit-button" disabled={busy !== null}>
+          <button
+            type="submit"
+            className="button button-accent button-lg button-block auth-submit-button"
+            disabled={busy !== null}
+            aria-label={mode === 'signin' ? 'Sign in with email' : 'Create account with email'}
+          >
+            {busy === 'email' || busy === 'signup' ? (
+              <LoaderCircle className="is-spinning" aria-hidden="true" />
+            ) : null}
             {mode === 'signin'
               ? busy === 'email'
                 ? 'Signing in…'
-                : 'Sign in with email'
+                : 'Sign in'
               : busy === 'signup'
                 ? 'Creating account…'
-                : 'Create account with email'}
+                : 'Create account'}
           </button>
         </form>
 
-        {message === null ? null : (
+        {message === null || mismatch ? null : (
           <p
             className={`auth-status${message === signUpSuccessMessage ? '' : ' auth-status-error'}`}
             role={message === signUpSuccessMessage ? 'status' : 'alert'}
             aria-live="polite"
           >
+            {message === signUpSuccessMessage ? null : <CircleAlert aria-hidden="true" />}
             {message}
           </p>
         )}
@@ -245,6 +283,8 @@ export const AuthScreen = () => {
     </main>
   );
 };
+
+const AUTH_ROSETTE = Array.from({ length: 8 }, () => 'open' as const);
 
 export type AuthenticatedWebUser = {
   readonly id: string;
@@ -255,9 +295,12 @@ export type AuthenticatedWebUser = {
 export const AccountSecurityPanel = ({
   user,
   onClose,
+  onSignOut,
 }: {
   readonly user: AuthenticatedWebUser | null;
   readonly onClose: () => void;
+  /** Hosted accounts can sign out from here; a local owner has nothing to leave. */
+  readonly onSignOut?: () => void;
 }) => {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -309,33 +352,43 @@ export const AccountSecurityPanel = ({
           >
             <div className="auth-security-header">
               <div>
-                <p className="auth-eyebrow">Account</p>
-                <h2 id="account-security-title">Security</h2>
+                <p className="auth-eyebrow overline">Account</p>
+                <h2 id="account-security-title" className="dialog-title">
+                  Security
+                </h2>
               </div>
               <button
                 ref={closeButtonRef}
                 type="button"
-                className="auth-close-button"
+                className="icon-button auth-close-button"
                 onClick={onClose}
                 aria-label="Close account security"
               >
-                ×
+                <X aria-hidden="true" />
               </button>
             </div>
             <p id="account-security-description" className="auth-security-copy">
               Add a passkey for faster, phishing-resistant sign-in on this account.
             </p>
             <div className="auth-security-row">
+              <span className="auth-security-icon" aria-hidden="true">
+                <FingerprintPattern />
+              </span>
               <div>
                 <strong>Passkeys</strong>
                 <span>Use your device or password manager.</span>
               </div>
               <button
                 type="button"
-                className="auth-submit-button"
+                className="button button-sm"
                 onClick={() => void addPasskey()}
                 disabled={busy}
               >
+                {busy ? (
+                  <LoaderCircle className="is-spinning" aria-hidden="true" />
+                ) : (
+                  <Plus aria-hidden="true" />
+                )}
                 {busy ? 'Adding…' : 'Add a passkey'}
               </button>
             </div>
@@ -343,6 +396,14 @@ export const AccountSecurityPanel = ({
               <p className="auth-status" role="status" aria-live="polite">
                 {message}
               </p>
+            )}
+            {onSignOut === undefined ? null : (
+              <div className="auth-security-footer">
+                <button type="button" className="button button-quiet button-sm" onClick={onSignOut}>
+                  <LogOut aria-hidden="true" />
+                  Sign out
+                </button>
+              </div>
             )}
           </Dialog.Popup>
         </Dialog.Viewport>

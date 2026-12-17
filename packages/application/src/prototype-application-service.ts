@@ -86,6 +86,7 @@ export interface PrototypeInspectCommand extends PrototypeCommandContext {
 
 export interface PrototypeExecuteCommand extends PrototypeCommandContext {
   readonly task: SandboxTask;
+  readonly expectedSourceFingerprint?: string;
 }
 
 export interface PrototypePreviewCommand extends PrototypeCommandContext {
@@ -133,6 +134,7 @@ type ResultData =
   | PrototypeWorkspaceView
   | PrototypePatchWorkingTreeResult
   | PrototypePromotionResult
+  | { readonly changed: false }
   | SandboxTaskResult
   | SandboxDiagnostics
   | { readonly status: string; readonly url?: string }
@@ -331,17 +333,26 @@ export class PrototypeApplicationService {
   public async executePrototype(
     input: PrototypeExecuteCommand,
   ): Promise<PrototypeApplicationResult<SandboxTaskResult>> {
-    return this.withWorkspace(input, async (workspace) =>
-      this.success(
-        workspace,
-        await this.execution.executeTask({
-          sandbox: workspace.sandbox,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          task: input.task,
-        }),
-      ),
-    );
+    return this.withWorkspace(input, async (workspace) => {
+      const binding = {
+        sandbox: workspace.sandbox,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+      };
+      const isClean = async () =>
+        (await this.execution.extractWorkingTreeDiff(binding)).files.length === 0;
+      if (
+        input.expectedSourceFingerprint !== undefined &&
+        input.expectedSourceFingerprint !== workspace.workspaceFingerprint
+      )
+        return failure('STALE_FINGERPRINT', 'App checks target an older source revision.');
+      if (input.expectedSourceFingerprint !== undefined && !(await isClean()))
+        return failure('CONFLICT', 'The sandbox has source changes awaiting approval.');
+      const result = await this.execution.executeTask({ ...binding, task: input.task });
+      if (input.expectedSourceFingerprint !== undefined && !(await isClean()))
+        return failure('CONFLICT', 'The sandbox source changed while checks were running.');
+      return this.success(workspace, result);
+    });
   }
 
   public async previewPrototype(
@@ -371,6 +382,52 @@ export class PrototypeApplicationService {
     );
   }
 
+  /** A direct edit writes the working revision without leaving a sandbox patch behind on failure. */
+  public async savePrototypeSource(
+    input: PrototypePatchWorkingTreeCommand,
+  ): Promise<PrototypeApplicationResult<PrototypePromotionResult | { readonly changed: false }>> {
+    const contextFailure = isBoundedContext(input) ?? userAuthority(input);
+    if (contextFailure !== null) return contextFailure;
+    if (input.files.length === 0 || input.files.length > 20)
+      return failure('INVALID_OPERATION', 'Prototype patch set is not bounded.');
+    return this.withWorkspace<PrototypePromotionResult | { readonly changed: false }>(
+      input,
+      async (workspace) => {
+        const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+        if (prior !== undefined)
+          return prior as PrototypeApplicationResult<PrototypePromotionResult>;
+        const canonicalByPath = new Map(workspace.files.map((file) => [file.path, file.content]));
+        const changes: SandboxWorkingTreeDiff['files'][number][] = [];
+        const seen = new Set<string>();
+        for (const { path, patch } of input.files) {
+          const before = canonicalByPath.get(path);
+          if (before === undefined || seen.has(path))
+            return failure(
+              'INVALID_OPERATION',
+              'Prototype edit targets must be distinct existing files.',
+            );
+          seen.add(path);
+          if (before !== patch)
+            changes.push({
+              path,
+              baseSha256: sha256FileContent(before),
+              currentSha256: sha256FileContent(patch),
+              content: patch,
+            });
+        }
+        const diff: SandboxWorkingTreeDiff = {
+          projectId: input.projectId,
+          sandboxSessionId: workspace.sandbox.id,
+          baseCanonicalRevision: workspace.canonicalRevision,
+          baseWorkspaceFingerprint: workspace.workspaceFingerprint,
+          files: changes,
+        };
+        if (changes.length === 0) return this.success(workspace, { changed: false as const });
+        return this.commitSourceDiff(input, workspace, diff);
+      },
+    );
+  }
+
   public async promotePrototypeDiff(
     input: PrototypePromotionCommand,
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
@@ -394,93 +451,101 @@ export class PrototypeApplicationService {
         input.promotion.diff.baseWorkspaceFingerprint !== input.promotion.baseWorkspaceFingerprint
       )
         return failure('STALE_REVISION', 'Prototype promotion targets a stale sandbox base.');
-      let promoted: readonly CanonicalSourceFile[];
-      try {
-        promoted = validateSandboxDiffPromotion({
-          projectId: input.projectId,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          canonicalFiles: workspace.files,
-          diff: input.promotion.diff,
-        });
-      } catch (caught) {
-        return failure(
-          /stale|base|fingerprint/iu.test(caught instanceof Error ? caught.message : '')
-            ? 'STALE_FINGERPRINT'
-            : 'INVALID_OPERATION',
-          caught instanceof Error ? caught.message : 'Prototype promotion validation failed.',
-        );
-      }
-      const nextArtifact = updatedProduct(workspace.artifact, input.promotion.diff);
-      if (isFailure(nextArtifact)) return nextArtifact;
-      const edited = editArenaWorking(
-        workspace.record.project,
-        input.projectId,
-        'Product',
-        nextArtifact as unknown as JsonValue,
-        input.expectedWorkingRevision,
-        'user-directed-agent',
-        this.options.now(),
-      );
-      if (!edited.ok) return failure('STALE_REVISION', edited.error.message);
-      const historyReference = `prototype-promotion:${input.commandId}`;
-      const committed = await this.canonical.commit({
-        projectId: input.projectId,
-        project: edited.value.project,
-        artifacts: workspace.record.artifacts,
-        history: [
-          ...workspace.record.history,
-          {
-            type: 'prototype-promotion',
-            reference: historyReference,
-            commandId: input.commandId,
-            canonicalRevision: edited.value.project.revision,
-            workingRevision: edited.value.project.arenas.Product.workingRevision,
-            authority: input.authority.classification,
-          },
-        ],
-        baseRevision: workspace.record.project.revision,
-        baseFingerprint: canonicalProjectFingerprint(workspace.record),
-        expectedRevision: edited.value.project.revision,
-      });
-      if (!committed.ok)
-        return failure(
-          committed.error.code === 'REPOSITORY_FAILURE' ? 'PERSISTENCE_FAILED' : 'CONFLICT',
-          committed.error.message,
-        );
-      const promotedFingerprint = workspaceFingerprintFor(promoted);
-      const result = this.success(
-        {
-          ...workspace,
-          canonicalRevision: committed.value.canonicalRevision,
-          workingRevision: edited.value.project.arenas.Product.workingRevision,
-          workspaceFingerprint: promotedFingerprint,
-          files: promoted,
-        },
-        {
-          canonical: true as const,
-          promotedFiles: promoted,
-          diff: input.promotion.diff,
-          historyReference,
-        },
-      );
-      this.idempotency.set(
-        `${input.idempotencyKey}:canonical`,
-        result as PrototypeApplicationResult<ResultData>,
-      );
-      try {
-        await this.execution.syncCanonicalWorkspace({
-          sandbox: workspace.sandbox,
-          projectId: input.projectId,
-          canonicalRevision: committed.value.canonicalRevision,
-          workspaceFingerprint: promotedFingerprint,
-          files: promoted,
-        });
-      } catch {
-        await this.execution.stopPrototypeSession(input.projectId).catch(() => undefined);
-      }
-      return result;
+      return this.commitSourceDiff(input, workspace, input.promotion.diff);
     });
+  }
+
+  private async commitSourceDiff(
+    input: PrototypeCommandContext,
+    workspace: Workspace,
+    diff: SandboxWorkingTreeDiff,
+  ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
+    let promoted: readonly CanonicalSourceFile[];
+    try {
+      promoted = validateSandboxDiffPromotion({
+        projectId: input.projectId,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+        canonicalFiles: workspace.files,
+        diff,
+      });
+    } catch (caught) {
+      return failure(
+        /stale|base|fingerprint/iu.test(caught instanceof Error ? caught.message : '')
+          ? 'STALE_FINGERPRINT'
+          : 'INVALID_OPERATION',
+        caught instanceof Error ? caught.message : 'Prototype promotion validation failed.',
+      );
+    }
+    const nextArtifact = updatedProduct(workspace.artifact, diff);
+    if (isFailure(nextArtifact)) return nextArtifact;
+    const edited = editArenaWorking(
+      workspace.record.project,
+      input.projectId,
+      'Product',
+      nextArtifact as unknown as JsonValue,
+      input.expectedWorkingRevision,
+      'user-directed-agent',
+      this.options.now(),
+    );
+    if (!edited.ok) return failure('STALE_REVISION', edited.error.message);
+    const historyReference = `prototype-promotion:${input.commandId}`;
+    const committed = await this.canonical.commit({
+      projectId: input.projectId,
+      project: edited.value.project,
+      artifacts: workspace.record.artifacts,
+      history: [
+        ...workspace.record.history,
+        {
+          type: 'prototype-promotion',
+          reference: historyReference,
+          commandId: input.commandId,
+          canonicalRevision: edited.value.project.revision,
+          workingRevision: edited.value.project.arenas.Product.workingRevision,
+          authority: input.authority.classification,
+        },
+      ],
+      baseRevision: workspace.record.project.revision,
+      baseFingerprint: canonicalProjectFingerprint(workspace.record),
+      expectedRevision: edited.value.project.revision,
+    });
+    if (!committed.ok)
+      return failure(
+        committed.error.code === 'REPOSITORY_FAILURE' ? 'PERSISTENCE_FAILED' : 'CONFLICT',
+        committed.error.message,
+      );
+    const promotedFingerprint = workspaceFingerprintFor(promoted);
+    const result = this.success(
+      {
+        ...workspace,
+        canonicalRevision: committed.value.canonicalRevision,
+        workingRevision: edited.value.project.arenas.Product.workingRevision,
+        workspaceFingerprint: promotedFingerprint,
+        files: promoted,
+      },
+      {
+        canonical: true as const,
+        promotedFiles: promoted,
+        diff,
+        historyReference,
+      },
+    );
+    this.idempotency.set(
+      `${input.idempotencyKey}:canonical`,
+      result as PrototypeApplicationResult<ResultData>,
+    );
+    try {
+      await this.execution.syncCanonicalWorkspace({
+        sandbox: workspace.sandbox,
+        projectId: input.projectId,
+        canonicalRevision: committed.value.canonicalRevision,
+        workspaceFingerprint: promotedFingerprint,
+        files: promoted,
+      });
+    } catch {
+      await this.execution.stopPrototypeSession(input.projectId).catch(() => undefined);
+    }
+    return result;
   }
 
   public async runPrototypeCompatibility(

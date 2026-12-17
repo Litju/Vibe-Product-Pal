@@ -42,6 +42,10 @@ export const LAYOUT_PROBE = `(() => {
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
   const visible = (node) => {
+    // Content Chromium lays out but does not render (a closed <details>, a
+    // content-visibility: hidden subtree) is not on screen.
+    if (typeof node.checkVisibility === 'function' && !node.checkVisibility({ contentVisibilityAuto: true }))
+      return false;
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')
       return false;
@@ -105,9 +109,9 @@ export const LAYOUT_PROBE = `(() => {
 
   // Product Pal has to remain reachable at every size: a persistent rail when
   // there is room, a drawer trigger when there is not.
-  const rail = document.querySelector('.web-pal-dock, [aria-label="Assistant"]');
+  const rail = document.querySelector('.web-pal-dock, [aria-label="Assistant"], [aria-label="Product Pal"]');
   const drawerTrigger = [...document.querySelectorAll('button')].find(
-    (node) => /assistant/i.test(node.getAttribute('aria-label') ?? node.textContent ?? ''),
+    (node) => /assistant|product pal/i.test(node.getAttribute('aria-label') ?? node.textContent ?? ''),
   );
   const productPalOffscreen =
     rail === null
@@ -133,6 +137,120 @@ export const LAYOUT_PROBE = `(() => {
     });
   }).length;
 
+  // Nothing in the page may sit underneath a floating control from outside it
+  // (the narrow ask bar, a docked panel): a line, its actions or a focused
+  // field that is covered cannot be read or used. Each candidate is first
+  // clipped by the containers that scroll or clip it, then probed at its
+  // centre and corners; a hit from outside <main> is an occlusion.
+  const occluded = [];
+  const mainNode = document.querySelector('main');
+  if (mainNode !== null && dialogs.length === 0) {
+    const candidates = mainNode.querySelectorAll(
+      'button, a[href], input, textarea, select, [role="button"], [tabindex="0"], h1, h2, h3, p, li',
+    );
+    for (const node of candidates) {
+      if (!visible(node)) continue;
+      let box = rectOf(node);
+      for (let parent = node.parentElement; parent !== null && parent !== document.body; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.overflow === 'visible' && style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+        const clip = rectOf(parent);
+        box = {
+          left: Math.max(box.left, clip.left),
+          top: Math.max(box.top, clip.top),
+          right: Math.min(box.right, clip.right),
+          bottom: Math.min(box.bottom, clip.bottom),
+        };
+      }
+      box = {
+        left: Math.max(box.left, 0),
+        top: Math.max(box.top, 0),
+        right: Math.min(box.right, viewportWidth),
+        bottom: Math.min(box.bottom, viewportHeight),
+      };
+      if (box.right - box.left < 6 || box.bottom - box.top < 6) continue;
+      const points = [
+        [(box.left + box.right) / 2, (box.top + box.bottom) / 2],
+        [box.left + 3, box.top + 3],
+        [box.right - 3, box.bottom - 3],
+      ];
+      for (const [x, y] of points) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit === null || node.contains(hit) || hit.contains(node) || mainNode.contains(hit)) continue;
+        // The page itself is not an overlay, nor is development tooling
+        // (Next's dev indicator) or the transient toast region.
+        if (hit === document.documentElement || hit === document.body) continue;
+        if (hit.closest('nextjs-portal, section[aria-label^="Notifications"]') !== null) continue;
+        if (hit.closest('[data-sonner-toaster]') !== null) continue;
+        occluded.push({
+          selector: node.tagName.toLowerCase() + (node.className && typeof node.className === 'string' ? '.' + node.className.split(' ')[0] : ''),
+          text: (node.getAttribute('aria-label') ?? node.textContent ?? '').trim().slice(0, 40),
+          by: hit.closest('[class]')?.className?.toString().split(' ')[0] ?? hit.tagName.toLowerCase(),
+        });
+        break;
+      }
+    }
+  }
+
+  // Text cut by a container that hides its overflow, without an ellipsis and
+  // without a way to scroll to the rest, cannot be read. Pannable canvases
+  // and scaled thumbnails clip by design. Also caught: a nowrap strip that
+  // pushes whole items out of sight while showing the first ones.
+  const clippedTexts = [];
+  const clipsByDesign = '.react-flow, .design-canvas, .mini-screen, .mini-screen-plane, .product-preview-viewport';
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const textNode = walker.currentNode;
+    const value = (textNode.textContent ?? '').replace(/[\\s]+/g, ' ').trim();
+    const parent = textNode.parentElement;
+    if (value.length < 2 || parent === null || !visible(parent)) continue;
+    if (parent.closest('.screen-reader-only, .sr-announcement, script, style, noscript, nextjs-portal')) continue;
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    if (rects.length === 0) continue;
+    const box = {
+      left: Math.min(...rects.map((rect) => rect.left)),
+      top: Math.min(...rects.map((rect) => rect.top)),
+      right: Math.max(...rects.map((rect) => rect.right)),
+      bottom: Math.max(...rects.map((rect) => rect.bottom)),
+    };
+    if (box.bottom < 0 || box.top > viewportHeight || box.right < 0 || box.left > viewportWidth) continue;
+    // Walk up once per axis: the first container that scrolls in an axis
+    // makes the rest reachable in that axis; the first that hides overflow
+    // in an axis decides whether the text is cut in it.
+    let ellipsis = false;
+    let doneX = false;
+    let doneY = false;
+    for (let block = parent; block !== null && block !== document.body && !(doneX && doneY); block = block.parentElement) {
+      const style = getComputedStyle(block);
+      // An ellipsis is only drawn by a box that itself clips its overflow.
+      if ((style.textOverflow === 'ellipsis' && style.overflowX !== 'visible') || Number(style.webkitLineClamp) > 0) ellipsis = true;
+      if (block.closest(clipsByDesign) !== null) break;
+      const scrolls = (value) => value === 'auto' || value === 'scroll';
+      const hides = (value) => value === 'hidden' || value === 'clip';
+      const clip = block.getBoundingClientRect();
+      // At least 2x2px on show: a 1px visually-hidden box paints nothing.
+      const partlyShown = Math.min(box.right, clip.right) - Math.max(box.left, clip.left) >= 2 && Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top) >= 2;
+      const name = block.tagName.toLowerCase() + (typeof block.className === 'string' && block.className ? '.' + block.className.trim().split(/[\\s]+/)[0] : '');
+      if (!doneX && scrolls(style.overflowX)) doneX = true;
+      else if (!doneX && hides(style.overflowX)) {
+        doneX = true;
+        const cutX = Math.max(0, box.right - clip.right, clip.left - box.left);
+        const pushedOut = !partlyShown && box.left >= clip.right && box.top < clip.bottom && box.bottom > clip.top && block.scrollWidth > block.clientWidth + 1;
+        if (!ellipsis && ((partlyShown && cutX > 1) || pushedOut))
+          clippedTexts.push({ text: value.slice(0, 40), by: name, cut: pushedOut ? 'whole' : Math.round(cutX) + 'px wide' });
+      }
+      if (!doneY && scrolls(style.overflowY)) doneY = true;
+      else if (!doneY && hides(style.overflowY)) {
+        doneY = true;
+        const cutY = Math.max(0, box.bottom - clip.bottom, clip.top - box.top);
+        if (!ellipsis && partlyShown && cutY > 2)
+          clippedTexts.push({ text: value.slice(0, 40), by: name, cut: Math.round(cutY) + 'px tall' });
+      }
+    }
+  }
+
   // Two things claiming to be the page, or two first-level headings, means the
   // person cannot tell what they are looking at, and neither can a screenreader.
   const mains = [...document.querySelectorAll('main')].filter(visible).length;
@@ -146,6 +264,9 @@ export const LAYOUT_PROBE = `(() => {
     clippedPrimaryActions,
     productPalOffscreen,
     modalCollisions,
+    occluded: occluded.slice(0, 8),
+    occludedCount: occluded.length,
+    clippedTexts: clippedTexts.slice(0, 8),
     mains,
     headings,
   };
@@ -166,10 +287,116 @@ export const summarizeAxe = (results) => {
   };
 };
 
+/**
+ * The surfaces the gate must reach at every viewport. A surface that was not
+ * reached -- or that turned out to be a different surface -- is a failure, not
+ * a skip: a gate that passes without measuring has measured nothing.
+ */
+export const ARENA_SURFACES = [
+  { surface: 'Plan', label: 'Plan', arena: 'Brainstorm', title: 'Shape the idea' },
+  { surface: 'Structure', label: 'Structure', arena: 'System', title: 'Compose the structure' },
+  { surface: 'Design', label: 'Design', arena: 'Design', title: 'Design the screens' },
+  { surface: 'Preview', label: 'Preview', arena: 'Product', title: 'Try the prototype' },
+  { surface: 'Export', label: 'Export', arena: 'Export', title: 'Export the app' },
+];
+
+export const REQUIRED_SURFACES = [
+  'Projects',
+  ...ARENA_SURFACES.map((entry) => entry.surface),
+  'Product Pal',
+  'Account/Security',
+];
+
+/**
+ * What is actually on screen, read from the live DOM: which arena the shell
+ * says is active, which step the journey marks current, the page's heading,
+ * and whether Product Pal and a dialog are visible.
+ */
+export const SURFACE_PROBE = `(() => {
+  const visible = (node) => {
+    if (node === null) return false;
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+      rect.top < window.innerHeight && rect.left < window.innerWidth;
+  };
+  const shell = document.querySelector('.vpp-web-shell');
+  const main = document.querySelector('main[data-arena].arena-workspace');
+  const current = document.querySelector('nav[aria-label="Project steps"] [aria-current="page"]');
+  const heading = [...document.querySelectorAll('h1')].find((node) => node.offsetParent !== null || visible(node));
+  const openPal = [...document.querySelectorAll('.product-pal')].find(
+    (node) => !node.classList.contains('product-pal-collapsed') && visible(node),
+  );
+  const dialog = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].find(visible);
+  return {
+    projectsHome: visible(document.querySelector('.projects-workspace')),
+    shellArena: shell?.getAttribute('data-arena') ?? null,
+    mainArena: main?.getAttribute('data-arena') ?? null,
+    currentStep: current?.querySelector('.journey-step-name')?.textContent?.trim() ?? null,
+    heading: heading?.textContent?.replace(/\\s+/g, ' ').trim() ?? null,
+    palOpen: openPal !== undefined,
+    palDrawer: openPal?.classList.contains('product-pal-drawer-open') ?? false,
+    dialog: dialog === undefined ? null : (dialog.getAttribute('aria-label') ?? dialog.textContent?.replace(/\\s+/g, ' ').trim().slice(0, 60) ?? ''),
+  };
+})()`;
+
+/** Why a probe is not the surface that was asked for; empty when it is. */
+export const surfaceMismatch = (surface, probe) => {
+  const reasons = [];
+  if (probe === null || probe === undefined) return ['no probe'];
+  if (surface === 'Projects') {
+    if (!probe.projectsHome) reasons.push('projects home not shown');
+    if (probe.heading !== 'Your projects') reasons.push(`heading "${probe.heading}"`);
+    return reasons;
+  }
+  const arena = ARENA_SURFACES.find((entry) => entry.surface === surface);
+  if (arena !== undefined) {
+    if (probe.shellArena !== arena.arena) reasons.push(`shell shows ${probe.shellArena}`);
+    if (probe.mainArena !== arena.arena) reasons.push(`workspace shows ${probe.mainArena}`);
+    if (probe.currentStep !== arena.label) reasons.push(`journey marks ${probe.currentStep}`);
+    if (probe.heading !== arena.title) reasons.push(`heading "${probe.heading}"`);
+    return reasons;
+  }
+  if (surface === 'Product Pal') {
+    if (!probe.palOpen) reasons.push('Product Pal is not open');
+    return reasons;
+  }
+  if (surface === 'Account/Security') {
+    if (probe.dialog === null || !/security/iu.test(probe.dialog))
+      reasons.push('account dialog not open');
+    return reasons;
+  }
+  return [`unknown surface ${surface}`];
+};
+
+/**
+ * Coverage: every required surface at every viewport has exactly one
+ * measured reading. Anything missing, skipped or measured twice fails.
+ */
+export const coverageFailures = (viewports, readings) => {
+  const failures = [];
+  for (const viewport of viewports)
+    for (const surface of REQUIRED_SURFACES) {
+      const matches = readings.filter(
+        (reading) => reading.viewport === viewport.name && reading.surface === surface,
+      );
+      if (matches.length === 0)
+        failures.push(`${surface} @ ${viewport.name}: SURFACE_NOT_MEASURED`);
+      else if (matches.length > 1)
+        failures.push(
+          `${surface} @ ${viewport.name}: SURFACE_MEASURED_${String(matches.length)}_TIMES`,
+        );
+    }
+  return failures;
+};
+
 /** Every failure this gate refuses to pass, read off one surface measurement. */
 export const failuresFor = (surface, viewport, layout, axe) => {
   const failures = [];
   const at = `${surface} @ ${viewport}`;
+  if (layout === undefined || layout === null || axe === undefined || axe === null)
+    return [`${at}: SURFACE_NOT_MEASURED`];
   if (layout.horizontalOverflow > 0)
     failures.push(`${at}: HORIZONTAL_OVERFLOW=${String(layout.horizontalOverflow)}px`);
   for (const node of layout.overflowing)
@@ -179,6 +406,10 @@ export const failuresFor = (surface, viewport, layout, axe) => {
   for (const action of layout.clippedPrimaryActions)
     failures.push(`${at}: PRIMARY_ACTION_CLIPPING "${action}"`);
   if (layout.productPalOffscreen) failures.push(`${at}: PRODUCT_PAL_OFFSCREEN`);
+  for (const node of layout.occluded ?? [])
+    failures.push(`${at}: OBSCURED_BY_OVERLAY (${node.selector} "${node.text}" under ${node.by})`);
+  for (const node of layout.clippedTexts ?? [])
+    failures.push(`${at}: TEXT_CLIPPED ("${node.text}" loses ${node.cut} to ${node.by})`);
   if (layout.modalCollisions > 0)
     failures.push(`${at}: MODAL_COLLISION=${String(layout.modalCollisions)}`);
   if (layout.mains !== 1) failures.push(`${at}: MAIN_COUNT=${String(layout.mains)}`);

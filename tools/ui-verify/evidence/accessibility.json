@@ -1,0 +1,935 @@
+{
+  "at": "2026-12-17T02:06:29.450Z",
+  "viewports": [
+    "1440x900",
+    "1280x800",
+    "1024x768",
+    "768x1024",
+    "390x844"
+  ],
+  "required": 40,
+  "measured": 40,
+  "failures": [],
+  "readings": [
+    {
+      "viewport": "1440x900",
+      "surface": "Projects",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Plan",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Structure",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Design",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Preview",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Export",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Product Pal",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1440x900",
+      "surface": "Account/Security",
+      "layout": {
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Projects",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Plan",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Structure",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Design",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Preview",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Export",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Product Pal",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1280x800",
+      "surface": "Account/Security",
+      "layout": {
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Projects",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Plan",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Structure",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Design",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Preview",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Export",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Product Pal",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "1024x768",
+      "surface": "Account/Security",
+      "layout": {
+        "viewportWidth": 1024,
+        "viewportHeight": 768,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Projects",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Plan",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Structure",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Design",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Preview",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Export",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Product Pal",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "768x1024",
+      "surface": "Account/Security",
+      "layout": {
+        "viewportWidth": 768,
+        "viewportHeight": 1024,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Projects",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Plan",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Structure",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Design",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Preview",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Export",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Product Pal",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    },
+    {
+      "viewport": "390x844",
+      "surface": "Account/Security",
+      "layout": {
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "horizontalOverflow": 0,
+        "overflowing": [],
+        "clippedPrimaryActions": [],
+        "productPalOffscreen": false,
+        "modalCollisions": 0,
+        "occluded": [],
+        "occludedCount": 0,
+        "clippedTexts": [],
+        "mains": 1,
+        "headings": 1
+      },
+      "axe": {
+        "serious": 0,
+        "critical": 0,
+        "detail": []
+      }
+    }
+  ]
+}

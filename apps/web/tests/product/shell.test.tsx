@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebVppShell } from '../../src/client/web-vpp-shell';
 import { arenaLabel } from '../../src/product/components/JourneyRail';
@@ -87,9 +87,10 @@ describe('canonical application shell', () => {
       />,
     );
     await waitFor(() => expect(document.querySelector('.vpp-web-shell')).not.toBeNull());
-    // Named rather than labelled by its glyph: a phone-sized header shows the
-    // icon alone, so the name has to be stated on the control itself.
-    screen.getByRole('button', { name: 'Start a new project' }).click();
+    // The global action lives in the project menu beside the project's name,
+    // so it is named there rather than left as a bare glyph in the header.
+    fireEvent.click(screen.getByRole('button', { name: /^Project menu: Twin parity fixture/u }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New project' }));
     expect(onNewProject).toHaveBeenCalledTimes(1);
   });
 
@@ -112,8 +113,10 @@ describe('responsive Product Pal', () => {
 
     // The shell always renders Product Pal collapsed; the drawer is the narrow
     // composition of the same component, not a second implementation.
-    const opener = await screen.findByRole('button', { name: /assistant/iu });
-    expect(document.querySelector('.product-pal-collapsed')).not.toBeNull();
+    await waitFor(() => expect(document.querySelector('.product-pal-collapsed')).not.toBeNull());
+    const collapsed = document.querySelector<HTMLElement>('.product-pal-collapsed');
+    if (collapsed === null) throw new Error('Product Pal did not collapse');
+    const opener = within(collapsed).getByRole('button', { name: /product pal/iu });
 
     opener.click();
     await waitFor(() => expect(document.querySelector('.product-pal-drawer-open')).not.toBeNull());

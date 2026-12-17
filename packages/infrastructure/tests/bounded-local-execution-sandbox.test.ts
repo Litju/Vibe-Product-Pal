@@ -16,6 +16,7 @@ const source = (): readonly CanonicalSourceFile[] => [
       scripts: {
         check: `node -e "console.log(process.env.OPENCODE_API_KEY || 'isolated')"`,
         typecheck: `node -e "console.log('typecheck-pass')"`,
+        cache: `node -e "for(let i=0;i<205;i++)require('node:fs').writeFileSync(require('node:path').join(process.env.HOME,String(i)),'cache')"`,
         test: `node -e "console.log('test-pass')"`,
         build: `node -e "console.log('build-pass')"`,
       },
@@ -34,7 +35,8 @@ afterEach(async () => {
   for (const port of ports.splice(0)) await port.stopPrototypeSession('project-sandbox');
 });
 
-describe('ExecutionSandboxPort bounded local development backend', () => {
+// This integration suite spawns real package-manager processes, including a clean install.
+describe('ExecutionSandboxPort bounded local development backend', { timeout: 60_000 }, () => {
   it('reuses one warm sandbox per project/session and synchronizes an exact fingerprint', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);
@@ -110,7 +112,7 @@ describe('ExecutionSandboxPort bounded local development backend', () => {
     expect(result.output).not.toContain('founder-secret');
   });
 
-  it('never writes sandbox-only mutations back and creates a fresh Export clean-room', async () => {
+  it('keeps runtime cache files out of a source edit and qualifies the canonical export', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);
     const sandbox = await port.ensurePrototypeSession({
@@ -126,6 +128,13 @@ describe('ExecutionSandboxPort bounded local development backend', () => {
       workspaceFingerprint: fingerprint,
       files,
     });
+    const cached = await port.executeTask({
+      sandbox,
+      canonicalRevision: 9,
+      workspaceFingerprint: fingerprint,
+      task: { task: 'package_script', name: 'cache' },
+    });
+    expect(cached.ok, cached.output).toBe(true);
     await port.editWorkingTree({
       sandbox,
       canonicalRevision: 9,
@@ -166,7 +175,58 @@ describe('ExecutionSandboxPort bounded local development backend', () => {
     ]);
     expect(qualified.ok, JSON.stringify(qualified.checks)).toBe(true);
     expect(qualified.manifestSha256).toMatch(/^[a-f0-9]{64}$/u);
-  }, 15000);
+  });
+  it('uses a generated lock for frozen installs without adding it to the source diff', async () => {
+    const port = new BoundedLocalExecutionSandboxPort();
+    ports.push(port);
+    const projectId = 'project-sandbox';
+    const sandbox = await port.ensurePrototypeSession({ projectId, sessionId: 'generated-lock' });
+    const files = source().filter(({ path }) => path !== 'pnpm-lock.yaml');
+    const revision = {
+      sandbox,
+      canonicalRevision: 3,
+      workspaceFingerprint: workspaceFingerprintFor(files),
+    };
+    await port.syncCanonicalWorkspace({ ...revision, projectId, files });
+    for (const task of ['lock_dependencies', 'install_dependencies', 'typecheck'] as const) {
+      const result = await port.executeTask({ ...revision, task: { task } });
+      expect(result.ok, result.output).toBe(true);
+    }
+    await port.editWorkingTree({
+      ...revision,
+      edits: [
+        {
+          path: 'src/value.txt',
+          expectedSha256: createHash('sha256').update('canonical').digest('hex'),
+          content: 'after checks',
+        },
+      ],
+    });
+    const diff = await port.extractWorkingTreeDiff(revision);
+    expect(diff.files.map(({ path, content }) => ({ path, content }))).toEqual([
+      { path: 'src/value.txt', content: 'after checks' },
+    ]);
+  });
+
+  it('still rejects a working tree with more than 200 actual source files', async () => {
+    const port = new BoundedLocalExecutionSandboxPort();
+    ports.push(port);
+    const projectId = 'project-sandbox';
+    const sandbox = await port.ensurePrototypeSession({ projectId, sessionId: 'large-source' });
+    const files = Array.from({ length: 201 }, (_, index) => ({
+      path: `src/value-${index}.txt`,
+      content: 'tracked source',
+    }));
+    const revision = {
+      sandbox,
+      canonicalRevision: 1,
+      workspaceFingerprint: workspaceFingerprintFor(files),
+    };
+    await port.syncCanonicalWorkspace({ ...revision, projectId, files });
+    await expect(port.extractWorkingTreeDiff(revision)).rejects.toThrow(
+      'bounded source-file limit',
+    );
+  });
 });
 
 describe('sandbox environment policy', () => {

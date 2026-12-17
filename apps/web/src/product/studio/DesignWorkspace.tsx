@@ -12,19 +12,198 @@ import {
   DESIGN_NODE_KINDS,
   type DesignNodeKind,
   type DesignSceneNodeV1,
+  type SystemComponentKind,
 } from '@vibeproductpal/domain';
 import type { DesignArenaSession } from './arena-sessions';
-import { Collapsible } from '@base-ui/react/collapsible';
-import { PanelRightClose, SlidersHorizontal } from 'lucide-react';
+import { Popover } from '@base-ui/react/popover';
+import {
+  AlignCenterVertical,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AppWindow,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Eye,
+  EyeOff,
+  Frame,
+  Image,
+  LayoutPanelTop,
+  Lock,
+  LockOpen,
+  PanelTop,
+  Plus,
+  RectangleHorizontal,
+  Search,
+  ServerCog,
+  Square,
+  SquareStack,
+  TextCursorInput,
+  Trash2,
+  Type,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  acceptedRevisionLabel,
+  at,
+  Segmented,
+  StageActions,
+  StageLine,
+  StageStatus,
+  stageStatusFrom,
+} from '../components/atelier/Atelier';
+import { KIND_ICONS, ToolButton } from './SystemGraphWorkspace';
 
 const SCALE = 0.62;
-/** The authority artboard occupies roughly three quarters of the canvas width. */
-const ARTBOARD_CANVAS_RATIO = 0.9;
 const SNAP = 8;
+/* The artboard sits in the well with room for its caption above and the
+   palette below (design/redesign board 61). */
+const ARTBOARD_SIDE = 28;
+const ARTBOARD_TOP = 58;
+const ARTBOARD_BOTTOM = 92;
+const INSPECTOR_WIDTH = 276;
 
 const snap = (value: number) => Math.round(value / SNAP) * SNAP;
 
-export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSession }) => {
+export const DESIGN_ICONS: Readonly<Record<DesignNodeKind, LucideIcon>> = {
+  Screen: AppWindow,
+  Frame,
+  Container: LayoutPanelTop,
+  Text: Type,
+  Button: RectangleHorizontal,
+  Input: TextCursorInput,
+  Image,
+  Card: SquareStack,
+  Navigation: PanelTop,
+};
+
+/** A labelled number in a shallow: "X  320". */
+/**
+ * A field that is edited as text and saved once: on Enter or when focus
+ * leaves. Saving every keystroke made a multi-digit value race its own
+ * intermediate saves ("2", "20", "200"); Escape puts the saved value back.
+ */
+const useDraftField = <T,>(
+  value: T,
+  format: (value: T) => string,
+  parse: (text: string) => T | null,
+  commit: (value: T) => void,
+) => {
+  const [text, setText] = useState(format(value));
+  const editing = useRef(false);
+  useEffect(() => {
+    if (!editing.current) setText(format(value));
+  }, [format, value]);
+  const save = () => {
+    editing.current = false;
+    const parsed = parse(text);
+    if (parsed === null) {
+      setText(format(value));
+      return;
+    }
+    if (format(parsed) !== format(value)) commit(parsed);
+  };
+  return {
+    value: text,
+    onFocus: () => {
+      editing.current = true;
+    },
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+      editing.current = true;
+      setText(event.target.value);
+    },
+    onBlur: save,
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        save();
+      } else if (event.key === 'Escape') {
+        editing.current = false;
+        setText(format(value));
+      }
+    },
+  };
+};
+
+const formatNumber = (value: number) => String(value);
+
+const NumberField = ({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  step,
+  format = formatNumber,
+}: {
+  readonly label: string;
+  readonly value: number;
+  readonly onChange: (value: number) => void;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly format?: (value: number) => string;
+}) => {
+  const field = useDraftField(
+    value,
+    format,
+    (text) => {
+      const parsed = Number(text);
+      if (text.trim() === '' || !Number.isFinite(parsed)) return null;
+      return Math.min(max ?? Infinity, Math.max(min ?? -Infinity, parsed));
+    },
+    onChange,
+  );
+  return (
+    <label className="num-field">
+      <span>{label}</span>
+      <input type="number" min={min} max={max} step={step} {...field} />
+    </label>
+  );
+};
+
+const formatColor = (value: string) => value;
+const parseColor = (text: string) => {
+  const trimmed = text.trim();
+  return trimmed === '' || CSS.supports('color', trimmed) ? trimmed : null;
+};
+
+const ColorField = ({
+  label,
+  value,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) => {
+  const field = useDraftField(value, formatColor, parseColor, onChange);
+  return (
+    <label className="num-field color-field">
+      <span
+        className="color-swatch"
+        style={{ background: value || 'transparent' }}
+        aria-hidden="true"
+      />
+      <span>{label}</span>
+      <input {...field} />
+    </label>
+  );
+};
+
+export const DesignWorkspace = ({
+  session,
+  onSelectionChange,
+}: {
+  readonly session: DesignArenaSession;
+  /** The selected item, so Product Pal's context line can name it. */
+  readonly onSelectionChange?: (
+    selection: { readonly name: string; readonly detail: string } | null,
+  ) => void;
+}) => {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -44,6 +223,7 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [activeScreenId, setActiveScreenId] = useState<string | null>(null);
   const [layerQuery, setLayerQuery] = useState('');
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [zoom, setZoom] = useState(1);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
   useEffect(() => headingRef.current?.focus(), []);
@@ -59,7 +239,22 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
   const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
   const selectedNodes = nodes.filter((node) => selectedIds.includes(node.id));
   const selected = selectedNodes.at(-1) ?? null;
+  const selectionName =
+    selectedNodes.length > 1
+      ? `${String(selectedNodes.length)} items`
+      : selected === null
+        ? null
+        : (selected.label ?? selected.kind);
+  const selectionDetail = selectedNodes.length > 1 ? 'selected' : (selected?.kind ?? '');
+  useEffect(() => {
+    onSelectionChange?.(
+      selectionName === null ? null : { name: selectionName, detail: selectionDetail },
+    );
+  }, [onSelectionChange, selectionDetail, selectionName]);
+  useEffect(() => () => onSelectionChange?.(null), [onSelectionChange]);
+  const status = stageStatusFrom(state.lastOutcome, state.lastError);
   const errorText = state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
+  const workingRevision = state.project.arenas?.Design?.workingRevision;
 
   useEffect(() => {
     const pending = pendingCreation.current;
@@ -89,34 +284,145 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [artifact === null]);
 
+  // Several items at once are arranged from the toolbar; the inspector edits one.
+  const showInspector = selected !== null && selectedNodes.length === 1 && inspectorOpen;
+  const areaWidth = frame.width - (showInspector ? INSPECTOR_WIDTH + 32 : 0);
   const planeWidth = 1024 * SCALE;
   const planeHeight = 768 * SCALE;
   const fit =
     frame.width === 0 || frame.height === 0
       ? 1
-      : Math.min(
-          (frame.width * ARTBOARD_CANVAS_RATIO) / planeWidth,
-          (frame.height * ARTBOARD_CANVAS_RATIO) / planeHeight,
+      : Math.max(
+          0.1,
+          Math.min(
+            (areaWidth - ARTBOARD_SIDE * 2) / planeWidth,
+            (frame.height - ARTBOARD_TOP - ARTBOARD_BOTTOM) / planeHeight,
+          ),
         );
-  const offsetX = Math.max(8, (frame.width - planeWidth * fit * zoom) / 2);
-  const offsetY = Math.max(8, (frame.height - planeHeight * fit * zoom) / 2);
+  const shown = fit * zoom;
+  const offsetX = Math.max(
+    8,
+    ARTBOARD_SIDE + (areaWidth - ARTBOARD_SIDE * 2 - planeWidth * shown) / 2,
+  );
+  const offsetY = Math.max(
+    8,
+    ARTBOARD_TOP + (frame.height - ARTBOARD_TOP - ARTBOARD_BOTTOM - planeHeight * shown) / 2,
+  );
+  const percent = Math.round(SCALE * shown * 100);
+
+  /* The first parts of the saved structure — what the screens are laid out from. */
+  const savedParts = (() => {
+    const system = state.project.arenas?.System;
+    const snapshot = system?.acceptedSnapshots.find(
+      (item) => item.id === system.currentAcceptedSnapshotId,
+    );
+    const payload = snapshot?.payload as { readonly components?: unknown } | undefined;
+    const components = Array.isArray(payload?.components) ? payload.components : [];
+    return components
+      .filter(
+        (item): item is { name: string; kind?: string; technology?: string } =>
+          typeof (item as { name?: unknown })?.name === 'string',
+      )
+      .slice(0, 2)
+      .map((item) => ({
+        name: item.name,
+        kind: item.kind ?? 'Service',
+        technology: typeof item.technology === 'string' ? item.technology : '',
+      }));
+  })();
 
   if (artifact === null || activeScreen === null)
     return (
-      <div className="arena-fallback">
-        <section className="placeholder-card" role="alert">
-          <h1 ref={headingRef}>Design is not ready yet.</h1>
-          <p>Save the structure first, then lay out the screens.</p>
-          {artifact === null && (
-            <div className="workspace-actions">
-              <button type="button" className="primary-button" onClick={() => session.initialize()}>
-                Start design
-              </button>
-            </div>
-          )}
+      <div className="design-workspace canvas-arena arena-fallback">
+        <header className="arena-header canvas-arena-header">
+          <p className="overline">Step III of V · Design</p>
+          <p className="arena-title">Design the screens</p>
+          <p className="arena-subtitle">Nothing laid out yet — your saved structure is the input</p>
+        </header>
+        <section className="canvas-well-shell" aria-labelledby="design-empty-title">
+          <div className="well well-dots-fine canvas-empty design-empty-state" role="alert">
+            {savedParts.map((part, index) => {
+              const Icon = KIND_ICONS[part.kind as SystemComponentKind] ?? ServerCog;
+              return (
+                /* The saved part as it looks on the Structure canvas, at 72%. */
+                <span
+                  key={part.name + index}
+                  className="mini-node"
+                  aria-hidden="true"
+                  style={at(-330, 96 + index * 79.2)}
+                >
+                  <span className="system-component-node">
+                    <span className="react-flow__handle react-flow__handle-left" />
+                    <span className="system-node-glyph">
+                      <Icon />
+                    </span>
+                    <span className="system-node-kicker overline">
+                      {part.kind === 'ExternalService' ? 'External' : part.kind}
+                    </span>
+                    <strong>{part.name}</strong>
+                    <span className="system-node-foot">
+                      <span className="system-node-detail mono">{part.technology}</span>
+                    </span>
+                    <span className="react-flow__handle react-flow__handle-right" />
+                  </span>
+                </span>
+              );
+            })}
+            <span
+              className="derivation-arrow"
+              aria-hidden="true"
+              style={at(-170, 160, { width: 80 })}
+            />
+            <span className="ghost-screen" aria-hidden="true" style={at(-60, 80)}>
+              <span />
+              <span />
+              <span />
+            </span>
+            <p
+              className="derivation-caption design-derivation-caption"
+              aria-hidden="true"
+              style={at(-60, 257)}
+            >
+              Home · /
+            </p>
+            <h1
+              id="design-empty-title"
+              ref={headingRef}
+              tabIndex={-1}
+              className="empty-title"
+              style={at(-300, 311.4, { width: 600 })}
+            >
+              Lay out the screens.
+            </h1>
+            <p className="empty-body" style={at(-235, 355.9, { width: 470 })}>
+              Starting lays out a first Home screen from your saved structure. Move, resize and
+              restyle anything — every change is saved as you go.
+            </p>
+            {artifact === null && (
+              <div
+                className="empty-actions empty-actions-single"
+                style={at(-300, 450, { width: 600 })}
+              >
+                <button
+                  type="button"
+                  className="button button-accent button-lg"
+                  onClick={() => session.initialize()}
+                >
+                  <Frame aria-hidden="true" />
+                  Start Design
+                </button>
+              </div>
+            )}
+          </div>
         </section>
+        <StageStatus>
+          <StageLine
+            mark="open"
+            text={`Structure saved${acceptedRevisionLabel(state.project, 'System') === null ? '' : ` · ${acceptedRevisionLabel(state.project, 'System')}`} — design not started`}
+          />
+        </StageStatus>
       </div>
     );
 
@@ -246,6 +552,7 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       setSelectedIds([node.id]);
+      setInspectorOpen(true);
       return;
     }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) || node.locked)
@@ -291,47 +598,105 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
     );
   };
 
+  const depthOf = (node: DesignSceneNodeV1): number => {
+    let depth = 0;
+    let parentId = node.parentId;
+    while (parentId !== null && depth < 6) {
+      depth += 1;
+      parentId = nodesById.get(parentId)?.parentId ?? null;
+    }
+    return depth;
+  };
+  const hiddenByCollapse = (node: DesignSceneNodeV1): boolean => {
+    let parentId = node.parentId;
+    const seen = new Set<string>();
+    while (parentId !== null && !seen.has(parentId)) {
+      if (collapsed.has(parentId)) return true;
+      seen.add(parentId);
+      parentId = nodesById.get(parentId)?.parentId ?? null;
+    }
+    return false;
+  };
+  const hasChildren = (node: DesignSceneNodeV1) =>
+    nodes.some((candidate) => candidate.parentId === node.id);
+  const orderedLayers = [...nodes].sort((a, b) => a.order - b.order);
+  const visibleLayers = orderedLayers.filter(
+    (node) =>
+      `${node.label ?? ''} ${node.kind}`.toLowerCase().includes(layerQuery.toLowerCase()) &&
+      (layerQuery.trim() !== '' || !hiddenByCollapse(node)),
+  );
+  const kinds = DESIGN_NODE_KINDS.filter((kind) => !['Screen', 'Navigation'].includes(kind));
+
   return (
-    <div className="design-workspace design-editor-v1">
-      <header className="design-v1-header">
-        <div>
-          <h1 ref={headingRef} tabIndex={-1}>
-            Design the screens.
-          </h1>
-          <p>Arrange the experience, then make it real.</p>
-          <p>
-            {artifact.screens.length} screens · {artifact.nodes.length} items
-          </p>
-        </div>
+    <div className="design-workspace design-editor-v1 canvas-arena">
+      <header className="arena-header canvas-arena-header">
+        <p className="overline">Step III of V · Design</p>
+        <h1 ref={headingRef} tabIndex={-1} className="arena-title">
+          Design the screens
+        </h1>
+        <p className="arena-subtitle">
+          {selectedNodes.length > 1
+            ? `${selectedNodes.length} selected · shift-click to add to the selection`
+            : `${artifact.screens.length} screen${artifact.screens.length === 1 ? '' : 's'} · ${artifact.nodes.length} items · arrange the experience, then make it real`}
+        </p>
       </header>
       {errorText && (
-        <div className="brainstorm-alert" role="alert">
-          <strong>Change not saved</strong>
-          <span>{errorText}</span>
+        <div className="alert canvas-alert" role="alert">
+          <CircleAlert aria-hidden="true" />
+          <div>
+            <strong>Change not saved</strong>
+            <span>{errorText}</span>
+          </div>
         </div>
       )}
       <p className="sr-announcement" role="status" aria-live="polite">
         {state.lastOutcome}
       </p>
       <div className="design-editor-layout">
-        <aside className="design-layers side-panel" aria-labelledby="design-layers-title">
+        <aside
+          className="design-layers side-panel panel-plane"
+          aria-labelledby="design-layers-title"
+        >
           <div className="side-panel-heading">
-            <div>
-              <p className="eyebrow">Items</p>
-              <h2 id="design-layers-title">{activeScreen.name}</h2>
-            </div>
+            <p className="overline">Screens · {artifact.screens.length}</p>
             <button
               type="button"
-              className="panel-icon-button"
+              className="icon-button icon-button-sm"
               onClick={addScreen}
               aria-label="Add screen"
             >
-              ＋
+              <Plus aria-hidden="true" />
             </button>
           </div>
-          <label className="panel-search">
+          <ul className="design-screen-tabs" aria-label="Screens">
+            {artifact.screens.map((screen) => (
+              <li key={screen.id}>
+                <button
+                  type="button"
+                  className={screen.id === activeScreen.id ? 'is-active' : ''}
+                  aria-current={screen.id === activeScreen.id ? 'true' : undefined}
+                  onClick={() => {
+                    setActiveScreenId(screen.id);
+                    setSelectedIds([]);
+                    setInspectorOpen(false);
+                  }}
+                >
+                  <AppWindow aria-hidden="true" />
+                  <span className="design-screen-name">{screen.name}</span>
+                  <small>{screen.route}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="side-panel-rule" />
+          <p className="overline design-layers-title" id="design-layers-title">
+            Layers · {activeScreen.name}
+          </p>
+          <label className="panel-search input-with-icon">
             <span className="screen-reader-only">Search items</span>
+            <Search aria-hidden="true" />
             <input
+              className="input"
               type="search"
               value={layerQuery}
               onChange={(event) => setLayerQuery(event.target.value)}
@@ -339,108 +704,65 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
             />
           </label>
           <ol className="design-layer-tree">
-            {nodes
-              .filter((node) =>
-                `${node.label ?? ''} ${node.kind}`.toLowerCase().includes(layerQuery.toLowerCase()),
-              )
-              .sort((a, b) => a.order - b.order)
-              .map((node) => {
-                let depth = 0;
-                let parentId = node.parentId;
-                while (parentId !== null && depth < 4) {
-                  depth += 1;
-                  parentId = nodesById.get(parentId)?.parentId ?? null;
-                }
-                return (
-                  <li key={node.id}>
+            {visibleLayers.map((node) => {
+              const depth = depthOf(node);
+              const Icon = DESIGN_ICONS[node.kind] ?? Square;
+              const expandable = hasChildren(node);
+              const isCollapsed = collapsed.has(node.id);
+              const isSelected = selectedIds.includes(node.id);
+              return (
+                <li key={node.id} style={{ '--depth': depth } as React.CSSProperties}>
+                  {expandable ? (
                     <button
-                      className={`layer-row ${selectedIds.includes(node.id) ? 'layer-row-selected' : ''}`}
-                      style={{ paddingLeft: 8 + depth * 13 }}
                       type="button"
-                      aria-pressed={selectedIds.includes(node.id)}
-                      onClick={(event) => select(event, node.id)}
-                      onKeyDown={(event) => handleObjectKey(event, node)}
+                      className="layer-disclosure"
+                      aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${node.label ?? node.kind}`}
+                      aria-expanded={!isCollapsed}
+                      onClick={() =>
+                        setCollapsed((current) => {
+                          const next = new Set(current);
+                          if (next.has(node.id)) next.delete(node.id);
+                          else next.add(node.id);
+                          return next;
+                        })
+                      }
                     >
-                      <span className="layer-kind">
-                        {node.visible === false ? '○' : node.kind.slice(0, 1)}
-                      </span>
-                      <span>
-                        <strong>{node.label ?? node.kind}</strong>
-                        <small>
-                          {node.kind}
-                          {node.locked ? ' · locked' : ''}
-                        </small>
-                      </span>
+                      {isCollapsed ? (
+                        <ChevronRight aria-hidden="true" />
+                      ) : (
+                        <ChevronDown aria-hidden="true" />
+                      )}
                     </button>
-                  </li>
-                );
-              })}
+                  ) : null}
+                  <button
+                    className={`layer-row ${isSelected ? 'layer-row-selected' : ''}`}
+                    type="button"
+                    aria-pressed={isSelected}
+                    data-hidden={node.visible === false}
+                    onClick={(event) => select(event, node.id)}
+                    onKeyDown={(event) => handleObjectKey(event, node)}
+                  >
+                    <Icon className="layer-kind" aria-hidden="true" />
+                    <span className="layer-name">{node.label ?? node.kind}</span>
+                    <span className="screen-reader-only">
+                      {node.kind}
+                      {node.locked ? ', locked' : ''}
+                      {node.visible === false ? ', hidden' : ''}
+                    </span>
+                    {node.visible === false ? (
+                      <EyeOff className="layer-flag" aria-hidden="true" />
+                    ) : null}
+                    {node.locked ? <Lock className="layer-flag" aria-hidden="true" /> : null}
+                  </button>
+                </li>
+              );
+            })}
           </ol>
         </aside>
 
         <section className="design-editor-card" aria-label="Design canvas">
-          <div className="design-screen-tabs">
-            {artifact.screens.map((screen) => (
-              <button
-                key={screen.id}
-                type="button"
-                className={screen.id === activeScreen.id ? 'is-active' : ''}
-                onClick={() => {
-                  setActiveScreenId(screen.id);
-                  setSelectedIds([]);
-                  setInspectorOpen(false);
-                }}
-              >
-                {screen.name}
-                <small>{screen.route}</small>
-              </button>
-            ))}
-            <button type="button" onClick={addScreen}>
-              ＋ Screen
-            </button>
-          </div>
-          <div className="design-toolbar">
-            <span className="design-toolbar-label">Add</span>
-            {DESIGN_NODE_KINDS.filter((kind) => !['Screen', 'Navigation'].includes(kind)).map(
-              (kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  aria-label={`Add ${kind}`}
-                  onClick={() => addNode(kind)}
-                >
-                  {kind}
-                </button>
-              ),
-            )}
-            <span className="toolbar-separator" />
-            <button type="button" disabled={selectedNodes.length < 2} onClick={() => align('left')}>
-              Align left
-            </button>
-            <button
-              type="button"
-              disabled={selectedNodes.length < 2}
-              onClick={() => align('center')}
-            >
-              Align center
-            </button>
-            <button type="button" disabled={selectedNodes.length < 2} onClick={() => align('top')}>
-              Align top
-            </button>
-            <label>
-              Zoom{' '}
-              <input
-                type="range"
-                min="0.7"
-                max="1.25"
-                step="0.05"
-                value={zoom}
-                onChange={(event) => setZoom(Number(event.target.value))}
-              />
-            </label>
-          </div>
           <div
-            className="design-canvas"
+            className="design-canvas well well-dots-fine"
             ref={canvasRef}
             aria-label="Design canvas"
             onClick={() => {
@@ -449,11 +771,19 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
             }}
           >
             <div
+              className="artboard-caption"
+              style={{ left: offsetX, top: offsetY - 24, width: planeWidth * shown }}
+              aria-hidden="true"
+            >
+              <span>{activeScreen.name}</span>
+              <span className="mono">1024 × 768 · {percent}%</span>
+            </div>
+            <div
               className="design-canvas-plane"
               style={{
                 width: 1024 * SCALE,
                 height: 768 * SCALE,
-                transform: `scale(${zoom * fit})`,
+                transform: `scale(${shown})`,
                 left: offsetX,
                 top: offsetY,
               }}
@@ -469,35 +799,40 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
                 .sort((a, b) => a.order - b.order)
                 .map((node) => {
                   const position = absolutePosition(node);
+                  const isSelected = selectedIds.includes(node.id);
                   return (
                     <div
-                      className={`design-object design-object-${node.kind.toLowerCase()} ${selectedIds.includes(node.id) ? 'is-selected' : ''}`}
+                      className={`design-object design-object-${node.kind.toLowerCase()} ${isSelected ? 'is-selected' : ''}`}
                       key={node.id}
                       role="button"
                       tabIndex={0}
                       aria-label={node.label ?? node.kind}
-                      aria-pressed={selectedIds.includes(node.id)}
-                      style={{
-                        left: position.x * SCALE,
-                        top: position.y * SCALE,
-                        width: node.width * SCALE,
-                        height: node.height * SCALE,
-                        color: node.color,
-                        background: node.backgroundColor,
-                        borderRadius: (node.borderRadius ?? 0) * SCALE,
-                        opacity: node.opacity ?? 1,
-                        fontSize: (node.fontSize ?? 14) * SCALE,
-                        fontWeight: node.fontWeight,
-                        textAlign: node.textAlign,
-                        padding: (node.padding ?? 0) * SCALE,
-                        display:
-                          node.layout === 'row' || node.layout === 'column' ? 'flex' : undefined,
-                        flexDirection: node.layout === 'column' ? 'column' : undefined,
-                        gap: (node.gap ?? 0) * SCALE,
-                      }}
+                      aria-pressed={isSelected}
+                      style={
+                        {
+                          left: position.x * SCALE,
+                          top: position.y * SCALE,
+                          width: node.width * SCALE,
+                          height: node.height * SCALE,
+                          color: node.color,
+                          background: node.backgroundColor,
+                          borderRadius: (node.borderRadius ?? 0) * SCALE,
+                          opacity: node.opacity ?? 1,
+                          fontSize: (node.fontSize ?? 14) * SCALE,
+                          fontWeight: node.fontWeight,
+                          textAlign: node.textAlign,
+                          padding: (node.padding ?? 0) * SCALE,
+                          display:
+                            node.layout === 'row' || node.layout === 'column' ? 'flex' : undefined,
+                          flexDirection: node.layout === 'column' ? 'column' : undefined,
+                          gap: (node.gap ?? 0) * SCALE,
+                          '--selection-scale': 1 / shown,
+                        } as React.CSSProperties
+                      }
                       onClick={(event) => select(event, node.id)}
                       onPointerDown={(event) => startPointer(event, node, false)}
                       onPointerUp={(event) => finishPointer(event, node)}
+                      onKeyDown={(event) => handleObjectKey(event, node)}
                     >
                       {node.kind === 'Input' ? (
                         <span className="design-input-preview">{node.text || 'Input value'}</span>
@@ -506,7 +841,26 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
                       ) : (
                         node.text
                       )}
-                      {selectedIds.includes(node.id) && !node.locked && (
+                      {isSelected && selectedNodes.length === 1 ? (
+                        <span className="design-selection" aria-hidden="true">
+                          <i data-handle="nw" />
+                          <i data-handle="n" />
+                          <i data-handle="ne" />
+                          <i data-handle="w" />
+                          <i data-handle="e" />
+                          <i data-handle="sw" />
+                          <i data-handle="s" />
+                          <span className="design-size-tag">
+                            {node.width} × {node.height}
+                          </span>
+                        </span>
+                      ) : isSelected ? (
+                        <span
+                          className="design-selection design-selection-member"
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      {isSelected && selectedNodes.length === 1 && !node.locked && (
                         <span
                           className="design-resize-handle"
                           onPointerDown={(event) => startPointer(event, node, true)}
@@ -517,105 +871,202 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
                   );
                 })}
             </div>
-          </div>
-        </section>
+            {selectedNodes.length > 1 ? (
+              /* Beside the selection, at the top of its bounds. */
+              <span
+                className="chip chip-solid design-selection-count"
+                aria-live="polite"
+                style={(() => {
+                  const boxes = selectedNodes.map((node) => ({
+                    ...absolutePosition(node),
+                    width: node.width,
+                  }));
+                  const right = Math.max(...boxes.map((box) => box.x + box.width));
+                  const top = Math.min(...boxes.map((box) => box.y));
+                  return {
+                    left: offsetX + right * SCALE * shown + 8,
+                    top: offsetY + top * SCALE * shown,
+                  };
+                })()}
+              >
+                {selectedNodes.length} selected
+              </span>
+            ) : null}
 
-        <Collapsible.Root
-          className="design-inspector-shell"
-          open={selected !== null && inspectorOpen}
-          onOpenChange={setInspectorOpen}
-          disabled={selected === null}
-        >
-          <Collapsible.Trigger
-            className="design-inspector-trigger"
-            aria-label={inspectorOpen ? 'Hide design inspector' : 'Show design inspector'}
-          >
-            <SlidersHorizontal size={15} aria-hidden="true" />
-            <span>{selected === null ? 'Select an item' : 'Edit item'}</span>
-            <PanelRightClose size={15} aria-hidden="true" />
-          </Collapsible.Trigger>
-          <Collapsible.Panel className="design-inspector-panel">
-            <aside className="design-inspector inspector-panel" aria-label="Edit item" tabIndex={0}>
-              <div className="inspector-panel-heading">
-                <p className="eyebrow">Edit</p>
-                <span className="inspector-state">
-                  {selectedNodes.length === 0 ? 'No selection' : `${selectedNodes.length} selected`}
-                </span>
-              </div>
-              {selected === null ? (
-                <p className="inspector-empty">Select something to change it.</p>
-              ) : (
-                <>
-                  <label>
-                    Name
-                    <input
-                      key={`${selected.id}-label`}
-                      defaultValue={selected.label ?? ''}
-                      onBlur={(event) => updateSelected({ label: event.target.value })}
-                    />
-                  </label>
-                  <div className="inspector-grid four">
-                    <label>
-                      X
-                      <input
-                        type="number"
-                        value={selected.x}
-                        onChange={(event) => updateSelected({ x: Number(event.target.value) })}
-                      />
-                    </label>
-                    <label>
-                      Y
-                      <input
-                        type="number"
-                        value={selected.y}
-                        onChange={(event) => updateSelected({ y: Number(event.target.value) })}
-                      />
-                    </label>
-                    <label>
-                      W
-                      <input
-                        type="number"
-                        value={selected.width}
-                        onChange={(event) =>
-                          updateSelected({ width: Math.max(0, Number(event.target.value)) })
-                        }
-                      />
-                    </label>
-                    <label>
-                      H
-                      <input
-                        type="number"
-                        value={selected.height}
-                        onChange={(event) =>
-                          updateSelected({ height: Math.max(0, Number(event.target.value)) })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <section className="inspector-group">
-                    <p className="eyebrow">Content</p>
-                    <label>
-                      Text
-                      <textarea
-                        key={`${selected.id}-text`}
-                        rows={3}
-                        defaultValue={selected.text ?? ''}
-                        onBlur={(event) => updateSelected({ text: event.target.value })}
-                      />
-                    </label>
-                    <div className="inspector-grid">
-                      <label>
-                        Size
+            <div
+              className="design-toolbar floating-toolbar"
+              role="toolbar"
+              aria-label="Design tools"
+              style={{ left: areaWidth / 2 }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <span className="overline">Add</span>
+              {kinds.map((kind) => {
+                const Icon = DESIGN_ICONS[kind];
+                return (
+                  <ToolButton key={kind} label={`Add ${kind}`} onClick={() => addNode(kind)}>
+                    <Icon aria-hidden="true" />
+                  </ToolButton>
+                );
+              })}
+              <span className="toolbar-separator" aria-hidden="true" />
+              <ToolButton
+                label="Align left"
+                disabled={selectedNodes.length < 2}
+                onClick={() => align('left')}
+              >
+                <AlignStartVertical aria-hidden="true" />
+              </ToolButton>
+              <ToolButton
+                label="Align center"
+                disabled={selectedNodes.length < 2}
+                onClick={() => align('center')}
+              >
+                <AlignCenterVertical aria-hidden="true" />
+              </ToolButton>
+              <ToolButton
+                label="Align top"
+                disabled={selectedNodes.length < 2}
+                onClick={() => align('top')}
+              >
+                <AlignStartHorizontal aria-hidden="true" />
+              </ToolButton>
+              <span className="toolbar-separator" aria-hidden="true" />
+              <Popover.Root>
+                <Popover.Trigger className="toolbar-text" aria-label={`Zoom, ${percent}%`}>
+                  {percent}%
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Positioner side="top" sideOffset={10} className="menu-positioner">
+                    <Popover.Popup className="menu-popup zoom-popup">
+                      <label className="slider-field">
+                        <span>Zoom</span>
+                        <span className="mono">{Math.round(zoom * 100)}%</span>
                         <input
-                          type="number"
-                          value={selected.fontSize ?? 14}
-                          onChange={(event) =>
-                            updateSelected({ fontSize: Number(event.target.value) })
+                          type="range"
+                          min="0.7"
+                          max="1.25"
+                          step="0.05"
+                          value={zoom}
+                          style={
+                            { '--fill': `${((zoom - 0.7) / 0.55) * 100}%` } as React.CSSProperties
                           }
+                          onChange={(event) => setZoom(Number(event.target.value))}
                         />
                       </label>
-                      <label>
-                        Weight
+                    </Popover.Popup>
+                  </Popover.Positioner>
+                </Popover.Portal>
+              </Popover.Root>
+            </div>
+
+            {showInspector ? (
+              <aside
+                className="design-inspector inspector-panel"
+                aria-label="Edit item"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <header className="inspector-panel-heading">
+                  <p className="overline">
+                    {selected.kind} · {selectedNodes.length} selected
+                  </p>
+                  <input
+                    key={`${selected.id}-label`}
+                    className="inspector-title-input"
+                    aria-label="Name"
+                    defaultValue={selected.label ?? ''}
+                    onBlur={(event) => updateSelected({ label: event.target.value })}
+                  />
+                  <div className="inspector-heading-actions">
+                    <button
+                      type="button"
+                      className="icon-button icon-button-sm"
+                      aria-label="Visible"
+                      aria-pressed={selected.visible ?? true}
+                      title={(selected.visible ?? true) ? 'Hide item' : 'Show item'}
+                      onClick={() => updateSelected({ visible: !(selected.visible ?? true) })}
+                    >
+                      {(selected.visible ?? true) ? (
+                        <Eye aria-hidden="true" />
+                      ) : (
+                        <EyeOff aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button icon-button-sm"
+                      aria-label="Locked"
+                      aria-pressed={selected.locked ?? false}
+                      title={selected.locked ? 'Unlock item' : 'Lock item'}
+                      onClick={() => updateSelected({ locked: !(selected.locked ?? false) })}
+                    >
+                      {selected.locked ? (
+                        <Lock aria-hidden="true" />
+                      ) : (
+                        <LockOpen aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button icon-button-sm"
+                      aria-label="Close the inspector"
+                      onClick={() => setInspectorOpen(false)}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </div>
+                </header>
+                <div className="inspector-body">
+                  <section className="inspector-group">
+                    <p className="overline">Position &amp; size</p>
+                    <div className="inspector-grid">
+                      <NumberField
+                        label="X"
+                        value={absolutePosition(selected).x}
+                        onChange={(x) =>
+                          updateSelected({ x: selected.x + x - absolutePosition(selected).x })
+                        }
+                      />
+                      <NumberField
+                        label="Y"
+                        value={absolutePosition(selected).y}
+                        onChange={(y) =>
+                          updateSelected({ y: selected.y + y - absolutePosition(selected).y })
+                        }
+                      />
+                      <NumberField
+                        label="W"
+                        value={selected.width}
+                        onChange={(width) => updateSelected({ width: Math.max(0, width) })}
+                      />
+                      <NumberField
+                        label="H"
+                        value={selected.height}
+                        onChange={(height) => updateSelected({ height: Math.max(0, height) })}
+                      />
+                    </div>
+                  </section>
+                  <section className="inspector-group">
+                    <p className="overline">Content</p>
+                    <label className="screen-reader-only" htmlFor={`${selected.id}-text`}>
+                      Text
+                    </label>
+                    <textarea
+                      id={`${selected.id}-text`}
+                      key={`${selected.id}-text`}
+                      className="input inspector-text-input"
+                      rows={1}
+                      defaultValue={selected.text ?? ''}
+                      onBlur={(event) => updateSelected({ text: event.target.value })}
+                    />
+                    <div className="inspector-grid">
+                      <NumberField
+                        label="Size"
+                        value={selected.fontSize ?? 14}
+                        onChange={(fontSize) => updateSelected({ fontSize })}
+                      />
+                      <label className="num-field">
+                        <span>Weight</span>
                         <select
                           value={selected.fontWeight ?? 400}
                           onChange={(event) =>
@@ -631,53 +1082,41 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
                     </div>
                   </section>
                   <section className="inspector-group">
-                    <p className="eyebrow">Appearance</p>
-                    <label>
-                      Text color
-                      <input
-                        value={selected.color ?? ''}
-                        onChange={(event) => updateSelected({ color: event.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Fill
-                      <input
-                        value={selected.backgroundColor ?? ''}
-                        onChange={(event) =>
-                          updateSelected({ backgroundColor: event.target.value })
-                        }
-                      />
-                    </label>
+                    <p className="overline">Appearance</p>
                     <div className="inspector-grid">
-                      <label>
-                        Radius
-                        <input
-                          type="number"
-                          value={selected.borderRadius ?? 0}
-                          onChange={(event) =>
-                            updateSelected({ borderRadius: Number(event.target.value) })
-                          }
-                        />
-                      </label>
-                      <label>
-                        Opacity
-                        <input
-                          type="number"
-                          min="0"
-                          max="1"
-                          step="0.05"
-                          value={selected.opacity ?? 1}
-                          onChange={(event) =>
-                            updateSelected({ opacity: Number(event.target.value) })
-                          }
-                        />
-                      </label>
+                      <ColorField
+                        label="Text"
+                        value={selected.color ?? ''}
+                        onChange={(color) => updateSelected({ color })}
+                      />
+                      <ColorField
+                        label="Fill"
+                        value={selected.backgroundColor ?? ''}
+                        onChange={(backgroundColor) => updateSelected({ backgroundColor })}
+                      />
+                      <NumberField
+                        label="Radius"
+                        value={selected.borderRadius ?? 0}
+                        onChange={(borderRadius) => updateSelected({ borderRadius })}
+                      />
+                      <NumberField
+                        label="Opacity"
+                        format={(value) => value.toFixed(2)}
+                        value={selected.opacity ?? 1}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        onChange={(opacity) => updateSelected({ opacity })}
+                      />
                     </div>
                   </section>
-                  <section className="inspector-group">
-                    <p className="eyebrow">Layout</p>
-                    <label>
-                      Flow
+                  <details className="inspector-group inspector-collapsible">
+                    <summary className="overline">
+                      Layout · {selected.layout ?? 'free'}
+                      <ChevronDown aria-hidden="true" />
+                    </summary>
+                    <label className="num-field">
+                      <span>Flow</span>
                       <select
                         value={selected.layout ?? 'free'}
                         onChange={(event) =>
@@ -692,115 +1131,99 @@ export const DesignWorkspace = ({ session }: { readonly session: DesignArenaSess
                       </select>
                     </label>
                     <div className="inspector-grid">
-                      <label>
-                        Gap
-                        <input
-                          type="number"
-                          value={selected.gap ?? 0}
-                          onChange={(event) => updateSelected({ gap: Number(event.target.value) })}
-                        />
-                      </label>
-                      <label>
-                        Padding
-                        <input
-                          type="number"
-                          value={selected.padding ?? 0}
-                          onChange={(event) =>
-                            updateSelected({ padding: Number(event.target.value) })
-                          }
-                        />
-                      </label>
+                      <NumberField
+                        label="Gap"
+                        value={selected.gap ?? 0}
+                        onChange={(gap) => updateSelected({ gap })}
+                      />
+                      <NumberField
+                        label="Padding"
+                        value={selected.padding ?? 0}
+                        onChange={(padding) => updateSelected({ padding })}
+                      />
                     </div>
-                  </section>
+                  </details>
                   <section className="inspector-group">
-                    <p className="eyebrow">Interaction</p>
-                    <label>
-                      Action
-                      <select
-                        value={selected.action?.type ?? 'noop'}
-                        onChange={(event) =>
-                          updateSelected({
-                            action:
-                              event.target.value === 'navigate'
-                                ? {
-                                    type: 'navigate',
-                                    targetScreenId:
-                                      artifact.screens.find(
-                                        (screen) => screen.id !== activeScreen.id,
-                                      )?.id ?? activeScreen.id,
-                                  }
-                                : { type: 'noop' },
-                          })
-                        }
-                      >
-                        <option value="noop">None</option>
-                        <option value="navigate">Navigate</option>
-                      </select>
-                    </label>
+                    <p className="overline">Interaction</p>
+                    <Segmented
+                      label="Action"
+                      className="segmented-block"
+                      value={selected.action?.type === 'navigate' ? 'navigate' : 'noop'}
+                      items={[
+                        { value: 'noop', label: 'None' },
+                        { value: 'navigate', label: 'Navigate' },
+                      ]}
+                      onChange={(value) =>
+                        updateSelected({
+                          action:
+                            value === 'navigate'
+                              ? {
+                                  type: 'navigate',
+                                  targetScreenId:
+                                    artifact.screens.find((screen) => screen.id !== activeScreen.id)
+                                      ?.id ?? activeScreen.id,
+                                }
+                              : { type: 'noop' },
+                        })
+                      }
+                    />
                     {selected.action?.type === 'navigate' && (
-                      <label>
-                        Target
-                        <select
-                          value={selected.action.targetScreenId}
-                          onChange={(event) =>
-                            updateSelected({
-                              action: { type: 'navigate', targetScreenId: event.target.value },
-                            })
-                          }
-                        >
-                          {artifact.screens.map((screen) => (
-                            <option key={screen.id} value={screen.id}>
-                              {screen.name}
-                            </option>
-                          ))}
-                        </select>
+                      <label className="field">
+                        <span className="screen-reader-only">Target</span>
+                        <span className="input-with-icon">
+                          <ArrowUpRight aria-hidden="true" />
+                          <select
+                            value={selected.action.targetScreenId}
+                            onChange={(event) =>
+                              updateSelected({
+                                action: { type: 'navigate', targetScreenId: event.target.value },
+                              })
+                            }
+                          >
+                            {artifact.screens.map((screen) => (
+                              <option key={screen.id} value={screen.id}>
+                                {screen.name}
+                              </option>
+                            ))}
+                          </select>
+                        </span>
                       </label>
                     )}
                   </section>
-                  <div className="inspector-toggle-row">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={selected.locked ?? false}
-                        onChange={(event) => updateSelected({ locked: event.target.checked })}
-                      />{' '}
-                      Locked
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={selected.visible ?? true}
-                        onChange={(event) => updateSelected({ visible: event.target.checked })}
-                      />{' '}
-                      Visible
-                    </label>
-                  </div>
-                  {selected.kind !== 'Screen' && (
+                </div>
+                {selected.kind !== 'Screen' && (
+                  <footer className="inspector-footer">
                     <button
                       type="button"
-                      className="danger-quiet-button"
+                      className="button button-danger button-sm danger-quiet-button"
                       onClick={() => {
                         session.apply({ type: 'remove-node', nodeId: selected.id });
                         setSelectedIds([]);
                       }}
                     >
+                      <Trash2 aria-hidden="true" />
                       Delete item
                     </button>
-                  )}
-                </>
-              )}
-            </aside>
-          </Collapsible.Panel>
-        </Collapsible.Root>
+                  </footer>
+                )}
+              </aside>
+            ) : null}
+          </div>
+        </section>
       </div>
-      <footer className="design-v1-footer">
-        <p>{state.lastOutcome}</p>
-        <div className="workspace-actions">
-          <button className="quiet-button" type="button" onClick={() => session.acceptSnapshot()}>
-            Save design
-          </button>
-        </div>
-      </footer>
+      <StageStatus>
+        <StageLine
+          mark={status.mark}
+          text={status.mark === 'spinner' ? 'Saving…' : status.text}
+          {...(workingRevision === undefined ? {} : { revision: `working r${workingRevision}` })}
+        />
+      </StageStatus>
+      <StageActions>
+        <button className="button" type="button" onClick={() => session.acceptSnapshot()}>
+          <Check aria-hidden="true" />
+          Save design
+        </button>
+      </StageActions>
     </div>
   );
 };

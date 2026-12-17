@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Toaster } from 'sonner';
+import { CircleCheck } from 'lucide-react';
+import { Orbit } from '../product/components/atelier/Atelier';
 import {
   canonicalProjectsDirectory,
   ProjectsWorkspace,
@@ -66,8 +68,12 @@ export const ProductEntry = ({
   if (!restored)
     return (
       <main className="web-loading-screen" aria-live="polite">
-        <span className="loading-orbit" aria-hidden="true" />
-        <p>Opening VibeProductPal…</p>
+        <div className="entry-state">
+          <span className="entry-state-emblem" aria-hidden="true">
+            <Orbit r={34} state="thinking" dot={4} quietRing />
+          </span>
+          <p className="entry-state-wait">Opening VibeProductPal…</p>
+        </div>
       </main>
     );
 
@@ -79,7 +85,12 @@ export const ProductEntry = ({
           onOpenProject={openProject}
           accountActions={accountActions}
         />
-        <Toaster position="top-center" closeButton={false} />
+        <Toaster
+          position="top-center"
+          closeButton={false}
+          icons={{ success: <CircleCheck aria-hidden="true" /> }}
+          toastOptions={{ unstyled: true, classNames: { toast: 'atelier-toast' } }}
+        />
       </>
     );
 

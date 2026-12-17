@@ -131,14 +131,14 @@ const sendTurn = async (page, prompt) => {
   // reload. Open it the way a person would, and keep opening it until the
   // composer is actually there.
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    const composer = await page.$('[aria-label="Message assistant"]');
+    const composer = await page.$('[aria-label="Message Product Pal"]');
     if (composer !== null) break;
     const opener = await page.$('.product-pal-collapsed button');
     if (opener !== null) await opener.click();
     await sleep(1000);
   }
-  await page.waitForSelector('[aria-label="Message assistant"]', { timeout: 60_000 });
-  await page.type('[aria-label="Message assistant"]', prompt);
+  await page.waitForSelector('[aria-label="Message Product Pal"]', { timeout: 60_000 });
+  await page.type('[aria-label="Message Product Pal"]', prompt);
   const before = await page.$$eval('.message-assistant.message-complete', (n) => n.length);
   const send = await page.$x?.('//button[normalize-space()="Send"]');
   if (send !== undefined && send.length > 0) await send[0].click();
@@ -153,7 +153,7 @@ const sendTurn = async (page, prompt) => {
     // Some arenas render the rail collapsed, so the labelled Send button is not
     // in the document. The composer sends on Enter in every arena.
     if (!clicked) {
-      await page.focus('[aria-label="Message assistant"]');
+      await page.focus('[aria-label="Message Product Pal"]');
       await page.keyboard.press('Enter');
     }
   }

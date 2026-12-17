@@ -1,0 +1,12 @@
+﻿{
+    "origin":  "http://localhost:3169",
+    "check":  "projects tab order",
+    "passed":  1,
+    "failed":  0,
+    "defects":  0,
+    "errors":  0,
+    "notRun":  0,
+    "visitedControls":  30,
+    "ringedControls":  30,
+    "exitCode":  0
+}

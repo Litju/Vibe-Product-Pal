@@ -16,6 +16,8 @@ import type {
   DesignSessionSnapshot,
   ExportSessionSnapshot,
   ProductSessionSnapshot,
+  PrototypeVerification,
+  SourceDiagnostic,
   SystemSessionSnapshot,
 } from '../product/studio/arena-sessions';
 
@@ -25,6 +27,7 @@ export interface WebWorkspaceRecord {
   readonly canonicalRevision: number;
   readonly workingRevision: number;
   readonly workspaceFingerprint: string;
+  readonly sourceFingerprint?: string;
   readonly artifact: JsonValue | null;
 }
 
@@ -68,6 +71,28 @@ const acceptedSnapshotFor = (record: WebWorkspaceRecord) => {
 const success = () => ({ ok: true as const });
 const failure = (message: string) => ({ ok: false as const, error: { message } });
 
+/**
+ * The typecheck's own report, one problem per line it names: "src/App.tsx
+ * (38,14): error TS2322: ..." becomes a problem on src/App.tsx, so the
+ * Problems panel can list it and open the file. Output that names no file is
+ * kept whole, as one problem on the project.
+ */
+export const typecheckDiagnostics = (output: string): SourceDiagnostic[] => {
+  const problems = output.split(/\r?\n/u).flatMap((line): SourceDiagnostic[] => {
+    const match = /^\s*(.+?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.+)$/u.exec(line);
+    if (match === null) return [];
+    const [, file = '', row = '', column = '', severity = 'error', code = '', text = ''] = match;
+    return [
+      {
+        severity: severity === 'warning' ? 'warning' : 'error',
+        file: file.trim(),
+        message: `${text.trim()} (${code}, line ${row}:${column})`,
+      },
+    ];
+  });
+  return problems.length > 0 ? problems : [{ severity: 'error', file: 'Project', message: output }];
+};
+
 export class WebWorkspaceController {
   private readonly records = new Map<Arena, WebWorkspaceRecord>();
   private readonly listeners = new Set<() => void>();
@@ -107,8 +132,12 @@ export class WebWorkspaceController {
           throw new Error(
             this.errorMessage(body, `The ${stepLabel(arena)} step could not be loaded.`),
           );
-        this.records.set(arena, body as unknown as WebWorkspaceRecord);
-        this.notify();
+        const record = body as unknown as WebWorkspaceRecord;
+        const latest = this.records.get(arena);
+        if (latest === undefined || latest.canonicalRevision <= record.canonicalRevision) {
+          this.records.set(arena, record);
+          this.notify();
+        }
         return;
       } catch (error: unknown) {
         lastError = error instanceof Error ? error : new Error(String(error));
@@ -264,6 +293,15 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   private error: string | null = null;
   private packageValue: ExportPackage | null = null;
   private diagnosticsValue: ProductSessionSnapshot['diagnostics'] = [];
+  private sourceDrafts = new Map<string, { readonly content: string; readonly base: string }>();
+  private sourceTimer: ReturnType<typeof setTimeout> | undefined;
+  private sourceFlush: Promise<boolean> | undefined;
+  private sourceSaveError: string | null = null;
+  private sourceGeneration = 0;
+  private verification: PrototypeVerification = 'not-checked';
+  private checkedSource: { readonly generation: number; readonly fingerprint: string } | null =
+    null;
+  private accepting = false;
 
   public constructor(
     public readonly arena: Arena,
@@ -348,11 +386,13 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     if (this.arena === 'System') {
       const type = command.type;
       if (type === 'update-system-element' && typeof command.elementId === 'string') {
-        void this.send('System', '/commands/system', {
-          action: 'patch',
-          targetId: command.elementId,
-          changes: command.element,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'patch',
+            targetId: command.elementId,
+            changes: command.element,
+          }),
+        );
         return this.pending('Saving the structure…');
       }
       if (type === 'relate-system-elements' && this.isRecord(command.relationship)) {
@@ -360,29 +400,35 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const from = this.isRecord(relationship.from) ? relationship.from.id : undefined;
         const to = this.isRecord(relationship.to) ? relationship.to.id : undefined;
         if (typeof from === 'string' && typeof to === 'string') {
-          void this.send('System', '/commands/system', {
-            action: 'connect',
-            sourceId: from,
-            targetId: to,
-            relationship: relationship.relationshipType,
-            label: relationship.name,
-          });
+          void this.track(
+            this.send('System', '/commands/system', {
+              action: 'connect',
+              sourceId: from,
+              targetId: to,
+              relationship: relationship.relationshipType,
+              label: relationship.name,
+            }),
+          );
           return this.pending('Saving the connection…');
         }
       }
       if (type === 'remove-system-element' && typeof command.elementId === 'string') {
-        void this.send('System', '/commands/system', {
-          action: 'remove',
-          targetId: command.elementId,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'remove',
+            targetId: command.elementId,
+          }),
+        );
         return this.pending('Removing the part…');
       }
       if (type === 'create-system-element') {
         if (!this.isRecord(command.element)) return this.reject('Choose a valid part to add.');
-        void this.send('System', '/commands/system', {
-          action: 'create',
-          element: command.element,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'create',
+            element: command.element,
+          }),
+        );
         return this.pending('Adding the part…');
       }
     }
@@ -390,20 +436,22 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       const type = command.type;
       if (type === 'add-node' && this.isRecord(command.node)) {
         const nodeStyle = this.designStyleFor(command.node);
-        void this.send('Design', '/commands/design', {
-          action: 'create',
-          kind: this.designKind(command.node.kind),
-          parentId: command.node.parentId ?? undefined,
-          name: command.node.label,
-          text: command.node.text,
-          frame: {
-            x: command.node.x,
-            y: command.node.y,
-            width: command.node.width,
-            height: command.node.height,
-          },
-          ...(Object.keys(nodeStyle).length === 0 ? {} : { style: nodeStyle }),
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'create',
+            kind: this.designKind(command.node.kind),
+            parentId: command.node.parentId ?? undefined,
+            name: command.node.label,
+            text: command.node.text,
+            frame: {
+              x: command.node.x,
+              y: command.node.y,
+              width: command.node.width,
+              height: command.node.height,
+            },
+            ...(Object.keys(nodeStyle).length === 0 ? {} : { style: nodeStyle }),
+          }),
+        );
         return this.pending('Saving the screen change…');
       }
       if (type === 'update-node' || type === 'move-node' || type === 'resize-node') {
@@ -411,18 +459,22 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const changes = { ...command };
         delete changes.type;
         delete changes.nodeId;
-        void this.send('Design', '/commands/design', {
-          action: 'patch',
-          targetId: command.nodeId,
-          changes: this.designChangesFor(command.patch ?? changes),
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'patch',
+            targetId: command.nodeId,
+            changes: this.designChangesFor(command.patch ?? changes),
+          }),
+        );
         return this.pending('Saving the screen change…');
       }
       if (type === 'remove-node' && typeof command.nodeId === 'string') {
-        void this.send('Design', '/commands/design', {
-          action: 'remove',
-          targetId: command.nodeId,
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'remove',
+            targetId: command.nodeId,
+          }),
+        );
         return this.pending('Removing the screen item…');
       }
       if (type === 'add-screen' && this.isRecord(command.screen)) {
@@ -430,7 +482,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const route = command.screen.route;
         if (typeof name !== 'string' || typeof route !== 'string')
           return this.reject('Give the screen a name and route.');
-        void this.send('Design', '/commands/design', { action: 'create-screen', name, route });
+        void this.track(
+          this.send('Design', '/commands/design', { action: 'create-screen', name, route }),
+        );
         return this.pending('Adding the screen…');
       }
     }
@@ -447,12 +501,14 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   ): { ok: boolean } => {
     const field = fieldForDecision[decisionId];
     if (field === undefined) return this.reject('That plan item is not available.');
-    void this.send('Brainstorm', '/commands/brainstorm', {
-      action: 'update',
-      field,
-      value,
-      ...(status === undefined ? {} : { status }),
-    });
+    void this.track(
+      this.send('Brainstorm', '/commands/brainstorm', {
+        action: 'update',
+        field,
+        value,
+        ...(status === undefined ? {} : { status }),
+      }),
+    );
     return this.pending('Saving the plan change…');
   };
 
@@ -475,10 +531,10 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       : this.reject('That change was not understood.');
   };
 
-  public applyUserDirectedSourceSet = (
+  public applyUserDirectedSourceSet = async (
     changes: readonly unknown[],
-    _expectedWorkingRevision?: number,
-  ): { ok: boolean } => {
+    expectedWorkingRevision?: number,
+  ): Promise<{ ok: boolean }> => {
     const files = changes.flatMap((change) =>
       this.isRecord(change) && typeof change.path === 'string' && typeof change.content === 'string'
         ? [{ path: change.path, patch: change.content }]
@@ -486,19 +542,76 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     );
     if (files.length !== changes.length || files.length === 0)
       return this.reject('The app file changes were not understood.');
-    void this.replaceSources(files);
-    return this.pending('Saving app files…');
+    if (!this.canCheckpoint()) return this.reject('Wait for the current preview save.');
+    this.sourceGeneration += 1;
+    this.pending('Saving app files…');
+    return { ok: await this.track(this.replaceSources(files, expectedWorkingRevision)) };
   };
 
   public applyUserDirectedSourceChange = (
     path?: string,
     content?: string,
-    _expectedWorkingRevision?: number,
-  ): { ok: boolean } => this.editSource(path, content);
+    expectedWorkingRevision?: number,
+  ): Promise<{ ok: boolean }> =>
+    this.applyUserDirectedSourceSet([{ path, content }], expectedWorkingRevision);
+
+  public hasUnsavedSource = (): boolean =>
+    this.sourceDrafts.size > 0 || this.sourceFlush !== undefined || this.inflight.size > 0;
+
+  private hasSourceDrafts = (): boolean => this.sourceDrafts.size > 0;
+
+  public canCheckpoint = (): boolean => !this.hasUnsavedSource() && !this.accepting;
+
+  public checkpointProduct = async (revision: number, advance: boolean): Promise<boolean> => {
+    if (!this.canCheckpoint()) return false;
+    this.accepting = true;
+    this.refreshFromAuthority();
+    try {
+      return await this.controller.checkpoint('Product', advance, 'accept', undefined, revision);
+    } finally {
+      this.accepting = false;
+      this.refreshFromAuthority();
+    }
+  };
 
   public acceptSnapshot = (): { ok: boolean } => {
-    void this.controller.checkpoint(this.arena);
-    return this.pending(`${stepLabel(this.arena)} saved.`);
+    const revision = this.controller.get(this.arena)?.workingRevision;
+    const step = stepLabel(this.arena);
+    if (revision === undefined || this.accepting)
+      return failure(`The ${step} is not ready to save.`);
+    if (this.arena === 'Product' && this.hasUnsavedSource())
+      return this.reject('Wait for the app files to save, then review and save the preview.');
+    this.accepting = true;
+    void Promise.all([...this.inflight])
+      .then((results) =>
+        results.every(Boolean)
+          ? this.controller.checkpoint(this.arena, false, 'accept', undefined, revision)
+          : false,
+      )
+      .then(async (ok) => {
+        if (ok) {
+          this.error = null;
+          // Confirming the export files is not writing them ("Export saved.").
+          this.outcome =
+            this.arena === 'Export'
+              ? 'Export files confirmed.'
+              : `${step.charAt(0).toUpperCase()}${step.slice(1)} saved.`;
+        } else {
+          // Only what the person has seen is ever saved: a step that moved
+          // underneath (an edit still landing, Product Pal's change) is
+          // reloaded and shown, never accepted sight unseen.
+          await this.controller.loadArena(this.arena).catch(() => undefined);
+          this.error = `The ${step} changed while it was being saved, so nothing was saved. Look it over and save again.`;
+          this.outcome = 'Nothing changed.';
+        }
+        this.refreshFromAuthority();
+      })
+      .catch((error: unknown) => this.captureError(error))
+      .finally(() => {
+        this.accepting = false;
+        this.refreshFromAuthority();
+      });
+    return this.pending(`Saving the ${step}…`);
   };
 
   /**
@@ -516,15 +629,49 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   public continueToProduct = (): boolean => this.continueFrom('Design', 'Product');
   public continueToExport = (): boolean => this.continueFrom('Product', 'Export');
 
-  public editSource = (path?: string, content?: string): { ok: boolean } => {
-    if (typeof path !== 'string' || path.trim() === '' || typeof content !== 'string')
-      return this.reject('Choose an app file to change.');
-    void this.replaceSources([{ path, patch: content }]);
-    return this.pending('Saving app file…');
+  public stageSourceEdit = (path: string, content: string): void => {
+    const draft = this.sourceDrafts.get(path);
+    const base = draft?.base ?? this.canonicalSource().find((file) => file.path === path)?.content;
+    if (base === undefined || content === (draft?.content ?? base)) return;
+    this.sourceGeneration += 1;
+    if (content === base && this.sourceFlush === undefined) this.sourceDrafts.delete(path);
+    else this.sourceDrafts.set(path, { content, base });
+    clearTimeout(this.sourceTimer);
+    this.sourceTimer = this.hasSourceDrafts()
+      ? setTimeout(() => {
+          this.sourceTimer = undefined;
+          void this.flushSourceEdits();
+        }, 450)
+      : undefined;
+    if (!this.hasSourceDrafts()) this.sourceSaveError = null;
+    this.refreshFromAuthority();
   };
+
+  public flushSourceEdits = (): Promise<boolean> => {
+    clearTimeout(this.sourceTimer);
+    this.sourceTimer = undefined;
+    if (this.sourceFlush !== undefined) return this.sourceFlush;
+    if (!this.hasSourceDrafts()) return Promise.resolve(true);
+    const work = this.saveDrafts().finally(() => {
+      this.sourceFlush = undefined;
+      this.refreshFromAuthority();
+    });
+    this.sourceFlush = work;
+    this.refreshFromAuthority();
+    return work;
+  };
+
   public runChecks = (): { ok: boolean } => {
+    if (this.accepting) return failure('Wait for the current preview save.');
+    if (this.verification === 'running') return failure('App checks are already running.');
+    // Run checks flushes queued drafts. A failed save stays visible and must be retried explicitly.
+    if (this.sourceSaveError !== null)
+      return this.reject('Save the app files before running checks.');
+    this.verification = 'running';
+    this.diagnosticsValue = [];
+    this.pending('Running app checks…');
     void this.runProductChecks();
-    return this.pending('Running app checks…');
+    return success();
   };
 
   /**
@@ -535,19 +682,24 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
    * from the page.
    */
   public promoteSourceChange = async (promotion: unknown): Promise<{ ok: boolean }> => {
-    try {
-      const promoted = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'promote',
-        promotion,
-      });
-      this.error = promoted.ok ? null : 'The change could not be applied.';
-      this.outcome = promoted.ok ? 'Change applied.' : 'Nothing changed.';
-      this.refreshFromAuthority();
-      return { ok: promoted.ok };
-    } catch (error) {
-      this.captureError(error);
-      return { ok: false };
-    }
+    if (!this.canCheckpoint()) return this.reject('Wait for the current preview save.');
+    this.sourceGeneration += 1;
+    const work = async () => {
+      try {
+        const promoted = await this.controller.mutateResult('Product', '/commands/prototype', {
+          action: 'promote',
+          promotion,
+        });
+        this.error = promoted.ok ? null : 'The change could not be applied.';
+        this.outcome = promoted.ok ? 'Change applied.' : 'Nothing changed.';
+        this.refreshFromAuthority();
+        return promoted.ok;
+      } catch (error) {
+        this.captureError(error);
+        return false;
+      }
+    };
+    return { ok: await this.track(work()) };
   };
   public noop = (): void => undefined;
 
@@ -627,127 +779,170 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     }
   };
 
+  private readonly inflight = new Set<Promise<boolean>>();
+
+  private track = (work: Promise<boolean>): Promise<boolean> => {
+    this.inflight.add(work);
+    const settle = () => {
+      this.inflight.delete(work);
+      this.refreshFromAuthority();
+    };
+    work.then(settle, settle);
+    return work;
+  };
+
   private readonly listeners = new Set<() => void>();
 
   private send = async (
     arena: Arena,
     path: string,
     body: Readonly<Record<string, unknown>>,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     try {
       const ok = await this.controller.mutate(arena, path, body);
-      if (!ok) {
-        this.error = 'That change could not be saved.';
-        this.outcome = 'Nothing changed.';
-      } else {
-        this.error = null;
-        this.outcome = 'Change saved.';
-      }
+      this.error = ok ? null : 'That change could not be saved.';
+      this.outcome = ok ? 'Change saved.' : 'Nothing changed.';
       this.refreshFromAuthority();
+      return ok;
     } catch (error) {
       this.captureError(error);
+      return false;
     }
+  };
+
+  private canonicalSource = () =>
+    (this.controller.get('Product')?.artifact as unknown as ProductSessionSnapshot['artifact'])
+      ?.source?.files ?? [];
+
+  private saveDrafts = async (): Promise<boolean> => {
+    this.sourceSaveError = null;
+    while (this.hasSourceDrafts()) {
+      const current = this.controller.get('Product');
+      const canonical = new Map(this.canonicalSource().map(({ path, content }) => [path, content]));
+      const batch = [...this.sourceDrafts.entries()].slice(0, 20);
+      // A lost response may still have committed. Reconcile each file before retrying.
+      for (const [path, draft] of batch) {
+        if (canonical.get(path) === draft.content) this.sourceDrafts.delete(path);
+      }
+      const pending = batch.filter(([path]) => this.sourceDrafts.has(path));
+      if (pending.length === 0) continue;
+      if (current === null || pending.some(([path, draft]) => canonical.get(path) !== draft.base)) {
+        this.sourceSaveError = 'An app file changed elsewhere. Your edits are still in the editor.';
+        return false;
+      }
+      const files = pending.map(([path, draft]) => ({ path, patch: draft.content }));
+      const saved = await this.replaceSources(files, current.workingRevision);
+      if (!saved && !this.sourceMatches(files)) {
+        this.sourceSaveError = 'App files could not be saved. Press Ctrl+S or Cmd+S to retry.';
+        return false;
+      }
+      this.error = null;
+      this.outcome = 'App file saved.';
+      for (const [path, saved] of pending) {
+        const draft = this.sourceDrafts.get(path);
+        if (draft === undefined || draft.content === saved.content) this.sourceDrafts.delete(path);
+        else this.sourceDrafts.set(path, { content: draft.content, base: saved.content });
+      }
+    }
+    return true;
+  };
+
+  private sourceMatches = (files: readonly { readonly path: string; readonly patch: string }[]) => {
+    const source = this.canonicalSource();
+    return files.every(({ path, patch }) =>
+      source.some((file) => file.path === path && file.content === patch),
+    );
   };
 
   private replaceSources = async (
     files: readonly { readonly path: string; readonly patch: string }[],
-  ): Promise<void> => {
+    expectedWorkingRevision?: number,
+  ): Promise<boolean> => {
     try {
-      const patched = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'patch',
+      const result = await this.controller.mutateResult('Product', '/commands/prototype', {
+        action: 'save',
         files,
+        ...(expectedWorkingRevision === undefined ? {} : { expectedWorkingRevision }),
       });
-      const data = this.isRecord(patched.body.data) ? patched.body.data : null;
-      if (!patched.ok || data === null || !this.isRecord(data.promotion)) {
-        this.error = 'The app file could not be saved.';
-        this.outcome = 'Nothing changed.';
-        this.refreshFromAuthority();
-        return;
-      }
-      const promoted = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'promote',
-        promotion: data.promotion,
-      });
-      this.error = promoted.ok ? null : 'The app file could not be saved.';
-      this.outcome = promoted.ok ? 'App file saved.' : 'Nothing changed.';
+      if (!result.ok) throw new Error('Source edit was rejected.');
+      // The editor only releases a draft once the authoritative readback contains it.
+      if (!this.sourceMatches(files)) throw new Error('Source readback did not confirm the edit.');
+      this.error = null;
+      this.outcome = 'App file saved.';
       this.refreshFromAuthority();
+      return true;
     } catch {
+      await this.controller.loadArena('Product').catch(() => undefined);
       this.error = 'The app file could not be saved.';
-      this.outcome = 'Nothing changed.';
+      this.outcome = 'Source save could not be confirmed.';
       this.refreshFromAuthority();
+      return false;
     }
   };
 
   private runProductChecks = async (): Promise<void> => {
+    let generation = this.sourceGeneration;
+    let record: WebWorkspaceRecord | null = null;
     try {
-      // A prototype is generated without a lockfile, and dependencies are
-      // installed frozen so an install can never quietly resolve to something
-      // other than what was locked. Writing the lockfile first is what makes
-      // that pairing work from nothing; on a prototype that already has one it
-      // is a no-op.
-      const locked = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'execute',
-        task: 'lock_dependencies',
-      });
-      const lockData = this.isRecord(locked.body.data) ? locked.body.data : {};
-      const lockExitCode =
-        typeof lockData.exitCode === 'number' ? lockData.exitCode : locked.ok ? 0 : 1;
-      if (!locked.ok || lockExitCode !== 0) {
-        const message =
-          typeof lockData.output === 'string' && lockData.output.trim() !== ''
-            ? lockData.output.trim()
-            : 'The app dependencies could not be resolved.';
-        this.diagnosticsValue = [{ severity: 'error', file: 'Project', message }];
-        this.error = message;
-        this.outcome = 'App checks found issues.';
-        this.refreshFromAuthority();
-        return;
+      const inflight = [...this.inflight];
+      const saved = await this.flushSourceEdits();
+      if (!saved || !(await Promise.all(inflight)).every(Boolean) || this.hasUnsavedSource())
+        throw new Error('Save the app files before running checks.');
+      generation = this.sourceGeneration;
+      record = this.controller.get('Product');
+      if (record?.sourceFingerprint === undefined)
+        throw new Error('The app source is unavailable.');
+      for (const [task, fallback] of [
+        ['lock_dependencies', 'The app dependencies could not be resolved.'],
+        ['install_dependencies', 'The app dependencies could not be prepared.'],
+        ['typecheck', 'The app checks did not finish.'],
+      ] as const) {
+        const result = await this.controller.mutateResult('Product', '/commands/prototype', {
+          action: 'execute',
+          task,
+          requireCanonicalSource: true,
+          expectedWorkingRevision: record.workingRevision,
+          expectedSourceFingerprint: record.sourceFingerprint,
+        });
+        if (task === 'typecheck' && result.ok) await this.controller.loadArena('Product');
+        if (
+          generation !== this.sourceGeneration ||
+          this.controller.get('Product')?.sourceFingerprint !== record.sourceFingerprint
+        ) {
+          this.verification = 'stale';
+          this.outcome = 'Source changed. Run checks again.';
+          return;
+        }
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        if (!result.ok || data.exitCode !== 0 || data.ok === false || data.timedOut === true) {
+          const error = this.isRecord(result.body.error) ? result.body.error : {};
+          const message =
+            [data.output, error.message]
+              .find((value): value is string => typeof value === 'string' && value.trim() !== '')
+              ?.trim() ?? fallback;
+          this.diagnosticsValue =
+            task === 'typecheck'
+              ? typecheckDiagnostics(message)
+              : [{ severity: 'error', file: 'Project', message }];
+          this.verification = 'failed';
+          this.outcome = 'App checks found issues.';
+          return;
+        }
       }
-      const installation = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'execute',
-        task: 'install_dependencies',
-      });
-      const installationData = this.isRecord(installation.body.data) ? installation.body.data : {};
-      const installationExitCode =
-        typeof installationData.exitCode === 'number'
-          ? installationData.exitCode
-          : installation.ok
-            ? 0
-            : 1;
-      if (!installation.ok || installationExitCode !== 0) {
-        const message =
-          typeof installationData.output === 'string' && installationData.output.trim() !== ''
-            ? installationData.output.trim()
-            : 'The app dependencies could not be prepared.';
-        this.diagnosticsValue = [{ severity: 'error', file: 'Project', message }];
-        this.error = message;
-        this.outcome = 'App checks found issues.';
-        this.refreshFromAuthority();
-        return;
-      }
-      const result = await this.controller.mutateResult('Product', '/commands/prototype', {
-        action: 'execute',
-        task: 'typecheck',
-      });
-      const data = this.isRecord(result.body.data) ? result.body.data : {};
-      const exitCode = typeof data.exitCode === 'number' ? data.exitCode : result.ok ? 0 : 1;
-      const message =
-        typeof data.output === 'string' && data.output.trim() !== ''
-          ? data.output.trim()
-          : typeof data.stderr === 'string' && data.stderr.trim() !== ''
-            ? data.stderr.trim()
-            : typeof data.stdout === 'string' && data.stdout.trim() !== ''
-              ? data.stdout.trim()
-              : 'The app checks did not finish.';
-      this.diagnosticsValue =
-        exitCode === 0 ? [] : [{ severity: 'error', file: 'Project', message }];
-      this.error = result.ok && exitCode === 0 ? null : message;
-      this.outcome =
-        result.ok && exitCode === 0 ? 'App checks passed.' : 'App checks found issues.';
-      this.refreshFromAuthority();
+      this.verification = 'passed';
+      this.error = null;
+      this.outcome = 'App checks passed.';
     } catch {
-      this.error = 'The app checks could not run.';
-      this.outcome = 'Nothing changed.';
+      this.verification = 'failed';
+      this.outcome =
+        record === null && this.hasUnsavedSource()
+          ? 'Save the app files before running checks.'
+          : 'The app checks could not run.';
+    } finally {
+      this.checkedSource =
+        record?.sourceFingerprint === undefined
+          ? null
+          : { generation, fingerprint: record.sourceFingerprint };
       this.refreshFromAuthority();
     }
   };
@@ -864,13 +1059,29 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       } as unknown as TSnapshot;
     }
     if (this.arena === 'Product') {
+      const checked = this.checkedSource;
+      const verification =
+        this.verification !== 'running' &&
+        checked !== null &&
+        (checked.generation !== this.sourceGeneration ||
+          checked.fingerprint !== record?.sourceFingerprint)
+          ? 'stale'
+          : this.verification;
       return {
         project,
         artifact,
         runtime: null,
         acceptedSnapshot,
-        diagnostics: this.diagnosticsValue,
-        lastOutcome: this.outcome,
+        diagnostics: verification === 'failed' ? this.diagnosticsValue : [],
+        verification,
+        canAccept: record !== null && this.canCheckpoint(),
+        accepting: this.accepting,
+        sourceDrafts: new Map([...this.sourceDrafts].map(([path, draft]) => [path, draft.content])),
+        sourceSaveError: this.sourceSaveError,
+        lastOutcome:
+          verification === 'stale' && this.outcome.startsWith('App checks')
+            ? 'Source changed. Run checks again.'
+            : this.outcome,
         lastError: this.error,
       } as unknown as TSnapshot;
     }
@@ -958,10 +1169,11 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
  * as the arena contract it satisfies, so the shell hands components a typed
  * session rather than casting one into place.
  */
-export const makeWebSessions = (controller: WebWorkspaceController): ArenaSessions => ({
-  brainstorm: new WebArenaSessionFacade<BrainstormSessionSnapshot>('Brainstorm', controller),
-  system: new WebArenaSessionFacade<SystemSessionSnapshot>('System', controller),
-  design: new WebArenaSessionFacade<DesignSessionSnapshot>('Design', controller),
-  product: new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller),
-  exportSession: new WebArenaSessionFacade<ExportSessionSnapshot>('Export', controller),
-});
+export const makeWebSessions = (controller: WebWorkspaceController) =>
+  ({
+    brainstorm: new WebArenaSessionFacade<BrainstormSessionSnapshot>('Brainstorm', controller),
+    system: new WebArenaSessionFacade<SystemSessionSnapshot>('System', controller),
+    design: new WebArenaSessionFacade<DesignSessionSnapshot>('Design', controller),
+    product: new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller),
+    exportSession: new WebArenaSessionFacade<ExportSessionSnapshot>('Export', controller),
+  }) satisfies ArenaSessions;

@@ -55,6 +55,8 @@ jobs:
       - name: Tests
         run: pnpm test
 
+      - name: UI harness and journey gate tests
+        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs
       - name: Web build
         # The web build needs no credentials: auth migration only runs when
         # VERCEL_ENV is production, and Product Pal degrades to unavailable

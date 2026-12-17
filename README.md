@@ -47,7 +47,7 @@ it came from.
 ## Product flow
 
 ```
-  Idea  ──▶  Plan  ──▶  Structure  ──▶  Design  ──▶  Prototype  ──▶  Export
+  Idea  ──▶  Plan  ──▶  Structure  ──▶  Design  ──▶  Preview  ──▶  Export
 ```
 
 Progression is **explicit**. Each stage opens only when the one before it has
@@ -65,6 +65,10 @@ Nothing skips ahead on your behalf, and nothing arrives pre-accepted.
 > In the interface the prototype stage is labelled **Preview**, and the
 > persisted stage identifiers are historical (`Brainstorm`, `System`,
 > `Product`). [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) maps them.
+
+The web and Electron studio share the Atelier typography, surfaces, and responsive layout.
+The [design gallery](design/redesign/README.md) maps the boards to their components,
+and the [verification harness](tools/ui-verify/README.md) exercises the project journey.
 
 ## Screenshots
 

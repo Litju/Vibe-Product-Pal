@@ -211,6 +211,50 @@ const context = (
 });
 
 describe('PrototypeApplicationService', () => {
+  it('leaves sandbox and canonical state intact after a failed direct save, then retries', async () => {
+    const { repository, service, execution } = await createFixture();
+    const before = repository.record;
+    repository.failWrites = true;
+    const input = {
+      ...context(),
+      files: [{ path: 'src/App.tsx', patch: 'export default function App() { return null; }' }],
+    };
+    expect(await service.savePrototypeSource(input)).toMatchObject({
+      success: false,
+      error: { code: 'PERSISTENCE_FAILED' },
+    });
+    expect(repository.record).toBe(before);
+    expect(execution.files.get('src/App.tsx')).not.toBe(input.files[0]?.patch);
+    repository.failWrites = false;
+    expect(await service.savePrototypeSource(input)).toMatchObject({
+      success: true,
+      workingRevision: 2,
+    });
+    expect(execution.files.get('src/App.tsx')).toBe(input.files[0]?.patch);
+    const product = repository.record?.project.arenas.Product;
+    expect(product?.currentAcceptedSnapshotId).toBeUndefined();
+  });
+
+  it('does not run canonical verification on a prepared and unapproved sandbox patch', async () => {
+    const { service } = await createFixture();
+    const patched = await service.patchPrototypeWorkingTree({
+      ...context(),
+      authority: { classification: 'agent-initiated' },
+      files: [{ path: 'src/App.tsx', patch: 'export default function App() { return null; }' }],
+    });
+    if (!patched.success) throw new Error(patched.error.message);
+    expect(
+      await service.executePrototype({
+        ...context(),
+        task: { task: 'typecheck' },
+        expectedSourceFingerprint: patched.workspaceFingerprint,
+      }),
+    ).toMatchObject({
+      success: false,
+      error: { code: 'CONFLICT' },
+    });
+  });
+
   it('keeps working-tree edits separate from canonical state until explicit promotion', async () => {
     const { repository, service, execution } = await createFixture();
     const before = repository.record!;

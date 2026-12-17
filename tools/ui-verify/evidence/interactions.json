@@ -1,0 +1,115 @@
+{
+  "fullRun": [
+    {
+      "check": "projects · tab order reaches every card with a visible ring",
+      "status": "PASS"
+    },
+    {
+      "check": "projects · card menu opens from the keyboard, arrows move, Escape returns focus",
+      "status": "PASS"
+    },
+    {
+      "check": "projects · rename dialog focuses the name, Escape cancels without saving",
+      "status": "PASS"
+    },
+    {
+      "check": "projects · rename saves with Enter",
+      "status": "PASS"
+    },
+    {
+      "check": "projects · Active / Archived switch is a pressed toggle",
+      "status": "PASS"
+    },
+    {
+      "check": "studio · stepper arrows, Home and End move focus across reachable steps",
+      "status": "PASS"
+    },
+    {
+      "check": "studio · header project menu and account dialog close with Escape and return focus",
+      "status": "PASS"
+    },
+    {
+      "check": "plan · write a line with the keyboard and save it",
+      "status": "PASS"
+    },
+    {
+      "check": "plan · review the plan, save it, and Structure opens",
+      "status": "PASS"
+    },
+    {
+      "check": "projects · delete asks first and removes only on confirm",
+      "status": "PASS"
+    },
+    {
+      "check": "plan · composer: Shift+Enter adds a line, Enter sends",
+      "status": "PASS"
+    },
+    {
+      "check": "studio · fold Product Pal to the margin and back",
+      "status": "PASS"
+    },
+    {
+      "check": "structure · search narrows the canvas; selecting a part opens the inspector",
+      "status": "PASS"
+    },
+    {
+      "check": "design · Enter selects and opens the inspector; arrows nudge, Shift moves by the grid",
+      "status": "PASS"
+    },
+    {
+      "check": "preview · Preview/Code switch and file tabs",
+      "status": "PASS"
+    },
+    {
+      "check": "source · typing autosaves, Ctrl+S saves at once, and the tab marks the change",
+      "status": "PASS"
+    },
+    {
+      "check": "source · a style edit shows in the live preview",
+      "status": "PASS"
+    },
+    {
+      "check": "source · Run checks passes on the prototype as built",
+      "status": "PASS"
+    },
+    {
+      "check": "source · Run checks reports a type error on its file, and the problem opens it",
+      "status": "PASS"
+    },
+    {
+      "check": "source · a file edited after Run checks still saves",
+      "status": "FAIL"
+    },
+    {
+      "check": "source · Save preview, then Export writes the edited file",
+      "status": "PASS"
+    },
+    {
+      "check": "design · Save design records the design",
+      "status": "PASS"
+    },
+    {
+      "check": "export · format cards are one choice, readiness runs",
+      "status": "PASS"
+    },
+    {
+      "check": "medium · margin tab opens the side drawer, Escape closes it",
+      "status": "PASS"
+    },
+    {
+      "check": "narrow · the ask bar never covers the plan: every line, its actions and the editor stay usable",
+      "status": "PASS"
+    },
+    {
+      "check": "narrow · ask bar opens the sheet, Tab stays inside, Escape returns focus",
+      "status": "PASS"
+    }
+  ],
+  "postFixRun": [
+    {
+      "check": "source · a file edited after Run checks still saves",
+      "status": "PASS",
+      "detail": "saved after checks (\"App file saved.\")"
+    }
+  ]
+}

@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { ProductPalSuggestion } from '@vibeproductpal/domain';
+import { Check, CircleAlert, PenLine, Undo2, X } from 'lucide-react';
+import { toast } from 'sonner';
 import { ConfirmationReview } from '../components/ConfirmationReview';
+import {
+  Mark,
+  ROMAN_LOWER,
+  Rosette,
+  Spinner,
+  StageActions,
+  StageLine,
+  StageStatus,
+  stageStatusFrom,
+  type MarkKind,
+  type RosetteState,
+} from '../components/atelier/Atelier';
 import {
   type BrainstormDecision,
   type BrainstormDecisionState,
@@ -9,113 +22,166 @@ import {
 } from './arena-sessions';
 
 /**
- * A brief field is written, explicitly rejected, or not yet answered. The
- * filter row that used to sit above the brief offered buckets nothing could
- * ever land in — no code transitioned a field into Proposed or Superseded — so
- * it has been removed along with those states.
+ * A brief field is written, explicitly rejected, reopened, or not yet
+ * discussed. Those are the only states the domain has, and the only marks.
  */
-const toneFor = (status: BrainstormDecisionState): string =>
-  status === 'Confirmed'
-    ? 'decision-confirmed'
-    : status === 'Rejected' || status === 'Unresolved'
-      ? 'decision-blocked'
-      : 'decision-muted';
+const markFor = (decision: BrainstormDecision): MarkKind => {
+  if (decision.value.trim() === '') return 'open';
+  const status: BrainstormDecisionState = decision.status;
+  return status === 'Confirmed'
+    ? 'confirmed'
+    : status === 'Rejected'
+      ? 'rejected'
+      : status === 'Unresolved'
+        ? 'unresolved'
+        : 'open';
+};
 
 /**
- * A single plan field row: state dot, value, and the edit affordances.
+ * The marginal note beside a line. Only what the product records is said: a
+ * reopened line says so. (Lineage does not yet distinguish a person's edit
+ * from Product Pal's, so "by you" / "by Product Pal" is not claimed.)
  */
+const sourceFor = (decision: BrainstormDecision): string | null => {
+  if (decision.value.trim() === '') return null;
+  if (decision.status === 'Unresolved') return 'reopened';
+  const origin = decision.lineage.at(-1)?.origin;
+  return origin === 'user-manual' ? 'by you' : null;
+};
+
+/** One line of the brief: mark, field, value, and its edit affordances. */
 const LedgerEntry = ({
+  index,
   decision,
   onSave,
   onReject,
   onReopen,
+  onEditingChange,
   pendingConfirmation,
 }: {
+  readonly index: number;
   readonly decision: BrainstormDecision;
   readonly onSave: (value: string) => void;
   readonly onReject: () => void;
   readonly onReopen: () => void;
+  readonly onEditingChange?: ((label: string | null) => void) | undefined;
   readonly pendingConfirmation: BrainstormSessionSnapshot['pendingConfirmation'];
 }) => {
   const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) return undefined;
+    onEditingChange?.(decision.label);
+    return () => onEditingChange?.(null);
+  }, [decision.label, editing, onEditingChange]);
   const [value, setValue] = useState(decision.value);
   const written = decision.value.trim() !== '';
+  const saving = pendingConfirmation?.decisionId === decision.id;
+  const source = sourceFor(decision);
+  const mark = markFor(decision);
   return (
-    <li className="ledger-entry" data-bucket={written ? 'Written' : 'Open'}>
+    <li
+      className="ledger-entry"
+      data-bucket={written ? 'Written' : 'Open'}
+      data-editing={editing}
+      data-state={mark}
+    >
       <article className="brainstorm-decision" aria-label={`${decision.label} brief field`}>
-        <div className="ledger-entry-summary">
-          <span className={`ledger-dot ${toneFor(decision.status)}`} aria-hidden="true" />
-          <span className="ledger-entry-body">
-            {/* One owner per fact: the strong line is the value when there is
-                one and the field name when there is not — never both. */}
-            <strong>{decision.value || decision.label}</strong>
-            <small>{written ? decision.label : 'Not written yet'}</small>
+        <span className="ledger-entry-mark">
+          <Mark kind={mark} r={6} />
+        </span>
+        <header className="ledger-entry-heading">
+          <span className="overline ledger-entry-label">
+            <span aria-hidden="true">{ROMAN_LOWER[index]}</span>
+            {'  '}
+            {decision.label}
           </span>
-        </div>
-        {
-          <div className="ledger-entry-detail">
-            {pendingConfirmation?.decisionId === decision.id && (
-              <p className="lineage-note" role="status">
-                Saving…
-              </p>
-            )}
-            {editing ? (
-              <form
-                className="decision-editor"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (!value.trim()) return;
-                  onSave(value.trim());
-                  setEditing(false);
+          {saving ? (
+            <span className="ledger-entry-source ledger-entry-saving" role="status">
+              Saving…
+              <Spinner size={13} />
+            </span>
+          ) : source === null ? null : (
+            <span className="ledger-entry-source">{source}</span>
+          )}
+        </header>
+        {editing ? (
+          <form
+            className="decision-editor"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!value.trim()) return;
+              onSave(value.trim());
+              setEditing(false);
+            }}
+          >
+            <label className="screen-reader-only" htmlFor={`decision-${decision.id}`}>
+              Edit {decision.label}
+            </label>
+            <textarea
+              id={`decision-${decision.id}`}
+              className="decision-editor-input"
+              value={value}
+              onChange={(event) => setValue(event.currentTarget.value)}
+              rows={3}
+              autoFocus
+            />
+            <div className="inline-actions">
+              <button className="button button-accent button-sm" type="submit">
+                <Check aria-hidden="true" />
+                Save and confirm
+              </button>
+              <button
+                className="button button-quiet button-sm"
+                type="button"
+                onClick={() => setEditing(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <p className="ledger-entry-value" data-empty={!written}>
+              {written ? decision.value : 'Not written yet'}
+            </p>
+            <div className="ledger-entry-actions">
+              <button
+                className="icon-button icon-button-raised"
+                type="button"
+                aria-label={written ? 'Edit' : 'Write'}
+                title={written ? `Edit ${decision.label}` : `Write ${decision.label}`}
+                onClick={() => {
+                  setValue(decision.value);
+                  setEditing(true);
                 }}
               >
-                <label htmlFor={`decision-${decision.id}`}>Edit {decision.label}</label>
-                <textarea
-                  id={`decision-${decision.id}`}
-                  value={value}
-                  onChange={(event) => setValue(event.currentTarget.value)}
-                  rows={3}
-                  autoFocus
-                />
-                <div className="inline-actions">
-                  <button className="button button-accent" type="submit">
-                    Save and confirm
-                  </button>
-                  <button
-                    className="button button-quiet"
-                    type="button"
-                    onClick={() => setEditing(false)}
-                  >
-                    Cancel edit
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="inline-actions">
+                <PenLine aria-hidden="true" />
+              </button>
+              {decision.status !== 'Rejected' && decision.status !== 'Not discussed' && (
                 <button
-                  className="text-button"
+                  className="icon-button icon-button-raised"
                   type="button"
-                  onClick={() => {
-                    setValue(decision.value);
-                    setEditing(true);
-                  }}
+                  aria-label="Reject"
+                  title={`Reject ${decision.label}`}
+                  onClick={onReject}
                 >
-                  {decision.value ? 'Edit' : 'Write'}
+                  <X aria-hidden="true" />
                 </button>
-                {decision.status !== 'Rejected' && decision.status !== 'Not discussed' && (
-                  <button className="text-button" type="button" onClick={onReject}>
-                    Reject
-                  </button>
-                )}
-                {(decision.status === 'Confirmed' || decision.status === 'Rejected') && (
-                  <button className="text-button" type="button" onClick={onReopen}>
-                    Reopen
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        }
+              )}
+              {(decision.status === 'Confirmed' || decision.status === 'Rejected') && (
+                <button
+                  className="icon-button icon-button-raised"
+                  type="button"
+                  aria-label="Reopen"
+                  title={`Reopen ${decision.label}`}
+                  onClick={onReopen}
+                >
+                  <Undo2 aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </article>
     </li>
   );
@@ -123,32 +189,56 @@ const LedgerEntry = ({
 
 export const BrainstormWorkspace = ({
   brainstorm,
+  onReviewChange,
+  onEditingChange,
 }: {
   readonly brainstorm: BrainstormArenaSession;
   readonly webMode?: boolean;
+  /** Review takes the artifact; the shell moves Product Pal to the margin. */
+  readonly onReviewChange?: (reviewing: boolean) => void;
+  /** The line being written, so Product Pal's context can name it. */
+  readonly onEditingChange?: (label: string | null) => void;
 }) => {
   const state = useSyncExternalStore(
     brainstorm.subscribe,
     brainstorm.getSnapshot,
     brainstorm.getSnapshot,
   );
-  const [reviewing, setReviewing] = useState(false);
-  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [reviewing, setReviewingState] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => headingRef.current?.focus(), []);
+  const setReviewing = (next: boolean) => {
+    setReviewingState(next);
+    onReviewChange?.(next);
+  };
+  useEffect(() => () => onReviewChange?.(false), [onReviewChange]);
 
   const decisions = state.payload.decisions;
+  const workingRevision = state.project.arenas?.Brainstorm?.workingRevision;
+
+  // Saving from the review says so once it has happened, and where it leads.
+  const savingFrom = useRef<string | null | undefined>(undefined);
+  const acceptedId = state.acceptedSnapshot?.id ?? null;
+  useEffect(() => {
+    if (savingFrom.current === undefined) return;
+    if (acceptedId !== savingFrom.current) {
+      savingFrom.current = undefined;
+      toast.success('Plan saved · Structure is open');
+    } else if (state.lastError !== null) savingFrom.current = undefined;
+  }, [acceptedId, state.lastError]);
 
   if (reviewing)
     return (
       <ConfirmationReview
         snapshot={state}
+        workingRevision={workingRevision}
         onBack={() => {
           setReviewing(false);
           globalThis.setTimeout(() => reviewButtonRef.current?.focus(), 0);
         }}
         onAccept={() => {
+          savingFrom.current = acceptedId;
           brainstorm.acceptSnapshot();
           setReviewing(false);
         }}
@@ -156,18 +246,63 @@ export const BrainstormWorkspace = ({
     );
 
   const written = decisions.filter((decision) => decision.value.trim() !== '');
-  const open = decisions.filter((decision) => decision.value.trim() === '');
+  const open = decisions.length - written.length;
+  const rejected = decisions.filter((decision) => decision.status === 'Rejected').length;
+  const reopened = decisions.filter(
+    (decision) => decision.value.trim() !== '' && decision.status === 'Unresolved',
+  ).length;
+  const rosette: RosetteState[] = decisions.map((decision) =>
+    state.pendingConfirmation?.decisionId === decision.id
+      ? 'active'
+      : (markFor(decision) as RosetteState),
+  );
+  const saved =
+    state.acceptedSnapshot !== null &&
+    (workingRevision === undefined ||
+      state.acceptedSnapshot.sourceWorkingRevision === workingRevision);
+  const pending = stageStatusFrom(state.lastOutcome, state.lastError);
+  const status =
+    state.lastError !== null || pending.mark === 'spinner'
+      ? pending
+      : saved
+        ? { mark: 'confirmed' as const, text: 'Plan saved' }
+        : written.length === 0
+          ? { mark: 'open' as const, text: `0 of ${decisions.length} written` }
+          : open === 0 && rejected === 0 && reopened === 0
+            ? {
+                mark: 'confirmed' as const,
+                text: `${decisions.length} of ${decisions.length} written`,
+              }
+            : {
+                mark: 'unresolved' as const,
+                text: [
+                  open > 0 ? `${open} open` : null,
+                  rejected > 0 ? `${rejected} rejected` : null,
+                  reopened > 0 ? `${reopened} reopened` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              };
 
   return (
-    <div className="brainstorm-workspace">
-      <header className="brainstorm-workspace-header">
-        <h1 ref={headingRef} tabIndex={-1}>
-          Start with the idea.
+    <div className="brainstorm-workspace brief-folio">
+      <header className="arena-header brief-folio-header">
+        <p className="overline">Step I of V · Plan</p>
+        <h1 ref={headingRef} tabIndex={-1} className="arena-title">
+          Shape the idea
         </h1>
-        <p>
-          Describe what you want to make in your own words. The assistant writes it into the brief
-          below, and you can edit any line yourself.
+        <p className="arena-subtitle">
+          <span className="copy-wide">The eight lines every later step is built from.</span>
+          <span className="copy-narrow">Eight lines every later step builds on.</span>
         </p>
+        <div
+          className="brief-rosette"
+          role="img"
+          aria-label={`${written.length} of ${decisions.length} written`}
+        >
+          <Rosette states={rosette} r={34} count={written.length} />
+          <span className="overline">written</span>
+        </div>
       </header>
 
       <p className="sr-announcement" role="status" aria-live="polite">
@@ -175,67 +310,58 @@ export const BrainstormWorkspace = ({
       </p>
 
       {state.lastError && (
-        <div className="brainstorm-alert" role="alert">
-          <strong>Change not applied</strong>
-          <span>{state.lastError}</span>
+        <div className="alert brainstorm-alert" role="alert">
+          <CircleAlert aria-hidden="true" />
+          <div>
+            <strong>Change not applied</strong>
+            <span>{state.lastError}</span>
+          </div>
         </div>
       )}
 
       {/* The brief is the artifact of this step, so it owns the surface. Every
-          field is shown in its real state: written, or still open. Nothing is
-          asserted on the person's behalf. */}
+          field is shown in its real state. Nothing is asserted on the person's behalf. */}
       <section className="product-brief" aria-labelledby="decisions-title">
-        <div className="section-heading-row">
-          <h2 id="decisions-title">Product brief</h2>
-          <span className="panel-count">
-            {written.length} of {decisions.length} written
-          </span>
-        </div>
+        <h2 id="decisions-title" className="screen-reader-only">
+          Product brief · {written.length} of {decisions.length} written
+        </h2>
         <ol className="ledger-entries brainstorm-decisions">
-          {decisions.map((decision) => (
+          {decisions.map((decision, index) => (
             <LedgerEntry
               key={decision.id}
+              index={index}
               decision={decision}
               onSave={(value) => brainstorm.applyManual(decision.id, value)}
               onReject={() => brainstorm.applyManual(decision.id, decision.value, 'Rejected')}
               onReopen={() => brainstorm.applyManual(decision.id, decision.value, 'Unresolved')}
+              onEditingChange={onEditingChange}
               pendingConfirmation={state.pendingConfirmation}
             />
           ))}
         </ol>
-        {written.length === 0 && (
-          <p className="brief-hint">
-            Nothing written yet. Tell the assistant what you want to make, who it is for, or what
-            problem it solves — or write any line here yourself.
-          </p>
-        )}
       </section>
 
-      <div className="brainstorm-commit-bar">
-        <div>
-          {state.acceptedSnapshot ? (
-            <div className="accepted-snapshot-card" role="status">
-              <strong>Plan saved</strong>
-              <span>Ready to build the structure</span>
-            </div>
-          ) : (
-            <p className="system-lock">
-              {open.length} of {decisions.length} lines still open. Save the plan when it reads
-              right to you.
-            </p>
-          )}
-        </div>
-        <div className="brainstorm-actions">
+      <StageStatus>
+        <StageLine
+          mark={status.mark}
+          text={status.text}
+          {...(saved && state.acceptedSnapshot !== null && pending.mark !== 'spinner'
+            ? { revision: `r${state.acceptedSnapshot.sourceWorkingRevision}` }
+            : {})}
+        />
+      </StageStatus>
+      {saved ? null : (
+        <StageActions>
           <button
             ref={reviewButtonRef}
-            className="button button-accent"
+            className="button"
             type="button"
             onClick={() => setReviewing(true)}
           >
-            Review and save plan
+            Review plan
           </button>
-        </div>
-      </div>
+        </StageActions>
+      )}
     </div>
   );
 };
