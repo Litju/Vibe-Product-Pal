@@ -77,7 +77,7 @@ describe('packaged desktop application', () => {
 
   it('creates a project and opens the workspace inside the window', async () => {
     await openProjectsHome();
-    await $('button=New project').click();
+    await $('.projects-empty button').click();
     await $(WORKSPACE).waitForDisplayed({ timeout: 60_000 });
 
     // The same five steps the browser renders, in the same words.

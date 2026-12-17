@@ -335,9 +335,13 @@ try {
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.projects-workspace', { timeout: 120_000 });
-  const listed = await page.evaluate(() =>
-    document.body.innerText.includes('A shared route log for climbing partners.'),
-  );
+  const listed = await page
+    .waitForFunction(
+      () => document.body.innerText.includes('A shared route log for climbing partners.'),
+      { timeout: 30_000 },
+    )
+    .then(() => true)
+    .catch(() => false);
   if (!listed) fail('the project was not listed by the name the person wrote');
   else note('Projects lists the project by the direction that was written');
 
@@ -360,7 +364,7 @@ try {
     /* already gone */
   }
   await desktop?.stop();
-  rmSync(dataDirectory, { recursive: true, force: true });
+  rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 const passed = results.failures.length === 0;
