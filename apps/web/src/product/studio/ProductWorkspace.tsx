@@ -7,9 +7,41 @@ import {
   horizontalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { motion, useMotionValue, useSpring } from 'motion/react';
+import {
+  AppWindow,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
+  FileCode,
+  FileJson,
+  FileText,
+  Folder,
+  FolderOpen,
+  GitCompare,
+  Hash,
+  Lock,
+  Play,
+  RotateCw,
+  Search,
+  TriangleAlert,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import {
+  acceptedRevisionLabel,
+  at,
+  Mark,
+  Segmented,
+  StageActions,
+  StageLine,
+  StageStatus,
+  stageStatusFrom,
+} from '../components/atelier/Atelier';
 import type { ProductSourceFileV1 } from '@vibeproductpal/domain';
-import type { ProductArenaSession } from './arena-sessions';
+import type { ProductArenaSession, ProductSessionSnapshot } from './arena-sessions';
 import { CodeMirrorSourceEditor } from './CodeMirrorSourceEditor';
 
 const escapeStyle = (value: string) => value.replaceAll('</style', '<\\/style');
@@ -29,23 +61,138 @@ const previewDocument = (files: readonly ProductSourceFileV1[], nonce: number): 
   return `<!doctype html><html><head><meta charset="utf-8"><style>${css}html,body,#root{width:100%;height:100%;overflow:hidden}.app-shell{transform-origin:top left}</style></head><body><div id="root"></div><script>const model=${JSON.stringify(model)};let screen=model.screens?.[0];const root=document.getElementById('root');function draw(){root.textContent='';const nodes=(model.nodes||[]).filter(n=>n.screenId===screen?.id);const map=new Map((model.nodes||[]).map(n=>[n.id,n]));const rootNode=nodes.find(n=>n.id===screen?.rootNodeId);const shell=document.createElement('main');shell.className='app-shell';shell.setAttribute('aria-label','Live product preview');if(rootNode?.backgroundColor)shell.style.background=rootNode.backgroundColor;for(const n of nodes.filter(n=>n.kind!=='Screen').sort((a,b)=>a.order-b.order)){let x=n.x,y=n.y,p=n.parentId?map.get(n.parentId):null,seen=new Set;while(p&&!seen.has(p.id)){seen.add(p.id);x+=p.x;y+=p.y;p=p.parentId?map.get(p.parentId):null}const el=document.createElement(n.kind==='Button'?'button':'div');el.className='product-node product-node--'+n.kind.toLowerCase();Object.assign(el.style,{left:x+'px',top:y+'px',width:n.width+'px',height:n.height+'px',color:n.color||'',background:n.backgroundColor||'',fontSize:n.fontSize?n.fontSize+'px':'',fontWeight:n.fontWeight||'',borderRadius:n.borderRadius?n.borderRadius+'px':'',opacity:n.opacity??1});el.textContent=n.text||(n.kind==='Image'?'Image':'');if(n.kind==='Button'){el.type='button';el.onclick=()=>{if(n.action?.type==='navigate'){screen=model.screens.find(s=>s.id===n.action.targetScreenId)||screen;draw();return}el.setAttribute('aria-pressed','true');el.textContent=(n.text||'Action')+' ✓'}}shell.appendChild(el)}root.appendChild(shell);const width=rootNode?.width||1024,height=rootNode?.height||768;const scale=Math.min(innerWidth/width,innerHeight/height);shell.style.transform='scale('+scale+')'}draw();window.addEventListener('resize',draw);window.__vppPreview=${nonce};<\/script></body></html>`;
 };
 
+type ThumbnailNode = {
+  readonly id: string;
+  readonly screenId: string;
+  readonly parentId: string | null;
+  readonly order?: number;
+  readonly kind: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly text?: string;
+  readonly color?: string;
+  readonly backgroundColor?: string;
+  readonly fontSize?: number;
+  readonly fontWeight?: number;
+  readonly borderRadius?: number;
+  readonly visible?: boolean;
+};
+
+/**
+ * The saved design's first screen, drawn small: what "Build Prototype" will
+ * turn into an app. Read from the accepted Design snapshot, never from the
+ * working copy, so it shows exactly what the build will use.
+ */
+const SavedDesignThumbnail = ({
+  project,
+  style,
+}: {
+  readonly project: ProductSessionSnapshot['project'];
+  readonly style: React.CSSProperties;
+}) => {
+  const design = project.arenas?.Design;
+  const snapshot = design?.acceptedSnapshots.find(
+    (item) => item.id === design.currentAcceptedSnapshotId,
+  );
+  const payload = snapshot?.payload as
+    | {
+        readonly screens?: readonly { readonly id: string; readonly rootNodeId: string }[];
+        readonly nodes?: readonly ThumbnailNode[];
+      }
+    | undefined;
+  const screen = payload?.screens?.[0];
+  const nodes = (payload?.nodes ?? []).filter((node) => node.screenId === screen?.id);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const origin = (node: ThumbnailNode) => {
+    let x = node.x;
+    let y = node.y;
+    const seen = new Set<string>();
+    for (
+      let parent = node.parentId === null ? undefined : byId.get(node.parentId);
+      parent !== undefined && !seen.has(parent.id);
+      parent = parent.parentId === null ? undefined : byId.get(parent.parentId)
+    ) {
+      seen.add(parent.id);
+      x += parent.x;
+      y += parent.y;
+    }
+    return { x, y };
+  };
+  const root = screen === undefined ? undefined : byId.get(screen.rootNodeId);
+  return (
+    <span className="mini-screen" aria-hidden="true" style={style}>
+      <span
+        className="mini-screen-plane"
+        style={{ background: root?.backgroundColor ?? '#0d0f11' }}
+      >
+        {nodes
+          .filter((node) => node.kind !== 'Screen' && node.visible !== false)
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          .map((node) => {
+            const at = origin(node);
+            return (
+              <span
+                key={node.id}
+                className="mini-screen-node"
+                style={{
+                  left: at.x,
+                  top: at.y,
+                  width: node.width,
+                  height: node.height,
+                  color: node.color,
+                  background: node.backgroundColor,
+                  borderRadius: node.borderRadius,
+                  fontSize: node.fontSize ?? 14,
+                  fontWeight: node.fontWeight,
+                }}
+              >
+                {node.text}
+              </span>
+            );
+          })}
+      </span>
+    </span>
+  );
+};
+
+const fileIcon = (path: string): LucideIcon =>
+  path.endsWith('.css')
+    ? Hash
+    : path.endsWith('.json')
+      ? FileJson
+      : path.endsWith('.md')
+        ? FileText
+        : FileCode;
+
+/** The route the preview opens on: the first screen of the generated model. */
+const firstRoute = (files: readonly ProductSourceFileV1[]): string => {
+  const product = files.find((file) => file.path === 'src/product.ts')?.content ?? '';
+  const match = /"route":\s*"([^"]*)"/u.exec(product);
+  return match?.[1] ?? '/';
+};
+
 const SortableSourceTab = ({
   path,
   active,
+  changed,
   onOpen,
 }: {
   readonly path: string;
   readonly active: boolean;
+  readonly changed: boolean;
   readonly onOpen: () => void;
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: path,
   });
+  const Icon = fileIcon(path);
   return (
     <button
       ref={setNodeRef}
       type="button"
-      className={active ? 'is-active' : undefined}
+      className={active ? 'source-tab is-active' : 'source-tab'}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -55,12 +202,52 @@ const SortableSourceTab = ({
       {...listeners}
       onClick={onOpen}
     >
+      <Icon aria-hidden="true" />
       {path.split('/').at(-1)}
+      {/* One trailing slot on every tab, so tabs keep their width as they change. */}
+      <span className="source-tab-slot">
+        {changed ? (
+          <span className="source-tab-changed" aria-label="changed" />
+        ) : active ? (
+          <X className="source-tab-close" aria-hidden="true" />
+        ) : null}
+      </span>
     </button>
   );
 };
 
-export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSession }) => {
+/** Files grouped by their top folder: `src/`, `tests/`, then the root. */
+const fileGroups = (files: readonly ProductSourceFileV1[]) => {
+  const folders = new Map<string, ProductSourceFileV1[]>();
+  const root: ProductSourceFileV1[] = [];
+  for (const file of files) {
+    const [first, ...rest] = file.path.split('/');
+    if (rest.length === 0 || first === undefined) root.push(file);
+    else folders.set(first, [...(folders.get(first) ?? []), file]);
+  }
+  const order = (name: string) =>
+    name === 'src' ? 0 : name === 'tests' ? 1 : name.startsWith('.') ? 3 : 2;
+  const byName = (a: ProductSourceFileV1, b: ProductSourceFileV1) =>
+    a.path.localeCompare(b.path, undefined, { sensitivity: 'base' });
+  return {
+    folders: [...folders.entries()]
+      .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
+      .map(([name, children]) => [name, [...children].sort(byName)] as const),
+    root,
+  };
+};
+
+export const ProductWorkspace = ({
+  session,
+  onFocusChange,
+}: {
+  readonly session: ProductArenaSession;
+  /** Which view is up and which file is open, so Product Pal's context can name it. */
+  readonly onFocusChange?: (focus: {
+    readonly view: 'preview' | 'source';
+    readonly file: string;
+  }) => void;
+}) => {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [activePath, setActivePath] = useState('src/App.tsx');
@@ -69,23 +256,22 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
   const [previewNonce, setPreviewNonce] = useState(1);
   const [sourceQuery, setSourceQuery] = useState('');
   const [changedOnly, setChangedOnly] = useState(false);
-  const workbenchRef = useRef<HTMLDivElement>(null);
-  const scrollProgress = useMotionValue(0);
-  const screenProgress = useSpring(scrollProgress, { stiffness: 240, damping: 32 });
-  const [activeScreen, setActiveScreen] = useState<'preview' | 'source'>('preview');
+  const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
+  const [view, setView] = useState<'preview' | 'source'>('preview');
+  useEffect(() => {
+    onFocusChange?.({ view, file: activePath });
+  }, [activePath, onFocusChange, view]);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => headingRef.current?.focus(), []);
   const source = state.artifact?.source;
   const activeFile = source?.files.find((file) => file.path === activePath) ?? source?.files[0];
-  const visibleFiles = (source?.files ?? [])
-    .filter((file) => file.path.startsWith('src/'))
-    .filter(
-      (file) =>
-        (!changedOnly || file.origin !== 'materialized') &&
-        (sourceQuery.trim() === '' ||
-          file.path.toLowerCase().includes(sourceQuery.trim().toLowerCase()) ||
-          file.content.toLowerCase().includes(sourceQuery.trim().toLowerCase())),
-    );
+  const matches = (file: ProductSourceFileV1) =>
+    (!changedOnly || file.origin !== 'materialized') &&
+    (sourceQuery.trim() === '' ||
+      file.path.toLowerCase().includes(sourceQuery.trim().toLowerCase()) ||
+      file.content.toLowerCase().includes(sourceQuery.trim().toLowerCase()));
+  const visibleFiles = (source?.files ?? []).filter(matches);
+  const issuesFor = (path: string) => state.diagnostics.filter((item) => item.file === path).length;
   useEffect(() => {
     setDraft(activeFile?.content ?? '');
   }, [activeFile?.path, activeFile?.content]);
@@ -95,25 +281,13 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
     },
     [],
   );
-  /*
-   * The arena is two full screens in one scroller. Tracking which one is in view lets
-   * the switcher say where you are and take you to the other in one click.
-   */
-  useEffect(() => {
-    const node = workbenchRef.current;
-    if (node === null) return;
-    const onScroll = () => {
-      setActiveScreen(node.scrollTop > node.clientHeight * 0.4 ? 'source' : 'preview');
-      scrollProgress.set(node.scrollTop / Math.max(1, node.scrollHeight - node.clientHeight));
-    };
-    onScroll();
-    node.addEventListener('scroll', onScroll, { passive: true });
-    return () => node.removeEventListener('scroll', onScroll);
-  }, [scrollProgress]);
-
-  const showScreen = (screen: 'preview' | 'source') => {
-    const node = workbenchRef.current;
-    node?.scrollTo({ top: screen === 'preview' ? 0 : node.clientHeight, behavior: 'smooth' });
+  /** Typing not yet saved is saved now, before anything that builds on it. */
+  const flushPendingSave = () => {
+    if (saveTimer.current === null) return;
+    clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    if (activeFile !== undefined && draft !== activeFile.content)
+      session.editSource(activeFile.path, draft);
   };
 
   const previewSource = useMemo(
@@ -121,181 +295,248 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
     [source?.files, previewNonce],
   );
   const errorText = state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
+  const problems = state.diagnostics.length;
+  const workingRevision = state.project.arenas?.Product?.workingRevision;
+  const status = stageStatusFrom(state.lastOutcome, state.lastError);
 
   if (state.artifact === null || source === undefined)
     return (
-      <div className="arena-fallback">
-        <section className="placeholder-card" role="alert">
-          <h1 ref={headingRef} tabIndex={-1}>
-            Preview is not ready yet.
-          </h1>
-          <p>Your saved design is the input. Building the prototype turns it into a working app.</p>
-          <div className="workspace-actions">
-            <button
-              className="button button-accent"
-              type="button"
-              onClick={() => session.initialize()}
+      <div className="product-workspace canvas-arena arena-fallback">
+        <header className="arena-header canvas-arena-header">
+          <p className="overline">Step IV of V · Preview</p>
+          <p className="arena-title">Try the prototype</p>
+          <p className="arena-subtitle">Nothing built yet — your saved design is the input</p>
+        </header>
+        <section className="canvas-well-shell" aria-labelledby="preview-empty-title">
+          <div className="well well-dots-fine canvas-empty preview-empty-state" role="alert">
+            <SavedDesignThumbnail project={state.project} style={at(-330, 96)} />
+            <p className="derivation-caption" aria-hidden="true" style={at(-330, 259.7)}>
+              Saved design
+              {acceptedRevisionLabel(state.project, 'Design') === null
+                ? ''
+                : ` · ${acceptedRevisionLabel(state.project, 'Design')}`}
+            </p>
+            <span
+              className="derivation-arrow"
+              aria-hidden="true"
+              style={at(-110, 172, { width: 70 })}
+            />
+            <span className="ghost-files" aria-hidden="true" style={at(-20, 100)}>
+              {['src/App.tsx', 'src/product.ts', 'src/styles.css', 'tests/product.test.ts'].map(
+                (path) => {
+                  const Icon = fileIcon(path);
+                  return (
+                    <span key={path}>
+                      <Icon aria-hidden="true" />
+                      {path}
+                    </span>
+                  );
+                },
+              )}
+            </span>
+            <h1
+              id="preview-empty-title"
+              ref={headingRef}
+              tabIndex={-1}
+              className="empty-title"
+              style={at(-300, 311.4, { width: 600 })}
             >
-              Build Prototype
-            </button>
+              Build the prototype.
+            </h1>
+            <p className="empty-body" style={at(-235, 355.9, { width: 470 })}>
+              Turns your saved design into a working React + TypeScript app with a live preview,
+              editable source and checks.
+            </p>
+            <div
+              className="empty-actions empty-actions-single"
+              style={at(-300, 450, { width: 600 })}
+            >
+              <button
+                className="button button-accent button-lg"
+                type="button"
+                onClick={() => session.initialize()}
+              >
+                <Play aria-hidden="true" />
+                Build Prototype
+              </button>
+            </div>
           </div>
         </section>
+        <StageStatus>
+          <StageLine
+            mark="open"
+            text={`Design saved${acceptedRevisionLabel(state.project, 'Design') === null ? '' : ` · ${acceptedRevisionLabel(state.project, 'Design')}`} — prototype not built`}
+          />
+        </StageStatus>
       </div>
     );
 
   const openFile = (path: string) => {
     setActivePath(path);
+    setView('source');
     setOpenPaths((current) => (current.includes(path) ? current : [...current, path].slice(-5)));
   };
+  const { folders, root } = fileGroups(visibleFiles);
+  const fileRow = (file: ProductSourceFileV1, depth: number) => {
+    const Icon = fileIcon(file.path);
+    const issues = issuesFor(file.path);
+    return (
+      <li key={file.path}>
+        <button
+          type="button"
+          className={activeFile?.path === file.path ? 'source-file is-active' : 'source-file'}
+          style={{ '--depth': depth } as React.CSSProperties}
+          aria-current={activeFile?.path === file.path ? 'true' : undefined}
+          onClick={() => openFile(file.path)}
+        >
+          <Icon aria-hidden="true" />
+          <span className="source-file-name">{file.path.split('/').at(-1)}</span>
+          {issues > 0 ? <span className="source-file-issues">{issues}</span> : null}
+          {file.origin !== 'materialized' ? (
+            <span className="source-file-changed" aria-label="changed" />
+          ) : null}
+        </button>
+      </li>
+    );
+  };
+
   return (
-    <div className="product-workspace product-source-workbench">
-      <header className="product-v1-header">
-        <div>
-          <h1 ref={headingRef} tabIndex={-1}>
-            Try the app.
-          </h1>
-          <p>Edit the app and see the result here.</p>
-        </div>
-        <div className="product-build-state">
-          <span
-            className={
-              state.diagnostics.some((item) => item.severity === 'error')
-                ? 'status-dot status-error'
-                : 'status-dot'
-            }
+    <div className="product-workspace product-source-workbench canvas-arena" data-view={view}>
+      <header className="arena-header canvas-arena-header">
+        <p className="overline">Step IV of V · Preview</p>
+        <h1 ref={headingRef} tabIndex={-1} className="arena-title">
+          Try the prototype
+        </h1>
+        <p className="arena-subtitle">
+          {view === 'preview'
+            ? 'A working React + TypeScript app, built from your saved design'
+            : 'Edit the source; the preview rebuilds as you type'}
+        </p>
+        <div className="arena-header-tools">
+          <span className="chip product-build-state">
+            {problems === 0 ? <Mark kind="confirmed" r={4.5} /> : <CircleX aria-hidden="true" />}
+            {problems === 0
+              ? 'Ready · no issues'
+              : `${problems} problem${problems === 1 ? '' : 's'}`}
+          </span>
+          <Segmented
+            label="App views"
+            className="prototype-screen-switch"
+            value={view}
+            onChange={setView}
+            items={[
+              { value: 'preview', label: 'Preview', icon: <AppWindow aria-hidden="true" /> },
+              { value: 'source', label: 'Code', icon: <FileCode aria-hidden="true" /> },
+            ]}
           />
-          {state.diagnostics.length === 0
-            ? 'Ready'
-            : `${state.diagnostics.length} issue${state.diagnostics.length === 1 ? '' : 's'}`}
         </div>
       </header>
       {errorText && (
-        <div className="brainstorm-alert" role="alert">
-          <strong>Change not saved</strong>
-          <span>{errorText}</span>
+        <div className="alert canvas-alert" role="alert">
+          <CircleAlert aria-hidden="true" />
+          <div>
+            <strong>Change not saved</strong>
+            <span>{errorText}</span>
+          </div>
         </div>
       )}
-      <nav className="prototype-screen-switch" aria-label="App views">
-        <motion.span
-          className="prototype-scroll-progress"
-          aria-hidden="true"
-          style={{ scaleX: screenProgress }}
-        />
-        <button
-          type="button"
-          aria-pressed={activeScreen === 'preview'}
-          onClick={() => showScreen('preview')}
-        >
-          Preview
-        </button>
-        <button
-          type="button"
-          aria-pressed={activeScreen === 'source'}
-          onClick={() => showScreen('source')}
-        >
-          Code
-        </button>
-      </nav>
-      <div className="product-workbench-layout" ref={workbenchRef}>
+      {view === 'preview' ? (
         <section
-          className="product-dominant-preview"
+          className="canvas-well-shell product-dominant-preview"
           aria-label="Working app preview"
           data-preview-document-size={previewSource.length}
         >
-          <div className="preview-browser-bar">
-            <div className="preview-controls">
+          <div className="well preview-well">
+            <div className="preview-browser-bar">
               <button
                 type="button"
+                className="icon-button"
                 aria-label="Reload preview"
                 onClick={() => setPreviewNonce((value) => value + 1)}
               >
-                ↻
+                <RotateCw aria-hidden="true" />
               </button>
-              <span className="preview-address">Preview</span>
+              <span className="preview-address">
+                <Lock aria-hidden="true" />
+                <span className="mono">preview · {firstRoute(source.files)}</span>
+              </span>
+              <span className="runtime-live-state">
+                <span className="live-dot" aria-hidden="true" />
+                Interactive
+              </span>
             </div>
-            <span className="runtime-live-state">
-              <span className="status-dot" />
-              Interactive
-            </span>
-          </div>
-          <div className="product-preview-viewport" aria-label="Working app preview">
-            <iframe
-              key={previewNonce}
-              className="product-source-preview-frame"
-              title="Interactive app preview"
-              srcDoc={previewSource}
-              sandbox="allow-scripts"
-            />
+            <div className="product-preview-viewport">
+              <iframe
+                key={previewNonce}
+                className="product-source-preview-frame"
+                title="Interactive app preview"
+                srcDoc={previewSource}
+                sandbox="allow-scripts"
+              />
+            </div>
           </div>
         </section>
-
+      ) : (
         <section className="product-ide-screen" aria-label="App IDE">
-          <aside className="product-source-tree side-panel" aria-label="App files">
+          <aside className="product-source-tree side-panel panel-plane" aria-label="App files">
             <div className="side-panel-heading">
-              <div>
-                <h2>Files</h2>
-              </div>
-              <span className="panel-count">{source.files.length}</span>
-            </div>
-            <ol>
-              {visibleFiles.map((file) => {
-                const depth = file.path.split('/').length - 1;
-                return (
-                  <li key={file.path}>
-                    <button
-                      type="button"
-                      className={
-                        activeFile?.path === file.path ? 'source-file is-active' : 'source-file'
-                      }
-                      style={{ paddingLeft: 10 + depth * 11 }}
-                      onClick={() => openFile(file.path)}
-                    >
-                      <span>
-                        {file.language === 'tsx'
-                          ? '◇'
-                          : file.language === 'css'
-                            ? '#'
-                            : file.language === 'json'
-                              ? '{}'
-                              : '·'}
-                      </span>
-                      <span className="source-file-name">{file.path.split('/').at(-1)}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </aside>
-
-          <section className="product-code-panel" aria-label="Focused source editor">
-            <div className="code-studio-commandbar" aria-label="Code tools">
-              <label>
-                <span className="screen-reader-only">Search project source</span>
-                <input
-                  type="search"
-                  value={sourceQuery}
-                  placeholder="Search files and source"
-                  onChange={(event) => setSourceQuery(event.currentTarget.value)}
-                />
-              </label>
+              <h2 className="overline">Files · {source.files.length}</h2>
               <button
                 type="button"
+                className="chip source-changed-toggle"
                 aria-pressed={changedOnly}
                 onClick={() => setChangedOnly((current) => !current)}
               >
-                {changedOnly ? 'All files' : 'Changed files'}
+                <GitCompare aria-hidden="true" />
+                {changedOnly ? 'All files' : 'Changed'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  session.runChecks();
-                  setPreviewNonce((value) => value + 1);
-                }}
-              >
-                Run checks
-              </button>
-              <strong>Changes update the preview</strong>
             </div>
+            <label className="panel-search input-with-icon">
+              <span className="screen-reader-only">Search project source</span>
+              <Search aria-hidden="true" />
+              <input
+                className="input"
+                type="search"
+                value={sourceQuery}
+                placeholder="Search files and source"
+                onChange={(event) => setSourceQuery(event.currentTarget.value)}
+              />
+            </label>
+            <ol className="source-tree">
+              {folders.map(([folder, files]) => {
+                const closed = closedFolders.has(folder);
+                return (
+                  <li key={folder}>
+                    <button
+                      type="button"
+                      className="source-file source-folder"
+                      aria-expanded={!closed}
+                      onClick={() =>
+                        setClosedFolders((current) => {
+                          const next = new Set(current);
+                          if (next.has(folder)) next.delete(folder);
+                          else next.add(folder);
+                          return next;
+                        })
+                      }
+                    >
+                      {closed ? (
+                        <ChevronRight className="source-folder-chevron" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="source-folder-chevron" aria-hidden="true" />
+                      )}
+                      {closed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+                      <span className="source-file-name">{folder}</span>
+                    </button>
+                    {closed ? null : <ol>{files.map((file) => fileRow(file, 1))}</ol>}
+                  </li>
+                );
+              })}
+              {root.map((file) => fileRow(file, 0))}
+            </ol>
+          </aside>
+
+          <section className="product-code-panel well" aria-label="Focused source editor">
             <DndContext
               collisionDetection={closestCenter}
               onDragEnd={({ active, over }: DragEndEvent) => {
@@ -314,14 +555,39 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
                       key={path}
                       path={path}
                       active={path === activeFile?.path}
+                      changed={
+                        source.files.find((file) => file.path === path)?.origin !== 'materialized'
+                      }
                       onOpen={() => openFile(path)}
                     />
                   ))}
                 </div>
               </SortableContext>
             </DndContext>
-            <div className="source-editor-meta">
-              <span>{activeFile?.path}</span>
+            <div className="source-editor-meta code-studio-commandbar" aria-label="Code tools">
+              <span className="source-breadcrumb mono">
+                {(activeFile?.path ?? '').split('/').map((part, index, parts) => (
+                  <span key={`${part}-${index}`}>
+                    {index > 0 ? <ChevronRight aria-hidden="true" /> : null}
+                    <span className={index === parts.length - 1 ? 'is-current' : ''}>{part}</span>
+                  </span>
+                ))}
+              </span>
+              <span className="source-save-state" role="status">
+                {state.lastError ?? state.lastOutcome}
+              </span>
+              <button
+                type="button"
+                className="button button-sm"
+                onClick={() => {
+                  flushPendingSave();
+                  session.runChecks();
+                  setPreviewNonce((value) => value + 1);
+                }}
+              >
+                <Play aria-hidden="true" />
+                Run checks
+              </button>
             </div>
             <CodeMirrorSourceEditor
               key={activeFile?.path ?? 'empty-source'}
@@ -337,27 +603,39 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
                   }, 450);
                 }
               }}
-              onSave={() => {
+              onSave={(value) => {
                 if (saveTimer.current !== null) clearTimeout(saveTimer.current);
                 saveTimer.current = null;
-                if (activeFile !== undefined) session.editSource(activeFile.path, draft);
+                setDraft(value);
+                if (activeFile !== undefined) session.editSource(activeFile.path, value);
                 setPreviewNonce((value) => value + 1);
               }}
             />
-            <div className="source-editor-actions">
-              <span className="source-save-state" role="status">
-                {state.lastError ?? state.lastOutcome}
-              </span>
-            </div>
             <section className="product-bottom-panel" aria-label="App issues">
+              <header>
+                <h2 className="overline">Problems · {problems}</h2>
+                <span>from the last check</span>
+              </header>
               <ol>
-                {state.diagnostics.length === 0 ? (
-                  <li className="success-text">No issues found.</li>
+                {problems === 0 ? (
+                  <li className="success-text">
+                    <CircleCheck aria-hidden="true" />
+                    No issues found.
+                  </li>
                 ) : (
                   state.diagnostics.map((item, index) => (
-                    <li key={`${item.file}-${index}`}>
-                      <strong>{item.severity}</strong>
-                      <button type="button" onClick={() => openFile(item.file)}>
+                    <li
+                      key={`${item.file}-${index}`}
+                      className="diagnostic-row"
+                      data-severity={item.severity}
+                    >
+                      {item.severity === 'error' ? (
+                        <CircleX aria-hidden="true" />
+                      ) : (
+                        <TriangleAlert aria-hidden="true" />
+                      )}
+                      <strong>{item.severity === 'error' ? 'Error' : 'Warning'}</strong>
+                      <button type="button" className="mono" onClick={() => openFile(item.file)}>
                         {item.file}
                       </button>
                       <span>{item.message}</span>
@@ -368,16 +646,34 @@ export const ProductWorkspace = ({ session }: { readonly session: ProductArenaSe
             </section>
           </section>
         </section>
-      </div>
+      )}
 
-      <footer className="product-v1-footer">
-        <p>{state.lastOutcome}</p>
-        <div className="workspace-actions">
-          <button className="quiet-button" type="button" onClick={() => session.acceptSnapshot()}>
-            Save preview
-          </button>
-        </div>
-      </footer>
+      <StageStatus>
+        <StageLine
+          mark={problems > 0 ? 'unresolved' : status.mark}
+          text={
+            problems > 0 && status.mark !== 'spinner'
+              ? `${problems} problem${problems === 1 ? '' : 's'} from the last check`
+              : status.text
+          }
+          {...(workingRevision === undefined || status.mark === 'spinner'
+            ? {}
+            : { revision: `working r${workingRevision}` })}
+        />
+      </StageStatus>
+      <StageActions>
+        <button
+          className="button"
+          type="button"
+          onClick={() => {
+            flushPendingSave();
+            session.acceptSnapshot();
+          }}
+        >
+          <Check aria-hidden="true" />
+          Save preview
+        </button>
+      </StageActions>
     </div>
   );
 };

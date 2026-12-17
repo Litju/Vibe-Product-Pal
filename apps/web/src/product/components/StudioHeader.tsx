@@ -1,72 +1,155 @@
-import type { ReactNode } from 'react';
-import { LayoutGrid, Plus } from 'lucide-react';
+import type { ReactNode, Ref } from 'react';
+import { Menu } from '@base-ui/react/menu';
+import {
+  ChevronDown,
+  ChevronRight,
+  LayoutGrid,
+  PanelRight,
+  PanelRightOpen,
+  Plus,
+} from 'lucide-react';
 import type { RuntimeInfo } from '@vibeproductpal/contracts';
-import { arenaLabel, type PresentationArena } from './JourneyRail';
+import { BrandMark } from './atelier/Atelier';
+import { ArenaIconRail, type PresentationArena } from './JourneyRail';
 
 /**
- * The header names the project in human terms and keeps the only global action
- * close by. Raw project ids stay internal; what the person sees is the product
- * direction they wrote, and where in the journey that project currently sits.
+ * The studio header: the mark, where you are (Projects › this project), the
+ * journey, and — on the right — Product Pal and the account. Raw project ids
+ * stay internal; the project answers to the direction the person wrote.
  */
 export const StudioHeader = ({
   projectName,
+  untitled = false,
   arena,
+  availableArena,
+  onSelectArena,
+  stepperVariant = 'full',
   onNewProject,
   onOpenProjects,
   accountActions,
+  palToggle,
 }: {
   readonly runtime?: RuntimeInfo;
   readonly projectName: string;
+  readonly untitled?: boolean;
   readonly arena?: PresentationArena;
+  readonly availableArena?: PresentationArena;
+  readonly onSelectArena?: (arena: PresentationArena) => void;
+  readonly stepperVariant?: 'full' | 'compact' | 'none';
   readonly revision?: number;
   readonly onNewProject: () => void | Promise<void>;
   /** Back to the person's own projects. Absent where there is nowhere to go back to. */
   readonly onOpenProjects?: () => void;
   readonly accountActions?: ReactNode;
+  /** Present only on wide screens, where Product Pal can fold into the margin. */
+  readonly palToggle?: { readonly open: boolean; readonly onToggle: () => void };
 }) => (
-  <header className="app-header">
-    <div className="brand-lockup">
-      <div className="brand-mark" aria-hidden="true">
-        <span />
-        <span />
-        <span />
+  <header className="app-header studio-header">
+    <div className="studio-header-start">
+      <span className="brand-lockup">
+        <BrandMark />
+        <span className="screen-reader-only">VibeProductPal</span>
+      </span>
+      <nav className="studio-breadcrumb" aria-label="Breadcrumb">
+        {onOpenProjects === undefined ? null : (
+          <>
+            <button
+              type="button"
+              className="studio-breadcrumb-projects"
+              onClick={onOpenProjects}
+              aria-label="Back to your projects"
+            >
+              Projects
+            </button>
+            <ChevronRight className="studio-breadcrumb-separator" size={14} aria-hidden="true" />
+          </>
+        )}
+        <div className="active-project" aria-label="Active project">
+          <Menu.Root>
+            <Menu.Trigger
+              className="active-project-trigger"
+              aria-label={`Project menu: ${projectName}`}
+            >
+              <strong className="active-project-name" data-untitled={untitled}>
+                {projectName}
+              </strong>
+              <ChevronDown size={14} aria-hidden="true" />
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner className="menu-positioner" sideOffset={8} align="start">
+                <Menu.Popup className="menu-popup" style={{ minWidth: 220 }}>
+                  {onOpenProjects === undefined ? null : (
+                    <Menu.Item className="menu-item" onClick={onOpenProjects}>
+                      <LayoutGrid size={15} aria-hidden="true" />
+                      All projects
+                    </Menu.Item>
+                  )}
+                  <Menu.Item className="menu-item" onClick={() => void onNewProject()}>
+                    <Plus size={15} aria-hidden="true" />
+                    New project
+                  </Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        </div>
+      </nav>
+    </div>
+    {arena === undefined || stepperVariant === 'none' ? null : (
+      <div className="studio-header-journey">
+        <ArenaIconRail
+          activeArena={arena}
+          availableArena={availableArena ?? arena}
+          onSelect={onSelectArena ?? (() => undefined)}
+          variant={stepperVariant}
+        />
       </div>
-      <p className="brand-name">VibeProductPal</p>
-    </div>
-    <div className="active-project" aria-label="Active project">
-      <strong className="active-project-name">{projectName}</strong>
-      {arena === undefined ? null : (
-        <span className="active-project-stage">{arenaLabel(arena)}</span>
-      )}
-    </div>
+    )}
     <div className="header-actions">
-      {onOpenProjects === undefined ? null : (
+      {palToggle === undefined ? null : (
         <button
-          className="header-new-project-button"
           type="button"
-          onClick={onOpenProjects}
-          title="Back to your projects"
-          // Narrow layouts show the icon alone, so the name is stated here
-          // rather than left to the label that a phone-sized header hides.
-          aria-label="Back to your projects"
+          className="icon-button pal-toggle"
+          aria-pressed={palToggle.open}
+          aria-label={palToggle.open ? 'Fold Product Pal into the margin' : 'Open Product Pal'}
+          title={palToggle.open ? 'Fold Product Pal into the margin' : 'Open Product Pal'}
+          onClick={palToggle.onToggle}
         >
-          <LayoutGrid size={15} strokeWidth={1.8} aria-hidden="true" />
-          <span>Projects</span>
+          {palToggle.open ? (
+            <PanelRight aria-hidden="true" />
+          ) : (
+            <PanelRightOpen aria-hidden="true" />
+          )}
         </button>
       )}
-      <button
-        className="header-new-project-button"
-        type="button"
-        onClick={() => void onNewProject()}
-        title="Start a new project"
-        aria-label="Start a new project"
-      >
-        <Plus size={15} strokeWidth={1.8} aria-hidden="true" />
-        <span>New</span>
-      </button>
       {accountActions === undefined ? null : (
         <div className="header-account-actions">{accountActions}</div>
       )}
     </div>
   </header>
+);
+
+/** The account: the person's initial, lit on a raised disc. */
+export const AccountAvatar = ({
+  initial,
+  buttonRef,
+  expanded,
+  onClick,
+}: {
+  readonly initial: string;
+  readonly buttonRef?: Ref<HTMLButtonElement>;
+  readonly expanded: boolean;
+  readonly onClick: () => void;
+}) => (
+  <button
+    ref={buttonRef}
+    type="button"
+    className="account-avatar auth-account-button"
+    aria-label="Account"
+    aria-haspopup="dialog"
+    aria-expanded={expanded}
+    onClick={onClick}
+  >
+    <span aria-hidden="true">{initial.slice(0, 1).toUpperCase()}</span>
+  </button>
 );

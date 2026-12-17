@@ -16,6 +16,7 @@ import type {
   DesignSessionSnapshot,
   ExportSessionSnapshot,
   ProductSessionSnapshot,
+  SourceDiagnostic,
   SystemSessionSnapshot,
 } from '../product/studio/arena-sessions';
 
@@ -67,6 +68,28 @@ const acceptedSnapshotFor = (record: WebWorkspaceRecord) => {
 
 const success = () => ({ ok: true as const });
 const failure = (message: string) => ({ ok: false as const, error: { message } });
+
+/**
+ * The typecheck's own report, one problem per line it names: "src/App.tsx
+ * (38,14): error TS2322: ..." becomes a problem on src/App.tsx, so the
+ * Problems panel can list it and open the file. Output that names no file is
+ * kept whole, as one problem on the project.
+ */
+export const typecheckDiagnostics = (output: string): SourceDiagnostic[] => {
+  const problems = output.split(/\r?\n/u).flatMap((line): SourceDiagnostic[] => {
+    const match = /^\s*(.+?)\((\d+),(\d+)\): (error|warning) (TS\d+): (.+)$/u.exec(line);
+    if (match === null) return [];
+    const [, file = '', row = '', column = '', severity = 'error', code = '', text = ''] = match;
+    return [
+      {
+        severity: severity === 'warning' ? 'warning' : 'error',
+        file: file.trim(),
+        message: `${text.trim()} (${code}, line ${row}:${column})`,
+      },
+    ];
+  });
+  return problems.length > 0 ? problems : [{ severity: 'error', file: 'Project', message: output }];
+};
 
 export class WebWorkspaceController {
   private readonly records = new Map<Arena, WebWorkspaceRecord>();
@@ -348,11 +371,13 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     if (this.arena === 'System') {
       const type = command.type;
       if (type === 'update-system-element' && typeof command.elementId === 'string') {
-        void this.send('System', '/commands/system', {
-          action: 'patch',
-          targetId: command.elementId,
-          changes: command.element,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'patch',
+            targetId: command.elementId,
+            changes: command.element,
+          }),
+        );
         return this.pending('Saving the structure…');
       }
       if (type === 'relate-system-elements' && this.isRecord(command.relationship)) {
@@ -360,29 +385,35 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const from = this.isRecord(relationship.from) ? relationship.from.id : undefined;
         const to = this.isRecord(relationship.to) ? relationship.to.id : undefined;
         if (typeof from === 'string' && typeof to === 'string') {
-          void this.send('System', '/commands/system', {
-            action: 'connect',
-            sourceId: from,
-            targetId: to,
-            relationship: relationship.relationshipType,
-            label: relationship.name,
-          });
+          void this.track(
+            this.send('System', '/commands/system', {
+              action: 'connect',
+              sourceId: from,
+              targetId: to,
+              relationship: relationship.relationshipType,
+              label: relationship.name,
+            }),
+          );
           return this.pending('Saving the connection…');
         }
       }
       if (type === 'remove-system-element' && typeof command.elementId === 'string') {
-        void this.send('System', '/commands/system', {
-          action: 'remove',
-          targetId: command.elementId,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'remove',
+            targetId: command.elementId,
+          }),
+        );
         return this.pending('Removing the part…');
       }
       if (type === 'create-system-element') {
         if (!this.isRecord(command.element)) return this.reject('Choose a valid part to add.');
-        void this.send('System', '/commands/system', {
-          action: 'create',
-          element: command.element,
-        });
+        void this.track(
+          this.send('System', '/commands/system', {
+            action: 'create',
+            element: command.element,
+          }),
+        );
         return this.pending('Adding the part…');
       }
     }
@@ -390,20 +421,22 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       const type = command.type;
       if (type === 'add-node' && this.isRecord(command.node)) {
         const nodeStyle = this.designStyleFor(command.node);
-        void this.send('Design', '/commands/design', {
-          action: 'create',
-          kind: this.designKind(command.node.kind),
-          parentId: command.node.parentId ?? undefined,
-          name: command.node.label,
-          text: command.node.text,
-          frame: {
-            x: command.node.x,
-            y: command.node.y,
-            width: command.node.width,
-            height: command.node.height,
-          },
-          ...(Object.keys(nodeStyle).length === 0 ? {} : { style: nodeStyle }),
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'create',
+            kind: this.designKind(command.node.kind),
+            parentId: command.node.parentId ?? undefined,
+            name: command.node.label,
+            text: command.node.text,
+            frame: {
+              x: command.node.x,
+              y: command.node.y,
+              width: command.node.width,
+              height: command.node.height,
+            },
+            ...(Object.keys(nodeStyle).length === 0 ? {} : { style: nodeStyle }),
+          }),
+        );
         return this.pending('Saving the screen change…');
       }
       if (type === 'update-node' || type === 'move-node' || type === 'resize-node') {
@@ -411,18 +444,22 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const changes = { ...command };
         delete changes.type;
         delete changes.nodeId;
-        void this.send('Design', '/commands/design', {
-          action: 'patch',
-          targetId: command.nodeId,
-          changes: this.designChangesFor(command.patch ?? changes),
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'patch',
+            targetId: command.nodeId,
+            changes: this.designChangesFor(command.patch ?? changes),
+          }),
+        );
         return this.pending('Saving the screen change…');
       }
       if (type === 'remove-node' && typeof command.nodeId === 'string') {
-        void this.send('Design', '/commands/design', {
-          action: 'remove',
-          targetId: command.nodeId,
-        });
+        void this.track(
+          this.send('Design', '/commands/design', {
+            action: 'remove',
+            targetId: command.nodeId,
+          }),
+        );
         return this.pending('Removing the screen item…');
       }
       if (type === 'add-screen' && this.isRecord(command.screen)) {
@@ -430,7 +467,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const route = command.screen.route;
         if (typeof name !== 'string' || typeof route !== 'string')
           return this.reject('Give the screen a name and route.');
-        void this.send('Design', '/commands/design', { action: 'create-screen', name, route });
+        void this.track(
+          this.send('Design', '/commands/design', { action: 'create-screen', name, route }),
+        );
         return this.pending('Adding the screen…');
       }
     }
@@ -447,12 +486,14 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   ): { ok: boolean } => {
     const field = fieldForDecision[decisionId];
     if (field === undefined) return this.reject('That plan item is not available.');
-    void this.send('Brainstorm', '/commands/brainstorm', {
-      action: 'update',
-      field,
-      value,
-      ...(status === undefined ? {} : { status }),
-    });
+    void this.track(
+      this.send('Brainstorm', '/commands/brainstorm', {
+        action: 'update',
+        field,
+        value,
+        ...(status === undefined ? {} : { status }),
+      }),
+    );
     return this.pending('Saving the plan change…');
   };
 
@@ -486,7 +527,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     );
     if (files.length !== changes.length || files.length === 0)
       return this.reject('The app file changes were not understood.');
-    void this.replaceSources(files);
+    void this.track(this.replaceSources(files));
     return this.pending('Saving app files…');
   };
 
@@ -497,8 +538,29 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   ): { ok: boolean } => this.editSource(path, content);
 
   public acceptSnapshot = (): { ok: boolean } => {
-    void this.controller.checkpoint(this.arena);
-    return this.pending(`${stepLabel(this.arena)} saved.`);
+    const step = stepLabel(this.arena);
+    void Promise.allSettled([...this.inflight])
+      .then(() => this.controller.checkpoint(this.arena))
+      .then(async (ok) => {
+        if (ok) {
+          this.error = null;
+          // Confirming the export files is not writing them ("Export saved.").
+          this.outcome =
+            this.arena === 'Export'
+              ? 'Export files confirmed.'
+              : `${step.charAt(0).toUpperCase()}${step.slice(1)} saved.`;
+        } else {
+          // Only what the person has seen is ever saved: a step that moved
+          // underneath (an edit still landing, Product Pal's change) is
+          // reloaded and shown, never accepted sight unseen.
+          await this.controller.loadArena(this.arena).catch(() => undefined);
+          this.error = `The ${step} changed while it was being saved, so nothing was saved. Look it over and save again.`;
+          this.outcome = 'Nothing changed.';
+        }
+        this.refreshFromAuthority();
+      })
+      .catch((error: unknown) => this.captureError(error));
+    return this.pending(`Saving the ${step}…`);
   };
 
   /**
@@ -519,7 +581,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   public editSource = (path?: string, content?: string): { ok: boolean } => {
     if (typeof path !== 'string' || path.trim() === '' || typeof content !== 'string')
       return this.reject('Choose an app file to change.');
-    void this.replaceSources([{ path, patch: content }]);
+    void this.track(this.replaceSources([{ path, patch: content }]));
     return this.pending('Saving app file…');
   };
   public runChecks = (): { ok: boolean } => {
@@ -627,6 +689,16 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     }
   };
 
+  /** Saves still on their way; saving a step waits for them (they are the person's own). */
+  private readonly inflight = new Set<Promise<unknown>>();
+
+  private track = (work: Promise<unknown>): Promise<unknown> => {
+    this.inflight.add(work);
+    const settle = () => this.inflight.delete(work);
+    work.then(settle, settle);
+    return work;
+  };
+
   private readonly listeners = new Set<() => void>();
 
   private send = async (
@@ -680,6 +752,8 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
 
   private runProductChecks = async (): Promise<void> => {
     try {
+      // Checks run on what was saved, including saves still on their way.
+      await Promise.allSettled([...this.inflight]);
       // A prototype is generated without a lockfile, and dependencies are
       // installed frozen so an install can never quietly resolve to something
       // other than what was locked. Writing the lockfile first is what makes
@@ -739,8 +813,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
             : typeof data.stdout === 'string' && data.stdout.trim() !== ''
               ? data.stdout.trim()
               : 'The app checks did not finish.';
-      this.diagnosticsValue =
-        exitCode === 0 ? [] : [{ severity: 'error', file: 'Project', message }];
+      this.diagnosticsValue = exitCode === 0 ? [] : typecheckDiagnostics(message);
       this.error = result.ok && exitCode === 0 ? null : message;
       this.outcome =
         result.ok && exitCode === 0 ? 'App checks passed.' : 'App checks found issues.';

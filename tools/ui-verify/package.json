@@ -1,0 +1,9 @@
+{
+  "name": "@vibeproductpal/ui-verify",
+  "private": true,
+  "type": "module",
+  "description": "Local UI verification harness: renders the Atelier SVG boards and the running app in Chromium, compares them, and exercises keyboard, interaction and responsive behaviour.",
+  "devDependencies": {
+    "puppeteer-core": "25.4.0"
+  }
+}

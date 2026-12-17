@@ -1,4 +1,6 @@
-import { useLayoutEffect } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { Tooltip } from '@base-ui/react/tooltip';
+import { ArrowRight } from 'lucide-react';
 import { BrainstormWorkspace } from '../studio/BrainstormWorkspace';
 import type { BrainstormArenaSession } from '../studio/arena-sessions';
 import { SystemGraphWorkspace } from '../studio/SystemGraphWorkspace';
@@ -10,6 +12,7 @@ import type { ProductArenaSession } from '../studio/arena-sessions';
 import { ExportWorkspace } from '../studio/ExportWorkspace';
 import type { ExportArenaSession } from '../studio/arena-sessions';
 import { PRESENTATION_ARENAS, arenaLabel, type PresentationArena } from './JourneyRail';
+import { StageSlotContext } from './atelier/Atelier';
 
 /**
  * Starting the next step is an explicit act, and it is named in plain language
@@ -23,32 +26,65 @@ export const START_LABELS: Readonly<Record<PresentationArena, string>> = {
   Export: 'Prepare Export',
 };
 
-const StageFooter = ({
+/** Why a disabled primary is disabled, and what an enabled one does. */
+const primaryTooltip = (arena: PresentationArena, canNavigate: boolean): string | null => {
+  if (arena !== 'Brainstorm') return null;
+  return canNavigate
+    ? 'Opens Structure with your saved plan'
+    : 'Write and confirm all eight lines first';
+};
+
+/** The one progression bar under every artifact. */
+const StageBar = ({
   arena,
   onNavigateNext,
   canNavigate,
+  hidePrimary,
+  onSlots,
 }: {
   readonly arena: PresentationArena;
   readonly onNavigateNext: () => void;
   readonly canNavigate: boolean;
+  readonly hidePrimary: boolean;
+  readonly onSlots: (status: HTMLElement | null, actions: HTMLElement | null) => void;
 }) => {
   const index = PRESENTATION_ARENAS.indexOf(arena);
   const next = PRESENTATION_ARENAS[index + 1];
+  const tip = primaryTooltip(arena, canNavigate);
+  const primary =
+    next === undefined || hidePrimary ? null : (
+      <button
+        className="button button-accent stage-primary"
+        type="button"
+        onClick={onNavigateNext}
+        disabled={!canNavigate}
+      >
+        {START_LABELS[next]}
+        <ArrowRight aria-hidden="true" />
+      </button>
+    );
   return (
-    <footer className="arena-stage-footer">
-      {next === undefined ? (
-        <p>This is the last step.</p>
+    <footer className="arena-stage-footer stage-bar">
+      <div className="stage-bar-status" ref={(node) => onSlots(node, null)} data-slot="status" />
+      <div className="stage-bar-actions" ref={(node) => onSlots(null, node)} data-slot="actions" />
+      {primary === null ? null : tip === null ? (
+        primary
       ) : (
-        <button
-          className="button button-accent"
-          type="button"
-          onClick={onNavigateNext}
-          disabled={!canNavigate}
-          title={!canNavigate ? 'Finish all eight Product Brief lines first.' : undefined}
-        >
-          {START_LABELS[next]}
-        </button>
+        <Tooltip.Root>
+          <Tooltip.Trigger render={<span className="stage-primary-wrap" />}>
+            {primary}
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Positioner side="top" sideOffset={10} className="tooltip-positioner">
+              <Tooltip.Popup className="tooltip">
+                {tip}
+                <Tooltip.Arrow className="tooltip-arrow" />
+              </Tooltip.Popup>
+            </Tooltip.Positioner>
+          </Tooltip.Portal>
+        </Tooltip.Root>
       )}
+      {next === undefined ? <p className="screen-reader-only">This is the last step.</p> : null}
       <span className="screen-reader-only">
         Step {index + 1} of {PRESENTATION_ARENAS.length}: {arenaLabel(arena)}
       </span>
@@ -65,6 +101,11 @@ export const ArenaWorkspace = ({
   product,
   exportSession,
   onReopenBrainstorm,
+  onOpenProjects,
+  onPlanReviewChange,
+  onPlanEditingChange,
+  onPreviewFocusChange,
+  onSelectionChange,
   webMode = false,
 }: {
   readonly arena: PresentationArena;
@@ -75,8 +116,34 @@ export const ArenaWorkspace = ({
   readonly product: ProductArenaSession;
   readonly exportSession: ExportArenaSession;
   readonly onReopenBrainstorm: () => void;
+  readonly onOpenProjects?: (() => void) | undefined;
+  readonly onPlanReviewChange?: (reviewing: boolean) => void;
+  readonly onPlanEditingChange?: (label: string | null) => void;
+  readonly onPreviewFocusChange?: (focus: {
+    readonly view: 'preview' | 'source';
+    readonly file: string;
+  }) => void;
+  /** The selected part or item in Structure and Design. */
+  readonly onSelectionChange?: (
+    selection: { readonly name: string; readonly detail: string } | null,
+  ) => void;
   readonly webMode?: boolean;
 }) => {
+  const [planReviewing, setPlanReviewing] = useState(false);
+  const onReviewChange = useCallback(
+    (reviewing: boolean) => {
+      setPlanReviewing(reviewing);
+      onPlanReviewChange?.(reviewing);
+    },
+    [onPlanReviewChange],
+  );
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  const slots = useMemo(
+    () => ({ status: statusSlot, actions: actionsSlot }),
+    [statusSlot, actionsSlot],
+  );
+
   useLayoutEffect(() => {
     const workspace = document.querySelector<HTMLElement>('.arena-workspace');
     if (workspace !== null) {
@@ -87,15 +154,30 @@ export const ArenaWorkspace = ({
 
   const content =
     arena === 'Brainstorm' ? (
-      <BrainstormWorkspace brainstorm={brainstorm} webMode={webMode} />
+      <BrainstormWorkspace
+        brainstorm={brainstorm}
+        webMode={webMode}
+        onReviewChange={onReviewChange}
+        {...(onPlanEditingChange === undefined ? {} : { onEditingChange: onPlanEditingChange })}
+      />
     ) : arena === 'System' ? (
-      <SystemGraphWorkspace session={system} onReopenBrainstorm={onReopenBrainstorm} />
+      <SystemGraphWorkspace
+        session={system}
+        onReopenBrainstorm={onReopenBrainstorm}
+        {...(onSelectionChange === undefined ? {} : { onSelectionChange })}
+      />
     ) : arena === 'Design' ? (
-      <DesignWorkspace session={design} />
+      <DesignWorkspace
+        session={design}
+        {...(onSelectionChange === undefined ? {} : { onSelectionChange })}
+      />
     ) : arena === 'Product' ? (
-      <ProductWorkspace session={product} />
+      <ProductWorkspace
+        session={product}
+        {...(onPreviewFocusChange === undefined ? {} : { onFocusChange: onPreviewFocusChange })}
+      />
     ) : (
-      <ExportWorkspace session={exportSession} />
+      <ExportWorkspace session={exportSession} onOpenProjects={onOpenProjects} />
     );
   const planDecisions = brainstorm.getSnapshot().payload.decisions;
   const canNavigate =
@@ -106,13 +188,26 @@ export const ArenaWorkspace = ({
       ));
 
   return (
-    <main
-      className={`arena-workspace ${arena.toLowerCase()}-arena-workspace`}
-      data-arena={arena}
-      aria-label={`${arenaLabel(arena)} workspace`}
-    >
-      {content}
-      <StageFooter arena={arena} onNavigateNext={onNavigateNext} canNavigate={canNavigate} />
-    </main>
+    <StageSlotContext.Provider value={slots}>
+      <main
+        className={`arena-workspace ${arena.toLowerCase()}-arena-workspace`}
+        data-arena={arena}
+        aria-label={`${arenaLabel(arena)} workspace`}
+      >
+        <div className="arena-content">{content}</div>
+        <StageBar
+          arena={arena}
+          onNavigateNext={onNavigateNext}
+          canNavigate={canNavigate}
+          hidePrimary={arena === 'Brainstorm' && planReviewing}
+          onSlots={(status, actions) => {
+            if (status !== null)
+              setStatusSlot((current) => (current === status ? current : status));
+            if (actions !== null)
+              setActionsSlot((current) => (current === actions ? current : actions));
+          }}
+        />
+      </main>
+    </StageSlotContext.Provider>
   );
 };

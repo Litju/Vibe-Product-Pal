@@ -1,13 +1,107 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ChevronDown,
+  CircleAlert,
+  Copy,
+  FileCode,
+  FileJson,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderOutput,
+  Hash,
+  LayoutGrid,
+  ListChecks,
+  Check,
+  Package,
+  RotateCw,
+  type LucideIcon,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { PRESENTATION_ARENAS } from '../components/JourneyRail';
+import {
+  Mark,
+  Rosette,
+  Spinner,
+  StageActions,
+  StageLine,
+  StageStatus,
+  type MarkKind,
+} from '../components/atelier/Atelier';
 import type { ExportMaterializationProfile, ExportArenaSession } from './arena-sessions';
 
-export const ExportWorkspace = ({ session }: { readonly session: ExportArenaSession }) => {
+const PROFILE_LABELS: Readonly<Record<ExportMaterializationProfile, string>> = {
+  'complete-project': 'Complete app',
+  'clean-source': 'App files only',
+};
+
+const fileIcon = (path: string): LucideIcon =>
+  path.endsWith('.css')
+    ? Hash
+    : path.endsWith('.json')
+      ? FileJson
+      : path.endsWith('.md') || path.endsWith('.txt') || path.startsWith('.gitignore')
+        ? FileText
+        : FileCode;
+
+const bytes = (content: string): number => new TextEncoder().encode(content).length;
+const sizeLabel = (value: number): string =>
+  value < 1024
+    ? `${value} B`
+    : value < 10 * 1024
+      ? `${(value / 1024).toFixed(1)} KB`
+      : `${Math.round(value / 1024)} KB`;
+const shortHash = (value: string): string => value.replace(/^sha256:/u, '').slice(0, 8);
+const manifestHashLabel = (value: string): string => {
+  const hex = value.replace(/^sha256:/u, '');
+  return hex.length > 12 ? `${hex.slice(0, 8)}…${hex.slice(-4)}` : hex;
+};
+
+type RowState = 'done' | 'todo' | 'blocked' | 'working';
+
+const ReadinessRow = ({
+  state,
+  title,
+  detail,
+  action,
+}: {
+  readonly state: RowState;
+  readonly title: string;
+  readonly detail: string;
+  readonly action?: React.ReactNode;
+}) => {
+  const mark: MarkKind =
+    state === 'done' ? 'confirmed' : state === 'blocked' ? 'unresolved' : 'open';
+  return (
+    <li className="readiness-row" data-state={state}>
+      {state === 'working' ? <Spinner size={16} /> : <Mark kind={mark} r={8} />}
+      <span>
+        <strong>{title}</strong>
+        <small>{detail}</small>
+      </span>
+      {action}
+    </li>
+  );
+};
+
+export const ExportWorkspace = ({
+  session,
+  onOpenProjects,
+}: {
+  readonly session: ExportArenaSession;
+  readonly onOpenProjects?: (() => void) | undefined;
+}) => {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [destination, setDestination] = useState('VibeProductPal-V1-Export');
   const [overwrite, setOverwrite] = useState(false);
   const [profile, setProfile] = useState<ExportMaterializationProfile>('complete-project');
+  const [saved, setSaved] = useState<{ readonly folder: string; readonly written: boolean } | null>(
+    null,
+  );
+  const [copied, setCopied] = useState(false);
+  // Writing a folder takes a moment; it is one export, not one per click.
+  const [writing, setWriting] = useState(false);
   useEffect(() => headingRef.current?.focus(), []);
   const canonicalProfile = state.package?.artifact.materializationProfile;
   useEffect(() => {
@@ -42,21 +136,124 @@ export const ExportWorkspace = ({ session }: { readonly session: ExportArenaSess
           ? 'The files are checked. Confirm them to unlock export.'
           : 'Everything is ready to export.';
   const errorText = state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
-  return (
-    <div className="export-workspace">
-      <header className="brainstorm-workspace-header">
-        <div>
-          <h1 ref={headingRef} tabIndex={-1}>
-            Export your app.
+  const preparing = state.lastOutcome === 'Preparing the files…';
+  const files = state.package?.files ?? [];
+  const totalBytes = useMemo(
+    () => files.reduce((sum, file) => sum + bytes(file.content), 0),
+    [files],
+  );
+  const groups = useMemo(() => {
+    const folders = new Map<string, typeof files>();
+    const root: (typeof files)[number][] = [];
+    for (const file of files) {
+      const [first, ...rest] = file.path.split('/');
+      if (rest.length === 0 || first === undefined) root.push(file);
+      else folders.set(first, [...(folders.get(first) ?? []), file]);
+    }
+    return { root, folders: [...folders.entries()] };
+  }, [files]);
+  const canExport = releaseReady && exportAccepted && destination.trim() !== '';
+  const folderName =
+    destination
+      .trim()
+      .replace(/[^A-Za-z0-9._-]+/gu, '-')
+      .replace(/^-+|-+$/gu, '') || 'VibeProductPal-Export';
+
+  if (saved !== null)
+    return (
+      <div className="export-workspace canvas-arena">
+        <header className="arena-header canvas-arena-header">
+          <p className="overline">Step V of V · Export</p>
+          <h1 ref={headingRef} tabIndex={-1} className="arena-title">
+            Export the app
           </h1>
-          <p>Choose the files, confirm readiness, and export to a folder.</p>
-        </div>
+          <p className="arena-subtitle">
+            {saved.written ? 'Written to a folder you chose' : 'Downloaded as one package file'}
+          </p>
+        </header>
+        <section className="canvas-well-shell export-saved-shell" aria-label="Export saved">
+          <div className="panel-plane export-saved">
+            <span className="export-seal" aria-hidden="true">
+              <Rosette
+                states={Array.from({ length: 8 }, () => 'confirmed' as const)}
+                r={54}
+                inner={0.7}
+                label={false}
+              />
+              <span className="export-seal-check">
+                <Check />
+              </span>
+            </span>
+            <h2>Export saved.</h2>
+            <p>
+              {saved.written
+                ? `Your app is in ${saved.folder} — ${files.length} files, with SHA256SUMS so anyone can verify them. It runs on its own: install, then start it.`
+                : `This browser cannot write folders, so the ${files.length} files were downloaded together as ${saved.folder}.vpp-export.json.`}
+            </p>
+            {saved.written ? (
+              <div className="export-commands well">
+                <code>
+                  $ cd {saved.folder}
+                  {'\n'}$ pnpm install &amp;&amp; pnpm dev
+                </code>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={copied ? 'Copied' : 'Copy the commands'}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(`cd ${saved.folder}\npnpm install && pnpm dev`)
+                      .then(() => setCopied(true))
+                      .catch(() => undefined);
+                  }}
+                >
+                  {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                </button>
+              </div>
+            ) : null}
+            <div className="workspace-actions">
+              {onOpenProjects === undefined ? null : (
+                <button type="button" className="button button-lg" onClick={onOpenProjects}>
+                  <LayoutGrid aria-hidden="true" />
+                  Back to projects
+                </button>
+              )}
+              <button
+                type="button"
+                className="button button-quiet button-lg"
+                onClick={() => setSaved(null)}
+              >
+                <RotateCw aria-hidden="true" />
+                Export again
+              </button>
+            </div>
+          </div>
+        </section>
+        <StageStatus>
+          <StageLine mark="confirmed" text="Export saved · this is the last step" />
+        </StageStatus>
+      </div>
+    );
+
+  return (
+    <div className="export-workspace canvas-arena">
+      <header className="arena-header canvas-arena-header">
+        <p className="overline">Step V of V · Export</p>
+        <h1 ref={headingRef} tabIndex={-1} className="arena-title">
+          Export the app
+        </h1>
+        <p className="arena-subtitle">
+          Choose the files, confirm readiness, then write them to a folder
+        </p>
       </header>
 
       {errorText && (
-        <div className="brainstorm-alert" role="alert">
-          <strong>Not ready yet</strong>
-          <span>{errorText}</span>
+        <div className="alert canvas-alert" role="alert">
+          <CircleAlert aria-hidden="true" />
+          <div>
+            <strong>Not ready yet</strong>
+            <span>{errorText}</span>
+          </div>
         </div>
       )}
       <p className="sr-announcement" role="status" aria-live="polite">
@@ -65,17 +262,34 @@ export const ExportWorkspace = ({ session }: { readonly session: ExportArenaSess
 
       <div className="export-body">
         <form
+          id="export-form"
           className="export-main export-decision-sheet"
           onSubmit={(event) => {
             event.preventDefault();
-            void session.materialize(destination.trim(), overwrite);
+            const folder = folderName;
+            const written =
+              typeof (window as { showDirectoryPicker?: unknown }).showDirectoryPicker ===
+              'function';
+            if (writing) return;
+            setWriting(true);
+            void session
+              .materialize(destination.trim(), overwrite)
+              .then((ok) => {
+                if (!ok) return;
+                setSaved({ folder, written });
+                toast.success('Export saved');
+              })
+              .finally(() => setWriting(false));
           }}
         >
-          <section className="export-format-picker" aria-labelledby="export-format-title">
-            <div>
-              <p className="eyebrow">What</p>
+          <section className="export-section panel-plane" aria-labelledby="export-format-title">
+            <header className="export-section-heading">
+              <span className="export-section-number" aria-hidden="true">
+                i.
+              </span>
+              <p className="overline">What</p>
               <h2 id="export-format-title">Choose the export</h2>
-            </div>
+            </header>
             <div className="export-format-options">
               <button
                 type="button"
@@ -83,8 +297,10 @@ export const ExportWorkspace = ({ session }: { readonly session: ExportArenaSess
                 aria-pressed={profile === 'complete-project'}
                 onClick={() => setProfile('complete-project')}
               >
+                <span className="format-radio" aria-hidden="true" />
                 <strong>Complete app</strong>
-                <span>App files, tests, and documentation.</span>
+                <span>App files, tests, docs and the .vpp record.</span>
+                <Package className="format-icon" aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -92,91 +308,249 @@ export const ExportWorkspace = ({ session }: { readonly session: ExportArenaSess
                 aria-pressed={profile === 'clean-source'}
                 onClick={() => setProfile('clean-source')}
               >
+                <span className="format-radio" aria-hidden="true" />
                 <strong>App files only</strong>
-                <span>Just the files needed to run the app.</span>
+                <span>Just what is needed to run the app.</span>
+                <FileCode className="format-icon" aria-hidden="true" />
               </button>
             </div>
           </section>
 
-          <section className="export-readiness" aria-labelledby="export-readiness-title">
-            <div>
-              <p className="eyebrow">Readiness</p>
+          <section
+            className="export-section export-readiness panel-plane"
+            aria-labelledby="export-readiness-title"
+          >
+            <header className="export-section-heading">
+              <span className="export-section-number" aria-hidden="true">
+                ii.
+              </span>
+              <p className="overline">Readiness</p>
               <h2 id="export-readiness-title">
                 {exportAccepted ? 'Ready to export' : 'Finish the check'}
               </h2>
-              <p id="export-readiness-description">{readinessText}</p>
-            </div>
-            <div className="export-readiness-actions">
-              <button
-                className="button button-quiet"
-                type="button"
-                onClick={() => session.prepare(undefined, profile)}
-              >
-                {buildReady ? 'Check again' : 'Check files'}
-              </button>
-              <button
-                className="button button-quiet"
-                type="button"
-                disabled={!buildReady || exportAccepted}
-                onClick={() => session.acceptSnapshot()}
-              >
-                Confirm files
-              </button>
-            </div>
+              <p id="export-readiness-description" className="screen-reader-only">
+                {readinessText}
+              </p>
+            </header>
+            <ol className="readiness-rows">
+              <ReadinessRow
+                state={accepted ? 'done' : 'todo'}
+                title={accepted ? 'Every step is saved' : 'Save every step'}
+                detail={`Plan, Structure, Design and Preview · ${acceptedArenas.length} of ${upstream.length}`}
+              />
+              <ReadinessRow
+                state={unresolvedImpacts.length === 0 ? 'done' : 'blocked'}
+                title={
+                  unresolvedImpacts.length === 0 ? 'Nothing changed since' : 'A step changed since'
+                }
+                detail={
+                  unresolvedImpacts.length === 0
+                    ? 'No step was edited after it was saved'
+                    : 'A product step changed after it was saved — review it before exporting'
+                }
+              />
+              <ReadinessRow
+                state={preparing ? 'working' : buildReady ? 'done' : 'todo'}
+                title={buildReady ? 'Files checked' : 'Check the files'}
+                detail={
+                  buildReady
+                    ? `${files.length} files · manifest hashed`
+                    : `Prepare the package for “${PROFILE_LABELS[profile]}”`
+                }
+                action={
+                  <button
+                    className={buildReady ? 'button button-quiet button-sm' : 'button button-sm'}
+                    type="button"
+                    onClick={() => session.prepare(undefined, profile)}
+                  >
+                    {buildReady ? (
+                      <RotateCw aria-hidden="true" />
+                    ) : (
+                      <ListChecks aria-hidden="true" />
+                    )}
+                    {buildReady ? 'Check again' : 'Check files'}
+                  </button>
+                }
+              />
+              <ReadinessRow
+                state={exportAccepted ? 'done' : 'todo'}
+                title={exportAccepted ? 'Files confirmed' : 'Confirm the files'}
+                detail={
+                  exportAccepted && acceptedExportSnapshot !== undefined
+                    ? `Accepted as export revision ${acceptedExportSnapshot.sourceWorkingRevision}`
+                    : 'Unlocks the export'
+                }
+                action={
+                  exportAccepted ? undefined : (
+                    <button
+                      className="button button-sm"
+                      type="button"
+                      disabled={!buildReady || exportAccepted}
+                      onClick={() => session.acceptSnapshot()}
+                    >
+                      <Check aria-hidden="true" />
+                      Confirm files
+                    </button>
+                  )
+                }
+              />
+            </ol>
           </section>
 
-          <section className="export-destination" aria-labelledby="export-destination-title">
-            <div>
-              <p className="eyebrow">Destination</p>
+          <section
+            className="export-section export-destination panel-plane"
+            aria-labelledby="export-destination-title"
+          >
+            <header className="export-section-heading">
+              <span className="export-section-number" aria-hidden="true">
+                iii.
+              </span>
+              <p className="overline">Destination</p>
               <h2 id="export-destination-title">Choose the folder</h2>
+            </header>
+            <div className="export-destination-fields">
+              <label className="field" htmlFor="export-destination">
+                Folder name
+                <span className="input-with-icon">
+                  <Folder aria-hidden="true" />
+                  <input
+                    id="export-destination"
+                    value={destination}
+                    onChange={(event) => setDestination(event.currentTarget.value)}
+                  />
+                </span>
+              </label>
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={overwrite}
+                  onChange={(event) => setOverwrite(event.currentTarget.checked)}
+                />
+                Replace existing files
+              </label>
             </div>
-            <label htmlFor="export-destination">Folder</label>
-            <input
-              id="export-destination"
-              value={destination}
-              onChange={(event) => setDestination(event.currentTarget.value)}
-            />
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={overwrite}
-                onChange={(event) => setOverwrite(event.currentTarget.checked)}
-              />{' '}
-              Replace existing files
-            </label>
+            <p className="export-destination-note">
+              You pick where it goes when you export. Nothing is overwritten unless you allow it.
+            </p>
           </section>
+        </form>
 
-          <div className="export-primary-action">
-            <div>
-              <strong>
-                {exportAccepted ? 'Your app is ready.' : 'Complete the readiness check.'}
-              </strong>
-              <span>The export action unlocks only after the files are confirmed.</span>
+        <aside className="export-manifest panel-plane" aria-labelledby="export-manifest-title">
+          <header className="export-manifest-heading" data-checked={state.package !== null}>
+            <p className="overline">Manifest</p>
+            {state.package === null ? (
+              <>
+                <h2 id="export-manifest-title">Not checked yet</h2>
+                <p>
+                  Check the files and the exact list — every path, size and SHA-256 — appears here
+                  before anything is written.
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 id="export-manifest-title">
+                  {files.length} files · {sizeLabel(totalBytes)}
+                </h2>
+                <span className="chip export-manifest-profile">
+                  {PROFILE_LABELS[state.package.artifact.materializationProfile]}
+                </span>
+                <p className="export-manifest-hash">
+                  manifest{' '}
+                  <code>sha256:{manifestHashLabel(state.package.artifact.manifestHash)}</code>
+                </p>
+              </>
+            )}
+          </header>
+          {state.package === null ? (
+            <div className="export-manifest-skeleton" aria-hidden="true">
+              {Array.from({ length: 9 }, (_, index) => (
+                <span
+                  key={index}
+                  style={{
+                    width: `calc(100% - ${(index % 3) * 40}px)`,
+                    opacity: 0.5 - index * 0.04,
+                  }}
+                />
+              ))}
             </div>
-            <button
-              className="button button-accent"
-              type="submit"
-              aria-describedby="export-readiness-description"
-              disabled={!releaseReady || !exportAccepted || destination.trim() === ''}
-            >
-              Export files
-            </button>
-          </div>
-
-          {state.package === null ? null : (
-            <details className="export-technical-details">
-              <summary>Technical details · {state.package.files.length} files</summary>
-              <ul tabIndex={0}>
-                {state.package.files.map((file) => (
-                  <li key={file.path}>
-                    <code>{file.path}</code>
+          ) : (
+            <details className="export-technical-details" open>
+              <summary className="screen-reader-only">
+                Technical details · {files.length} files
+              </summary>
+              <ul className="package-tree" tabIndex={0} aria-label="Files to be written">
+                {groups.root.map((file) => {
+                  const Icon = fileIcon(file.path);
+                  return (
+                    <li key={file.path}>
+                      <Icon aria-hidden="true" />
+                      <code>{file.path}</code>
+                      <span className="package-hash">{shortHash(file.sha256)}</span>
+                      <span className="package-size">{sizeLabel(bytes(file.content))}</span>
+                    </li>
+                  );
+                })}
+                {groups.folders.map(([folder, items]) => (
+                  <li key={folder} className="package-folder">
+                    <span className="package-folder-name">
+                      <ChevronDown className="package-folder-chevron" aria-hidden="true" />
+                      <FolderOpen aria-hidden="true" />
+                      {folder}
+                    </span>
+                    <ul>
+                      {items.map((file) => {
+                        const Icon = fileIcon(file.path);
+                        return (
+                          <li key={file.path}>
+                            <Icon aria-hidden="true" />
+                            <code>{file.path.slice(folder.length + 1)}</code>
+                            <span className="package-hash">{shortHash(file.sha256)}</span>
+                            <span className="package-size">{sizeLabel(bytes(file.content))}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   </li>
                 ))}
               </ul>
             </details>
           )}
-        </form>
+        </aside>
       </div>
+
+      <StageStatus>
+        <StageLine
+          mark={
+            preparing || writing
+              ? 'spinner'
+              : exportAccepted && releaseReady
+                ? 'confirmed'
+                : unresolvedImpacts.length > 0
+                  ? 'unresolved'
+                  : 'open'
+          }
+          text={
+            writing
+              ? 'Writing the files…'
+              : preparing
+                ? 'Checking the files…'
+                : readinessText.replace(/\.$/u, '')
+          }
+        />
+      </StageStatus>
+      <StageActions>
+        <button
+          className="button button-accent"
+          type="submit"
+          form="export-form"
+          aria-describedby="export-readiness-description"
+          disabled={!canExport || writing}
+        >
+          Export files
+          <FolderOutput aria-hidden="true" />
+        </button>
+      </StageActions>
     </div>
   );
 };

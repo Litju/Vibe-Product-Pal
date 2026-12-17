@@ -6,6 +6,8 @@ import { AccountSecurityPanel, AuthScreen } from './auth-ux';
 import { DevelopmentAuthGate } from './development-gate';
 import { ProductEntry } from './product-entry';
 import { usePlatformCapabilities } from '../product/platform/platform-context';
+import { AccountAvatar } from '../product/components/StudioHeader';
+import { Orbit } from '../product/components/atelier/Atelier';
 
 /**
  * Who is here, and therefore which projects are theirs.
@@ -38,7 +40,17 @@ export const ProductionAuthGate = () => {
     if (session.data?.user === undefined || session.data.user === null) setSecurityOpen(false);
   }, [session.data?.user?.id]);
 
-  if (session.isPending) return <main className="web-loading-screen">Checking your session…</main>;
+  if (session.isPending)
+    return (
+      <main className="web-loading-screen" aria-live="polite">
+        <div className="entry-state">
+          <span className="entry-state-emblem" aria-hidden="true">
+            <Orbit r={34} state="thinking" dot={4} quietRing />
+          </span>
+          <p className="entry-state-wait">Checking your session…</p>
+        </div>
+      </main>
+    );
 
   if (session.data?.user === undefined || session.data.user === null) return <AuthScreen />;
 
@@ -47,28 +59,21 @@ export const ProductionAuthGate = () => {
       <ProductEntry
         accountActions={
           <div className="auth-session-actions">
-            <button
-              ref={accountButtonRef}
-              type="button"
-              className="auth-account-button"
-              aria-haspopup="dialog"
-              aria-expanded={securityOpen}
+            <AccountAvatar
+              initial={session.data.user.name || session.data.user.email}
+              buttonRef={accountButtonRef}
+              expanded={securityOpen}
               onClick={() => setSecurityOpen(true)}
-            >
-              Account
-            </button>
-            <button
-              type="button"
-              className="auth-sign-out-button"
-              onClick={() => void authClient.signOut()}
-            >
-              Sign out
-            </button>
+            />
           </div>
         }
       />
       {securityOpen ? (
-        <AccountSecurityPanel user={session.data.user} onClose={closeSecurity} />
+        <AccountSecurityPanel
+          user={session.data.user}
+          onClose={closeSecurity}
+          onSignOut={() => void authClient.signOut()}
+        />
       ) : null}
     </>
   );

@@ -7,6 +7,12 @@ import {
   type SystemArchitectureProposal,
 } from './system-architecture-proposal';
 import { canonicalRequestHeaders } from '../product/platform/canonical-request';
+import {
+  SystemProposalContext,
+  type SystemProposalElement,
+  type SystemProposalSection,
+  type SystemProposalView,
+} from '../product/studio/system-proposal-context';
 
 const headers = canonicalRequestHeaders;
 
@@ -48,20 +54,23 @@ const detailFor = (
 };
 
 /**
- * Shows a proposed architecture before it becomes canonical.
+ * Holds a proposed architecture before it becomes canonical.
  *
- * The panel renders the prospective System payload the server composed, so the
- * user inspects exactly what applying would produce. Applying posts the original
- * draft back and the server recomposes it; rejecting simply drops the proposal
- * and leaves canonical System untouched.
+ * The prospective System payload the server composed is what the canvas
+ * ghosts and the review sheet lists, so the person inspects exactly what
+ * applying would produce. Applying posts the original draft back and the
+ * server recomposes it; dismissing drops the proposal and leaves canonical
+ * System untouched.
  */
-export const SystemArchitectureProposalPanel = ({
+export const useSystemArchitectureProposal = ({
   projectId,
+  enabled,
   onApplied,
 }: {
   readonly projectId: string;
+  readonly enabled: boolean;
   readonly onApplied: () => void;
-}) => {
+}): SystemProposalView | null => {
   const streamed = useSyncExternalStore<SystemArchitectureProposal | null>(
     systemArchitectureProposalStore.subscribe,
     systemArchitectureProposalStore.get,
@@ -75,6 +84,7 @@ export const SystemArchitectureProposalPanel = ({
   // trusted callback rather than the Eve event stream. Polling for it also means
   // a reload still shows an architecture that was proposed but not yet applied.
   useEffect(() => {
+    if (!enabled) return undefined;
     let cancelled = false;
     const read = async () => {
       try {
@@ -94,7 +104,7 @@ export const SystemArchitectureProposalPanel = ({
             : { projectId, draft: next.draft, prospective: next.prospective ?? {} },
         );
       } catch {
-        // A failed read simply leaves the panel as it is.
+        // A failed read simply leaves the proposal as it is.
       }
     };
     void read();
@@ -103,11 +113,12 @@ export const SystemArchitectureProposalPanel = ({
       cancelled = true;
       globalThis.clearInterval(timer);
     };
-  }, [projectId]);
+  }, [projectId, enabled]);
 
   const proposal = streamed ?? fetched;
-  if (proposal === null || proposal.projectId !== projectId) return null;
+  if (!enabled || proposal === null || proposal.projectId !== projectId) return null;
   const prospective = isRecord(proposal.prospective) ? proposal.prospective : {};
+
   const apply = async () => {
     setBusy(true);
     setError(null);
@@ -148,72 +159,54 @@ export const SystemArchitectureProposalPanel = ({
     }
   };
 
-  return (
-    <section className="system-architecture-proposal" aria-label="Suggested structure">
-      <header className="section-heading-row">
-        <div>
-          <p className="eyebrow">A change is ready</p>
-          <h2>Review the structure</h2>
-          <p>The assistant built this from your plan. Nothing has changed yet.</p>
-        </div>
-      </header>
+  const dismiss = () => {
+    void fetch(`/api/projects/${projectId}/system-proposal`, {
+      method: 'DELETE',
+      headers: headers(),
+    }).catch(() => undefined);
+    systemArchitectureProposalStore.set(null);
+    setFetched(null);
+  };
 
-      {error !== null && (
-        <div className="brainstorm-alert" role="alert">
-          {error}
-        </div>
-      )}
+  const sections: SystemProposalSection[] = SECTIONS.flatMap(([collection, heading]) => {
+    const elements = list(prospective[collection]).map((element): SystemProposalElement => {
+      const reference = (value: JsonValue | undefined): string | undefined =>
+        isRecord(value) && typeof value.id === 'string' ? value.id : undefined;
+      const from = reference(element.from);
+      const to = reference(element.to);
+      return {
+        id: String(element.id ?? label(element)),
+        name: label(element),
+        kind: typeof element.kind === 'string' ? element.kind : null,
+        technology: typeof element.technology === 'string' ? element.technology : null,
+        detail: detailFor(collection, element),
+        ...(typeof element.x === 'number' ? { x: element.x } : {}),
+        ...(typeof element.y === 'number' ? { y: element.y } : {}),
+        ...(from === undefined ? {} : { from }),
+        ...(to === undefined ? {} : { to }),
+        ...(typeof element.relationshipType === 'string'
+          ? { relationshipType: element.relationshipType }
+          : {}),
+      };
+    });
+    return elements.length === 0 ? [] : [{ collection, heading, elements }];
+  });
 
-      <div className="system-proposal-sections">
-        {SECTIONS.map(([collection, heading]) => {
-          const elements = list(prospective[collection]);
-          if (elements.length === 0) return null;
-          return (
-            <section key={collection} aria-label={`Proposed ${heading}`}>
-              <h3>
-                {heading} <span className="panel-count">{elements.length}</span>
-              </h3>
-              <ul className="system-proposal-list">
-                {elements.map((element) => {
-                  const detail = detailFor(collection, element);
-                  const kind = typeof element.kind === 'string' ? element.kind : null;
-                  const technology =
-                    typeof element.technology === 'string' ? element.technology : null;
-                  return (
-                    <li key={String(element.id)}>
-                      <strong>{label(element)}</strong>
-                      {kind !== null && <span className="decision-status">{kind}</span>}
-                      {technology !== null && <small> · {technology}</small>}
-                      {detail !== null && <p>{detail}</p>}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          );
-        })}
-      </div>
+  return { sections, busy, error, apply: () => void apply(), dismiss };
+};
 
-      <footer className="brainstorm-actions">
-        <button className="button button-accent" type="button" disabled={busy} onClick={apply}>
-          {busy ? 'Saving…' : 'Save structure'}
-        </button>
-        <button
-          className="button button-quiet"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            void fetch(`/api/projects/${projectId}/system-proposal`, {
-              method: 'DELETE',
-              headers: headers(),
-            }).catch(() => undefined);
-            systemArchitectureProposalStore.set(null);
-            setFetched(null);
-          }}
-        >
-          Dismiss
-        </button>
-      </footer>
-    </section>
-  );
+/** Mounts the proposal for the Structure step and shares it with the canvas. */
+export const SystemArchitectureProposalPanel = ({
+  projectId,
+  enabled,
+  onApplied,
+  children,
+}: {
+  readonly projectId: string;
+  readonly enabled: boolean;
+  readonly onApplied: () => void;
+  readonly children: React.ReactNode;
+}) => {
+  const view = useSystemArchitectureProposal({ projectId, enabled, onApplied });
+  return <SystemProposalContext.Provider value={view}>{children}</SystemProposalContext.Provider>;
 };

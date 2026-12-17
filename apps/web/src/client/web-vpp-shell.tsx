@@ -9,23 +9,25 @@ import {
   type ReactNode,
 } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Group as PanelGroup, Panel, Separator } from 'react-resizable-panels';
+import { Group as PanelGroup, Panel, Separator, useGroupRef } from 'react-resizable-panels';
 import { toast, Toaster } from 'sonner';
 import type { ProductPalRecordTurnRequest } from '@vibeproductpal/contracts';
 import type { ProductPalConversationTurnV1 } from '@vibeproductpal/contracts';
 import { ArenaWorkspace } from '../product/components/ArenaWorkspace';
-import { SystemArchitectureProposalPanel } from './SystemArchitectureProposalPanel';
 import {
   ArenaIconRail,
   arenaLabel,
   PRODUCT_PAL_WIDTH_BOUNDS,
   type PresentationArena,
 } from '../product/components/JourneyRail';
-import { useWideLayout } from '../product/components/use-wide-layout';
+import { useNarrowLayout, useWideLayout } from '../product/components/use-wide-layout';
+import { BrandMark, Orbit, Rosette } from '../product/components/atelier/Atelier';
+import { CircleCheck, LayoutGrid, RotateCw } from 'lucide-react';
 import { ProductPalRail } from '../product/components/ProductPalRail';
 import { StudioHeader } from '../product/components/StudioHeader';
 import type { ProductPalRuntimeHarness } from '../product/product-pal-runtime';
 import { BrowserEveProductPalSessionAdapter } from './eve-product-pal-session';
+import { SystemArchitectureProposalPanel } from './SystemArchitectureProposalPanel';
 import { BrowserVisualContextAdapter } from './browser-visual-context';
 import { makeWebSessions, WebWorkspaceController } from './web-sessions';
 import { canonicalRequestHeaders } from '../product/platform/canonical-request';
@@ -81,6 +83,20 @@ export const WebVppShell = ({
   const [activeArena, setActiveArena] = useState<PresentationArena>('Brainstorm');
   const [availableArena, setAvailableArena] = useState<PresentationArena>('Brainstorm');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /* On a wide screen Product Pal can fold into a 56px margin tab. */
+  const [palFolded, setPalFolded] = useState(false);
+  const [unread, setUnread] = useState(false);
+  /* Reviewing the plan gives the spread the room; Pal steps into the margin. */
+  const [planReviewing, setPlanReviewing] = useState(false);
+  const [planEditing, setPlanEditing] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    readonly name: string;
+    readonly detail: string;
+  } | null>(null);
+  const [previewFocus, setPreviewFocus] = useState<{
+    readonly view: 'preview' | 'source';
+    readonly file: string;
+  } | null>(null);
   const [ready, setReady] = useState(false);
   const [openFailure, setOpenFailure] = useState<string | null>(null);
   const [openAttempt, setOpenAttempt] = useState(0);
@@ -89,8 +105,10 @@ export const WebVppShell = ({
   >([]);
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
+    setUnread(false);
   }, []);
   const wideLayout = useWideLayout();
+  const narrowLayout = useNarrowLayout();
   const brainstormState = useSyncExternalStore(
     sessions.brainstorm.subscribe,
     sessions.brainstorm.getSnapshot,
@@ -152,15 +170,21 @@ export const WebVppShell = ({
     return unsubscribe;
   }, [controller]);
 
-  const selectArena = useCallback(
-    (arena: PresentationArena) => {
-      if (ARENAS.indexOf(arena) <= ARENAS.indexOf(availableArena)) {
-        setActiveArena(arena);
-        if (arena !== activeArena) toast.success(`${arenaLabel(arena)} ready`, { duration: 1400 });
-      }
-    },
-    [activeArena, availableArena],
-  );
+  /* Each step has its own split (Plan's golden share, the margin after it).
+     The group stays mounted so Product Pal keeps its conversation; only the
+     layout is reset when the step, or the plan review, changes. */
+  const panelGroupRef = useGroupRef();
+  const splitArena: PresentationArena =
+    activeArena === 'Brainstorm' && planReviewing ? 'System' : activeArena;
+  useEffect(() => {
+    const initial = PRODUCT_PAL_WIDTH_BOUNDS[splitArena].initial;
+    // The panels take the step's new bounds on this render; the layout is set
+    // once they have, so the previous step's bounds never clamp it.
+    const frame = globalThis.requestAnimationFrame(() =>
+      panelGroupRef.current?.setLayout({ artifact: 100 - initial, assistant: initial }),
+    );
+    return () => globalThis.cancelAnimationFrame(frame);
+  }, [splitArena, panelGroupRef, wideLayout, palFolded]);
 
   const advanceCanonical = useCallback(
     async (
@@ -183,6 +207,30 @@ export const WebVppShell = ({
       return true;
     },
     [controller],
+  );
+
+  /* Once the furthest step is saved (and unchanged since), the next one is the
+     frontier: it can be started from the journey as well as from the stage bar. */
+  const availableRecord = brainstormState.project.arenas?.[availableArena];
+  const nextStepReady =
+    availableRecord?.currentAcceptedSnapshotId !== undefined &&
+    availableRecord.acceptedSnapshots.some(
+      (snapshot) =>
+        snapshot.id === availableRecord.currentAcceptedSnapshotId &&
+        snapshot.sourceWorkingRevision === availableRecord.workingRevision,
+    );
+  const frontierArena: PresentationArena = nextStepReady
+    ? (ARENAS[ARENAS.indexOf(availableArena) + 1] ?? availableArena)
+    : availableArena;
+
+  const selectArena = useCallback(
+    (arena: PresentationArena) => {
+      if (ARENAS.indexOf(arena) <= ARENAS.indexOf(availableArena)) {
+        setActiveArena(arena);
+        if (arena !== activeArena) toast.success(`${arenaLabel(arena)} ready`, { duration: 1400 });
+      } else if (arena === frontierArena) void advanceCanonical(availableArena, arena);
+    },
+    [activeArena, availableArena, frontierArena, advanceCanonical],
   );
 
   const navigateNext = useCallback(() => {
@@ -348,30 +396,71 @@ export const WebVppShell = ({
 
   if (!ready) {
     return (
-      <main className="web-loading-screen" aria-live="polite">
-        {openFailure === null ? (
-          <>
-            <span className="loading-orbit" aria-hidden="true" />
-            <p>Opening your workspace…</p>
-          </>
-        ) : (
-          <>
-            <p>{openFailure}</p>
-            <button
-              className="button button-accent"
-              type="button"
-              onClick={() => {
-                setOpenFailure(null);
-                setOpenAttempt((attempt) => attempt + 1);
-              }}
-            >
-              Try again
-            </button>
-          </>
-        )}
-      </main>
+      <div className="web-loading-shell">
+        <header className="app-header projects-header-bar entry-state-header">
+          <span className="brand-lockup">
+            <BrandMark />
+          </span>
+          <span className="wordmark">
+            Vibe<span>Product</span>Pal
+          </span>
+          <div className="header-actions">{accountActions}</div>
+        </header>
+        <main className="web-loading-screen" aria-live="polite">
+          {openFailure === null ? (
+            <div className="entry-state">
+              <span className="entry-state-emblem" aria-hidden="true">
+                <Rosette states={OPEN_BRIEF} r={64} inner={0.86} label={false} />
+                <Orbit r={34} state="thinking" dot={4} quietRing />
+              </span>
+              <p className="entry-state-wait">Opening your workspace…</p>
+            </div>
+          ) : (
+            <div className="entry-state">
+              <span className="entry-state-emblem entry-state-emblem-failed" aria-hidden="true">
+                <Orbit r={30} state="unavailable" />
+              </span>
+              <h1 className="entry-state-title">Your workspace could not be opened.</h1>
+              <p className="entry-state-body">
+                Nothing was changed. Try again, or go back to your projects and open it from there.
+                <span className="screen-reader-only"> {openFailure}</span>
+              </p>
+              <div className="entry-state-actions">
+                {onOpenProjects === undefined ? null : (
+                  <button
+                    className="button button-quiet button-lg"
+                    type="button"
+                    onClick={onOpenProjects}
+                  >
+                    <LayoutGrid aria-hidden="true" />
+                    Back to projects
+                  </button>
+                )}
+                <button
+                  className="button button-accent button-lg"
+                  type="button"
+                  onClick={() => {
+                    setOpenFailure(null);
+                    setOpenAttempt((attempt) => attempt + 1);
+                  }}
+                >
+                  <RotateCw aria-hidden="true" />
+                  Try again
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
     );
   }
+
+  const layout = wideLayout ? 'wide' : narrowLayout ? 'narrow' : 'medium';
+  const onSystemProposalApplied = () => {
+    void controller.loadArena('System');
+  };
+  const planStage = activeArena === 'Brainstorm' && !planReviewing;
+  const palOpenInFrame = wideLayout && !palFolded;
 
   const arenaSurface = (
     <motion.section
@@ -380,16 +469,8 @@ export const WebVppShell = ({
       data-arena={activeArena}
       initial={reducedMotion ? false : { opacity: 0, y: 8 }}
       animate={reducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
-      transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
+      transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
     >
-      {activeArena === 'System' && (
-        <SystemArchitectureProposalPanel
-          projectId={projectId}
-          onApplied={() => {
-            void controller.loadArena('System');
-          }}
-        />
-      )}
       <ArenaWorkspace
         arena={activeArena}
         onNavigateNext={navigateNext}
@@ -399,6 +480,11 @@ export const WebVppShell = ({
         product={sessions.product}
         exportSession={sessions.exportSession}
         webMode
+        onOpenProjects={onOpenProjects}
+        onPlanReviewChange={setPlanReviewing}
+        onPlanEditingChange={setPlanEditing}
+        onPreviewFocusChange={setPreviewFocus}
+        onSelectionChange={setSelection}
         onReopenBrainstorm={() => {
           const current = controller.get('System');
           if (current === null) return;
@@ -420,16 +506,28 @@ export const WebVppShell = ({
            names for one project reads as two projects. */
         projectName={displayName}
         arena={activeArena}
+        planActivity={{ reviewing: planReviewing, editing: planEditing }}
+        previewActivity={previewFocus}
+        selectionActivity={selection}
         harness={harness}
         brainstorm={sessions.brainstorm}
         system={sessions.system}
         design={sessions.design}
         product={sessions.product}
         exportSession={sessions.exportSession}
-        collapsed={!wideLayout}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        drawerOpen={drawerOpen}
+        collapsed={!palOpenInFrame}
+        collapsedVariant={narrowLayout ? 'askbar' : 'tab'}
+        presentation={palOpenInFrame && planStage ? 'stage' : 'margin'}
+        onOpenDrawer={() => {
+          setUnread(false);
+          if (wideLayout) setPalFolded(false);
+          else setDrawerOpen(true);
+        }}
+        drawerOpen={!wideLayout && drawerOpen}
+        drawerVariant={narrowLayout ? 'sheet' : 'side'}
         onCloseDrawer={closeDrawer}
+        {...(wideLayout ? { onFold: () => setPalFolded(true) } : {})}
+        unread={unread}
         projectReady
         serverAuthoritative
         beforeStartTurn={beforeStartTurn}
@@ -437,63 +535,114 @@ export const WebVppShell = ({
         onCheckpointCommand={onCheckpointCommand}
         onNavigateCommand={onNavigateCommand}
         initialConversation={initialConversation}
+        onReply={() => {
+          if (!palOpenInFrame && !drawerOpen) setUnread(true);
+        }}
       />
     </div>
   );
 
-  const palBounds = PRODUCT_PAL_WIDTH_BOUNDS[activeArena];
+  const palBounds =
+    PRODUCT_PAL_WIDTH_BOUNDS[planStage || activeArena !== 'Brainstorm' ? activeArena : 'System'];
 
   return (
-    <div className="vpp-web-shell" data-layout={wideLayout ? 'wide' : 'narrow'}>
+    <div
+      className="vpp-web-shell"
+      data-layout={layout}
+      data-arena={activeArena}
+      data-pal={palOpenInFrame ? (planStage ? 'stage' : 'open') : 'folded'}
+    >
       <StudioHeader
         projectName={displayName}
+        untitled={displayName === projectName && projectName === 'Untitled project'}
         arena={activeArena}
+        availableArena={frontierArena}
+        onSelectArena={selectArena}
+        stepperVariant={wideLayout ? 'full' : narrowLayout ? 'none' : 'compact'}
         onNewProject={onNewProject ?? (() => undefined)}
         {...(onOpenProjects === undefined ? {} : { onOpenProjects })}
         accountActions={accountActions}
+        {...(wideLayout
+          ? {
+              palToggle: {
+                open: !palFolded,
+                onToggle: () => {
+                  setPalFolded((folded) => !folded);
+                  setUnread(false);
+                },
+              },
+            }
+          : narrowLayout
+            ? {}
+            : {
+                /* Medium: Product Pal lives in the margin; the toggle opens its drawer. */
+                palToggle: {
+                  open: drawerOpen,
+                  onToggle: () => {
+                    setUnread(false);
+                    setDrawerOpen(true);
+                  },
+                },
+              })}
       />
-      <div className="web-studio-frame">
-        <ArenaIconRail
-          activeArena={activeArena}
-          availableArena={availableArena}
-          onSelect={selectArena}
-          orientation={wideLayout ? 'vertical' : 'horizontal'}
-        />
-        {wideLayout ? (
-          /* The split is the workspace, not a decoration: the artifact keeps a
+      {narrowLayout ? (
+        <div className="studio-step-strip">
+          <ArenaIconRail
+            activeArena={activeArena}
+            availableArena={frontierArena}
+            onSelect={selectArena}
+            variant="compact"
+          />
+        </div>
+      ) : null}
+      <SystemArchitectureProposalPanel
+        projectId={projectId}
+        enabled={activeArena === 'System'}
+        onApplied={onSystemProposalApplied}
+      >
+        <div className="web-studio-frame">
+          {palOpenInFrame ? (
+            /* The split is the workspace, not a decoration: the artifact keeps a
              hard floor and Product Pal keeps a bounded, draggable width. */
-          <PanelGroup
-            className="web-workspace-panels"
-            id={`vpp-workspace-${activeArena}`}
-            orientation="horizontal"
-          >
-            <Panel
-              id="artifact"
-              className="web-panel web-panel-artifact"
-              minSize={`${100 - palBounds.max}%`}
-              defaultSize={`${100 - palBounds.initial}%`}
+            <PanelGroup
+              groupRef={panelGroupRef}
+              className="web-workspace-panels"
+              id="vpp-workspace"
+              orientation="horizontal"
             >
+              <Panel
+                id="artifact"
+                className="web-panel web-panel-artifact"
+                minSize={`${100 - palBounds.max}%`}
+                defaultSize={`${100 - palBounds.initial}%`}
+              >
+                {arenaSurface}
+              </Panel>
+              <Separator className="web-panel-handle" />
+              <Panel
+                id="assistant"
+                className="web-panel web-panel-pal"
+                minSize={`${palBounds.min}%`}
+                maxSize={`${palBounds.max}%`}
+                defaultSize={`${palBounds.initial}%`}
+              >
+                {palSurface}
+              </Panel>
+            </PanelGroup>
+          ) : (
+            <>
               {arenaSurface}
-            </Panel>
-            <Separator className="web-panel-handle" />
-            <Panel
-              id="assistant"
-              className="web-panel web-panel-pal"
-              minSize={`${palBounds.min}%`}
-              maxSize={`${palBounds.max}%`}
-              defaultSize={`${palBounds.initial}%`}
-            >
               {palSurface}
-            </Panel>
-          </PanelGroup>
-        ) : (
-          <>
-            {arenaSurface}
-            {palSurface}
-          </>
-        )}
-      </div>
-      <Toaster position="top-center" closeButton={false} />
+            </>
+          )}
+        </div>
+      </SystemArchitectureProposalPanel>
+      <Toaster
+        position="top-center"
+        closeButton={false}
+        icons={{ success: <CircleCheck aria-hidden="true" /> }}
+        toastOptions={{ unstyled: true, classNames: { toast: 'atelier-toast' } }}
+      />
     </div>
   );
 };
@@ -505,3 +654,5 @@ const ARENAS: readonly PresentationArena[] = [
   'Product',
   'Export',
 ];
+
+const OPEN_BRIEF = Array.from({ length: 8 }, () => 'open' as const);

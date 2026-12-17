@@ -115,7 +115,7 @@ const run = async () => {
     await selectArena(page, 'Plan');
     await page.evaluate(() => {
       const trigger = [...document.querySelectorAll('button')].find((node) =>
-        /open assistant|assistant/i.test(node.getAttribute('aria-label') ?? ''),
+        /open assistant|assistant|open product pal/i.test(node.getAttribute('aria-label') ?? ''),
       );
       trigger?.click();
     });

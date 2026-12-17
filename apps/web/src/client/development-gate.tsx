@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { AccountSecurityPanel, type AuthenticatedWebUser } from './auth-ux';
 import { ProductEntry } from './product-entry';
+import { AccountAvatar } from '../product/components/StudioHeader';
 
 /**
  * Local-only entry for deterministic UX work.
@@ -33,16 +34,12 @@ export const DevelopmentAuthGate = () => {
       <ProductEntry
         accountActions={
           <div className="auth-session-actions">
-            <button
-              ref={accountButtonRef}
-              type="button"
-              className="auth-account-button"
-              aria-haspopup="dialog"
-              aria-expanded={securityOpen}
+            <AccountAvatar
+              initial={developmentUser.name}
+              buttonRef={accountButtonRef}
+              expanded={securityOpen}
               onClick={() => setSecurityOpen(true)}
-            >
-              Account
-            </button>
+            />
           </div>
         }
       />

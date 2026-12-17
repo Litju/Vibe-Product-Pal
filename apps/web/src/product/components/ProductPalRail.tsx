@@ -3,12 +3,34 @@ import {
   useMemo,
   useEffect,
   useRef,
+  useReducer,
   useState,
   type KeyboardEvent,
   type ReactElement,
   type RefObject,
 } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import {
+  AppWindow,
+  ArrowDown,
+  ArrowUp,
+  CircleAlert,
+  CircleStop,
+  CornerDownLeft,
+  FileCode,
+  Frame,
+  LoaderCircle,
+  MousePointer2,
+  Package,
+  PackageCheck,
+  PanelRightClose,
+  PanelRightOpen,
+  RotateCw,
+  ScrollText,
+  ShieldCheck,
+  Workflow,
+  X,
+} from 'lucide-react';
+import { acceptedRevisionLabel, Orbit } from './atelier/Atelier';
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -57,8 +79,6 @@ import {
   ProductPalContext,
   ProductPalPromptBar,
   ProductPalStreamingText,
-  ProductPalRecommendation,
-  ProductPalTaskProgress,
   ProductPalThinking,
   ProductPalToolChips,
   productPalToolLabel,
@@ -72,6 +92,8 @@ interface ConversationMessage {
   readonly text: string;
   readonly state: 'complete' | 'streaming' | 'stopped' | 'failed';
   readonly turnId?: string;
+  /** When the message was written, for the quiet time label beside Pal's name. */
+  readonly at?: string;
 }
 
 const toolDetailFor = (toolName: string, payload: unknown): string => {
@@ -87,6 +109,7 @@ const assistantMessageFor = (
 ): ThreadMessageLike => ({
   id: message.id,
   role: message.role,
+  ...(message.at === undefined ? {} : { createdAt: new Date(message.at) }),
   content: [
     {
       type: 'text',
@@ -176,27 +199,8 @@ export const PRODUCT_PAL_TRANSCRIPT_VIRTUALIZE_ABOVE = 60;
 export const productPalTranscriptRenderMode = (messageCount: number): 'full' | 'virtualized' =>
   messageCount > PRODUCT_PAL_TRANSCRIPT_VIRTUALIZE_ABOVE ? 'virtualized' : 'full';
 
-const ProductPalAssistantToolUi: ToolCallMessagePartComponent = ({ toolName, isError, result }) => {
-  const resultState =
-    result !== null && typeof result === 'object' && !Array.isArray(result)
-      ? (result as { readonly state?: unknown }).state
-      : undefined;
-  const state: ProductPalToolActivityModel['state'] =
-    isError === true ? 'failed' : resultState === 'completed' ? 'completed' : 'running';
-  return (
-    <ProductPalToolChips
-      compact
-      tools={[
-        {
-          id: `assistant-tool-${toolName}`,
-          label: productPalToolLabel(toolName, state),
-          technicalName: toolName,
-          state,
-        },
-      ]}
-    />
-  );
-};
+/* Tool calls render as one work log above the text, so each part is silent. */
+const ProductPalAssistantToolUi: ToolCallMessagePartComponent = () => null;
 
 const ProductPalAssistantText: TextMessagePartComponent = ({ text }) => (
   <AiElementsResponse>{text}</AiElementsResponse>
@@ -216,23 +220,104 @@ const userParts = {
   tools: { Fallback: ProductPalAssistantToolUi },
 } as const;
 
+/** "just now", "2 min ago" — said the way a person would say it. */
+const messageTime = (value: Date | string | undefined, now = Date.now()): string | null => {
+  if (value === undefined) return null;
+  const then = typeof value === 'string' ? Date.parse(value) : value.getTime();
+  if (Number.isNaN(then)) return null;
+  const minutes = Math.floor((now - then) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${String(minutes)} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${String(hours)} h ago`;
+  return new Date(then).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+};
+
+/** Who is speaking: "You" above a bubble, or Pal's orbit and italic name. */
+const MessageAuthor = ({
+  role,
+  at,
+  streaming,
+}: {
+  readonly role: 'user' | 'assistant' | 'system';
+  readonly at?: Date | string | undefined;
+  readonly streaming: boolean;
+}) => {
+  const time = messageTime(at);
+  return role === 'user' ? (
+    <p className="message-author">You</p>
+  ) : (
+    <p className="message-author message-author-pal">
+      <Orbit r={6.5} state={streaming ? 'thinking' : 'ready'} />
+      <span className="message-author-name">Product Pal</span>
+      {time === null || streaming ? null : <time className="message-time">{time}</time>}
+    </p>
+  );
+};
+
+const MessageFailure = ({ text }: { readonly text: string }) => (
+  <div className="message-failure-card">
+    <CircleAlert aria-hidden="true" />
+    <div>
+      <strong>Response interrupted</strong>
+      <p>{text}</p>
+    </div>
+    <span className="chip message-failure-chip">
+      <ShieldCheck aria-hidden="true" />
+      Nothing changed
+    </span>
+  </div>
+);
+
+const MessageStopped = () => (
+  <span className="chip message-stopped-chip">
+    <CircleStop aria-hidden="true" />
+    Stopped · nothing changed
+  </span>
+);
+
+const toolsFromParts = (
+  content: readonly { readonly type: string }[],
+): readonly ProductPalToolActivityModel[] =>
+  content.flatMap((part) => {
+    if (part.type !== 'tool-call') return [];
+    const tool = part as unknown as {
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly isError?: boolean;
+      readonly result?: { readonly state?: unknown };
+    };
+    const state: ProductPalToolActivityModel['state'] =
+      tool.isError === true
+        ? 'failed'
+        : tool.result?.state === 'completed'
+          ? 'completed'
+          : 'running';
+    return [
+      {
+        id: tool.toolCallId,
+        label: productPalToolLabel(tool.toolName, state),
+        technicalName: tool.toolName,
+        state,
+      },
+    ];
+  });
+
 const ProductPalAssistantMessage = ({ safeFailureText }: { readonly safeFailureText: string }) => {
   const message = useAuiState((state) => state.message);
   const status = message.status?.type;
   const isStreaming = status === 'running';
   const isFailed = status === 'incomplete' && message.status?.reason === 'error';
   const isStopped = status === 'incomplete' && message.status?.reason === 'cancelled';
+  const tools = message.role === 'assistant' ? toolsFromParts(message.content) : [];
   return (
     <MessagePrimitive.Root
       className={`message message-${message.role} message-${isStreaming ? 'streaming' : isFailed ? 'failed' : isStopped ? 'stopped' : 'complete'}`}
     >
-      <p className="message-author">{message.role === 'user' ? 'You' : 'Assistant'}</p>
+      <MessageAuthor role={message.role} at={message.createdAt} streaming={isStreaming} />
+      {tools.length > 0 ? <ProductPalToolChips tools={tools} /> : null}
       {isFailed ? (
-        <div className="message-failure-card">
-          <span>Response</span>
-          <p>{safeFailureText}</p>
-          <small>Nothing changed</small>
-        </div>
+        <MessageFailure text={safeFailureText} />
       ) : (
         <ProductPalStreamingText streaming={isStreaming}>
           <MessagePrimitive.Parts
@@ -240,7 +325,7 @@ const ProductPalAssistantMessage = ({ safeFailureText }: { readonly safeFailureT
           />
         </ProductPalStreamingText>
       )}
-      {isStopped && <small>Stopped</small>}
+      {isStopped ? <MessageStopped /> : null}
     </MessagePrimitive.Root>
   );
 };
@@ -275,9 +360,11 @@ const assistantMessageComponents = (
 const PendingProductPalMessage = ({
   message,
   safeFailureText,
+  tools,
 }: {
   readonly message: ConversationMessage;
   readonly safeFailureText: string;
+  readonly tools: readonly ProductPalToolActivityModel[];
 }) => {
   const isStreaming = message.state === 'streaming';
   const isFailed = message.state === 'failed';
@@ -287,25 +374,26 @@ const PendingProductPalMessage = ({
       className={`message message-${message.role} message-${isStreaming ? 'streaming' : isFailed ? 'failed' : isStopped ? 'stopped' : 'complete'}`}
       data-product-pal-pending-message={message.id}
     >
-      <p className="message-author">{message.role === 'user' ? 'You' : 'Assistant'}</p>
+      <MessageAuthor role={message.role} at={message.at} streaming={isStreaming} />
+      {message.role === 'assistant' && tools.length > 0 ? (
+        <ProductPalToolChips tools={tools} />
+      ) : null}
       {isFailed ? (
-        <div className="message-failure-card">
-          <span>Response</span>
-          <p>{safeFailureText}</p>
-          <small>Nothing changed</small>
-        </div>
+        <MessageFailure text={safeFailureText} />
       ) : (
         <ProductPalStreamingText streaming={isStreaming}>
           {message.role === 'assistant' ? (
-            <AiElementsResponse>
-              {message.text || (isStreaming ? 'Responding…' : '')}
-            </AiElementsResponse>
+            message.text === '' && isStreaming ? (
+              <p className="message-responding">Responding…</p>
+            ) : (
+              <AiElementsResponse>{message.text}</AiElementsResponse>
+            )
           ) : (
             <p className="message-plain-text">{message.text}</p>
           )}
         </ProductPalStreamingText>
       )}
-      {isStopped ? <small>Stopped</small> : null}
+      {isStopped ? <MessageStopped /> : null}
     </article>
   );
 };
@@ -314,18 +402,22 @@ const ProductPalComposer = ({
   disabled,
   placeholder,
   turnActive,
+  workingLabel,
   showRetry,
   onSubmit,
   onStop,
   onRetry,
+  unavailable,
 }: {
   readonly disabled: boolean;
   readonly placeholder: string;
   readonly turnActive: boolean;
+  readonly workingLabel: string;
   readonly showRetry: boolean;
   readonly onSubmit: (prompt: string) => Promise<void>;
   readonly onStop: () => void;
   readonly onRetry: () => void;
+  readonly unavailable: boolean;
 }) => {
   const aui = useAui();
   const draft = useAuiState((state) => state.composer.text);
@@ -334,48 +426,98 @@ const ProductPalComposer = ({
     void onSubmit(draft);
     void aui.composer.reset();
   };
+  const hasDraft = draft.trim() !== '';
 
   return (
     <ProductPalPromptBar disabled={disabled} turnActive={turnActive}>
       <ThreadPrimitive.Root className="assistant-ui-composer-thread">
         <ComposerPrimitive.Root className="composer">
-          <label htmlFor="product-pal-composer">Message assistant</label>
+          <label htmlFor="product-pal-composer" className="screen-reader-only">
+            Message Product Pal
+          </label>
           <PromptInput disabled={disabled} maxHeight={140} onSubmit={submit}>
             <PromptInputTextarea
               id="product-pal-composer"
-              placeholder={placeholder}
-              aria-label="Message assistant"
+              placeholder={unavailable ? 'Product Pal is unavailable right now.' : placeholder}
+              aria-label="Message Product Pal"
             />
             <PromptInputActions className="composer-actions">
+              {turnActive ? (
+                <p className="composer-working">
+                  <LoaderCircle className="is-spinning" aria-hidden="true" />
+                  <span>{workingLabel}</span>
+                </p>
+              ) : (
+                <p className="composer-hint" aria-hidden="true">
+                  <strong>Enter</strong> to send
+                  <span className="composer-hint-extra">
+                    {'  ·  '}
+                    <strong>Shift + Enter</strong> new line
+                  </span>
+                </p>
+              )}
+              {!turnActive && showRetry ? (
+                <button className="button button-quiet button-sm" type="button" onClick={onRetry}>
+                  <RotateCw aria-hidden="true" />
+                  Try again
+                </button>
+              ) : null}
               {!turnActive ? (
                 <button
-                  className="button button-accent"
+                  className="composer-send"
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || !hasDraft}
+                  data-ready={hasDraft && !disabled}
                   aria-keyshortcuts="Enter"
+                  aria-label="Send"
                   title="Send message (Enter)"
                   onClick={(event) => {
                     event.preventDefault();
                     submit();
                   }}
                 >
-                  Send
+                  <ArrowUp aria-hidden="true" />
                 </button>
               ) : (
-                <button className="button button-danger" type="button" onClick={onStop}>
-                  Stop
+                <button
+                  className="composer-send composer-stop"
+                  type="button"
+                  aria-label="Stop"
+                  title="Stop"
+                  onClick={onStop}
+                >
+                  <span className="composer-stop-glyph" aria-hidden="true" />
                 </button>
               )}
-              {!turnActive && showRetry ? (
-                <button className="button button-quiet" type="button" onClick={onRetry}>
-                  Try again
-                </button>
-              ) : null}
             </PromptInputActions>
           </PromptInput>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
     </ProductPalPromptBar>
+  );
+};
+
+/** Starter prompts put a beginning into the composer; they never send. */
+const StarterPrompts = ({ prompts }: { readonly prompts: readonly string[] }) => {
+  const aui = useAui();
+  return (
+    <ul className="conversation-starters" aria-label="Ways to begin">
+      {prompts.map((prompt) => (
+        <li key={prompt}>
+          <button
+            type="button"
+            className="conversation-starter"
+            onClick={() => {
+              aui.composer.setText(prompt.replace(/…$/u, ' '));
+              document.getElementById('product-pal-composer')?.focus();
+            }}
+          >
+            <CornerDownLeft aria-hidden="true" />
+            {prompt}
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 };
 
@@ -428,10 +570,12 @@ const ConversationMessages = ({
   messages,
   safeFailure: safeFailureText,
   scrollRef,
+  toolActivities,
 }: {
   readonly messages: readonly ConversationMessage[];
   readonly safeFailure: string;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
+  readonly toolActivities: readonly ProductPalToolActivityModel[];
 }) => {
   // VPP remains the source of truth, while assistant-ui receives its external
   // snapshot in an effect. Render only the presentation rows already mounted
@@ -481,6 +625,9 @@ const ConversationMessages = ({
             key={`pending-${message.id}`}
             message={message}
             safeFailureText={safeFailureText}
+            tools={toolActivities.filter((tool) =>
+              tool.id.startsWith(`${message.turnId ?? '__no-turn__'}:`),
+            )}
           />
         ))
       )}
@@ -526,11 +673,14 @@ const boundedUiOperation = async <T,>(
   }
 };
 
+const problemsLabel = (count: number): string =>
+  count === 0 ? 'no issues' : `${String(count)} problem${count === 1 ? '' : 's'}`;
+
 const COMPOSER_PLACEHOLDERS: Readonly<Record<PresentationArena, string>> = {
   Brainstorm: 'Describe what you want to make…',
   System: 'Ask about the structure…',
   Design: 'Ask about this design…',
-  Product: 'Ask about the preview…',
+  Product: 'Ask about the prototype…',
   Export: 'Ask about saving the app…',
 };
 
@@ -586,6 +736,7 @@ const conversationMessagesFor = (
     text: turn.content,
     state:
       turn.status === 'completed' ? 'complete' : turn.status === 'failed' ? 'failed' : 'stopped',
+    at: turn.createdAt,
   }));
 
 const presentationArenaFor = (value: unknown): PresentationArena | null => {
@@ -616,6 +767,9 @@ export const ProductPalRail = ({
   projectId,
   projectName,
   arena,
+  planActivity,
+  previewActivity,
+  selectionActivity,
   harness,
   brainstorm,
   system,
@@ -633,10 +787,25 @@ export const ProductPalRail = ({
   refreshFromCanonicalAuthority,
   onCheckpointCommand,
   onNavigateCommand,
+  presentation = 'margin',
+  collapsedVariant = 'tab',
+  drawerVariant = 'side',
+  onFold,
+  unread = false,
+  onReply,
 }: {
   readonly projectId: string;
   readonly projectName: string;
   readonly arena: PresentationArena;
+  /** What the person is doing in the plan, so the context line can say it. */
+  readonly planActivity?: { readonly reviewing: boolean; readonly editing: string | null };
+  /** Preview or code, and the open file, so the context line and prompt follow the view. */
+  /** The part or item selected in Structure or Design. */
+  readonly selectionActivity?: { readonly name: string; readonly detail: string } | null;
+  readonly previewActivity?: {
+    readonly view: 'preview' | 'source';
+    readonly file: string;
+  } | null;
   readonly harness: ProductPalRuntimeHarness;
   readonly brainstorm: BrainstormArenaSession;
   readonly system: SystemArenaSession;
@@ -665,6 +834,17 @@ export const ProductPalRail = ({
     expectedWorkingRevision: number,
   ) => Promise<boolean> | boolean;
   readonly onNavigateCommand?: (target: PresentationArena) => Promise<boolean> | boolean;
+  /** Plan gives Pal the stage; every later step puts it in the margin. */
+  readonly presentation?: 'stage' | 'margin';
+  /** Folded, Pal is a margin tab (wide, medium) or an ask bar (narrow). */
+  readonly collapsedVariant?: 'tab' | 'askbar';
+  /** The drawer slides in from the side (medium) or rises as a sheet (narrow). */
+  readonly drawerVariant?: 'side' | 'sheet';
+  /** Wide screens can fold Pal into the margin from its own header. */
+  readonly onFold?: () => void;
+  /** A reply arrived while Pal was folded. */
+  readonly unread?: boolean;
+  readonly onReply?: () => void;
 }) => {
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatusState | 'checking'>('checking');
   const [session, setSession] = useState<ProductPalSessionHandle | null>(null);
@@ -675,6 +855,14 @@ export const ProductPalRail = ({
   const [turn, setTurn] = useState<ProductPalTurnHandle | null>(null);
   const [startingTurn, setStartingTurn] = useState(false);
   const [toolActivities, setToolActivities] = useState<readonly ProductPalToolActivityModel[]>([]);
+  /* A reply that lands while Pal is folded lights the margin tab's dot. */
+  const lastAssistantStateRef = useRef<ConversationMessage['state'] | undefined>(undefined);
+  useEffect(() => {
+    const last = messages.at(-1);
+    if (last?.role !== 'assistant') return;
+    if (lastAssistantStateRef.current === 'streaming' && last.state !== 'streaming') onReply?.();
+    lastAssistantStateRef.current = last.state;
+  }, [messages, onReply]);
   /**
    * A change Product Pal prepared in the prototype's working sandbox.
    *
@@ -1838,12 +2026,14 @@ export const ProductPalRail = ({
       role: 'user',
       text: prompt,
       state: 'complete',
+      at: new Date().toISOString(),
     };
     const assistantMessage: ConversationMessage = {
       id: assistantId,
       role: 'assistant',
       text: '',
       state: 'streaming',
+      at: new Date().toISOString(),
     };
     setMessages((current) => [...current, ...(retry ? [] : [userMessage]), assistantMessage]);
     setLastPrompt(prompt);
@@ -2054,106 +2244,357 @@ export const ProductPalRail = ({
     },
   });
   sendPromptRef.current = sendPrompt;
+  // The context line reads every arena; re-render when any of them changes.
+  const [, refreshContext] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    const unsubscribe = [brainstorm, system, design, product, exportSession].map((arenaSession) =>
+      arenaSession.subscribe(refreshContext),
+    );
+    return () => unsubscribe.forEach((stop) => stop());
+  }, [brainstorm, design, exportSession, product, system]);
   const brainstormSnapshot = brainstorm.getSnapshot();
   const systemSnapshot = system.getSnapshot();
   const designSnapshot = design.getSnapshot();
   const productSnapshot = product.getSnapshot();
   const exportSnapshot = exportSession.getSnapshot();
-  const contextItems =
-    arena === 'Brainstorm'
+  const revisionOf = (key: PresentationArena): number | undefined =>
+    brainstormSnapshot.project.arenas?.[key]?.workingRevision;
+  const decisionsWritten = brainstormSnapshot.payload.decisions.filter(
+    (decision) => decision.value.trim() !== '',
+  ).length;
+  const planSaved = brainstormSnapshot.acceptedSnapshot !== null;
+  const exportArena = exportSnapshot.project.arenas?.Export;
+  const exportFilesConfirmed =
+    exportSnapshot.package != null &&
+    exportArena !== undefined &&
+    exportArena.acceptedSnapshots.some(
+      (snapshot) =>
+        snapshot.id === exportArena.currentAcceptedSnapshotId &&
+        snapshot.sourceWorkingRevision === exportArena.workingRevision,
+    );
+  const selectionContext =
+    (arena === 'System' || arena === 'Design') && selectionActivity != null
       ? [
           {
-            label: 'Product brief',
-            value: `${brainstormSnapshot.payload.decisions.filter((decision) => decision.value.trim() !== '').length} of ${brainstormSnapshot.payload.decisions.length} written`,
+            icon: <MousePointer2 aria-hidden="true" />,
+            label: selectionActivity.name,
+            strong: true,
           },
-          {
-            label: 'State',
-            value: brainstormSnapshot.acceptedSnapshot === null ? 'In progress' : 'Saved',
-          },
+          { label: selectionActivity.detail },
+          ...(revisionOf(arena) === undefined ? [] : [{ label: `r${String(revisionOf(arena))}` }]),
         ]
-      : arena === 'System'
+      : null;
+  const contextItems: { label: string; icon?: ReactElement; strong?: boolean }[] =
+    selectionContext !== null
+      ? selectionContext
+      : arena === 'Brainstorm' && planActivity?.reviewing === true
         ? [
-            { label: 'Components', value: String(systemSnapshot.payload?.components.length ?? 0) },
+            { icon: <ScrollText aria-hidden="true" />, label: 'Reviewing the plan', strong: true },
             {
-              label: 'Connections',
-              value: String(systemSnapshot.payload?.relationships.length ?? 0),
+              label: `${decisionsWritten} of ${brainstormSnapshot.payload.decisions.length} written`,
             },
           ]
-        : arena === 'Design'
+        : arena === 'Brainstorm' && planActivity?.editing != null
           ? [
-              { label: 'Screens', value: String(designSnapshot.artifact?.screens.length ?? 0) },
-              { label: 'Items', value: String(designSnapshot.artifact?.nodes.length ?? 0) },
+              {
+                icon: <ScrollText aria-hidden="true" />,
+                label: 'Grounded in the brief',
+                strong: true,
+              },
+              {
+                label: `You are editing ${planActivity.editing.charAt(0)}${planActivity.editing.slice(1).toLowerCase()}`,
+              },
             ]
-          : arena === 'Product'
+          : arena === 'Brainstorm'
             ? [
                 {
-                  label: 'Source files',
-                  value: String(productSnapshot.artifact?.source?.files.length ?? 0),
+                  icon: <ScrollText aria-hidden="true" />,
+                  label: planSaved ? 'Grounded in the saved plan' : 'Grounded in the brief',
+                  strong: true,
                 },
-                { label: 'Issues', value: String(productSnapshot.diagnostics.length) },
-              ]
-            : [
-                { label: 'Files', value: String(exportSnapshot.package?.files.length ?? 0) },
                 {
-                  label: 'State',
-                  value: exportSnapshot.package === null ? 'Not checked' : 'Ready to confirm',
+                  label:
+                    decisionsWritten === 0
+                      ? 'Nothing written yet'
+                      : `${decisionsWritten} of ${brainstormSnapshot.payload.decisions.length} written`,
                 },
-              ];
+                ...(decisionsWritten === 0 || revisionOf('Brainstorm') === undefined
+                  ? []
+                  : [
+                      {
+                        label: planSaved
+                          ? `revision ${String(revisionOf('Brainstorm'))}`
+                          : `working revision ${String(revisionOf('Brainstorm'))}`,
+                      },
+                    ]),
+              ]
+            : arena === 'System'
+              ? systemSnapshot.payload === null
+                ? [
+                    {
+                      icon: <ScrollText aria-hidden="true" />,
+                      label: 'Grounded in the saved plan',
+                      strong: true,
+                    },
+                    ...(acceptedRevisionLabel(brainstormSnapshot.project, 'Brainstorm') === null
+                      ? []
+                      : [
+                          {
+                            label:
+                              acceptedRevisionLabel(brainstormSnapshot.project, 'Brainstorm') ?? '',
+                          },
+                        ]),
+                  ]
+                : [
+                    {
+                      icon: <Workflow aria-hidden="true" />,
+                      label: 'Grounded in the structure',
+                      strong: true,
+                    },
+                    { label: `${String(systemSnapshot.payload.components.length)} parts` },
+                    ...(revisionOf('System') === undefined
+                      ? []
+                      : [{ label: `r${String(revisionOf('System'))}` }]),
+                  ]
+              : arena === 'Design'
+                ? designSnapshot.artifact === null
+                  ? [
+                      {
+                        icon: <Workflow aria-hidden="true" />,
+                        label: 'Grounded in the saved structure',
+                        strong: true,
+                      },
+                      ...(acceptedRevisionLabel(brainstormSnapshot.project, 'System') === null
+                        ? []
+                        : [
+                            {
+                              label:
+                                acceptedRevisionLabel(brainstormSnapshot.project, 'System') ?? '',
+                            },
+                          ]),
+                    ]
+                  : [
+                      {
+                        icon: <Frame aria-hidden="true" />,
+                        label: 'Grounded in the design',
+                        strong: true,
+                      },
+                      { label: `${String(designSnapshot.artifact.screens.length)} screens` },
+                      { label: `${String(designSnapshot.artifact.nodes.length)} items` },
+                      ...(revisionOf('Design') === undefined
+                        ? []
+                        : [{ label: `r${String(revisionOf('Design'))}` }]),
+                    ]
+                : arena === 'Product'
+                  ? productSnapshot.artifact?.source === undefined
+                    ? [
+                        {
+                          icon: <Frame aria-hidden="true" />,
+                          label: 'Grounded in the saved design',
+                          strong: true,
+                        },
+                        ...(acceptedRevisionLabel(brainstormSnapshot.project, 'Design') === null
+                          ? []
+                          : [
+                              {
+                                label:
+                                  acceptedRevisionLabel(brainstormSnapshot.project, 'Design') ?? '',
+                              },
+                            ]),
+                      ]
+                    : previewActivity?.view === 'source'
+                      ? [
+                          {
+                            icon: <FileCode aria-hidden="true" />,
+                            label: previewActivity.file,
+                            strong: true,
+                          },
+                          { label: problemsLabel(productSnapshot.diagnostics.length) },
+                          ...(revisionOf('Product') === undefined
+                            ? []
+                            : [{ label: `r${String(revisionOf('Product'))}` }]),
+                        ]
+                      : [
+                          {
+                            icon: <AppWindow aria-hidden="true" />,
+                            label: 'Live preview',
+                            strong: true,
+                          },
+                          {
+                            label: `${String(productSnapshot.artifact.source.files.length)} files`,
+                          },
+                          { label: problemsLabel(productSnapshot.diagnostics.length) },
+                        ]
+                  : exportSnapshot.lastOutcome === 'Export saved.' && exportSnapshot.package != null
+                    ? [
+                        {
+                          icon: <PackageCheck aria-hidden="true" />,
+                          label: 'Exported',
+                          strong: true,
+                        },
+                        { label: `${String(exportSnapshot.package.files.length)} files` },
+                      ]
+                    : [
+                        {
+                          icon: exportFilesConfirmed ? (
+                            <PackageCheck aria-hidden="true" />
+                          ) : (
+                            <Package aria-hidden="true" />
+                          ),
+                          label: 'Export',
+                          strong: true,
+                        },
+                        {
+                          label:
+                            exportSnapshot.package === null
+                              ? 'not checked'
+                              : `${String(exportSnapshot.package.files.length)} files`,
+                        },
+                        ...(exportFilesConfirmed ? [{ label: 'confirmed' }] : []),
+                      ];
   const activeToolActivities =
     turn === null ? [] : toolActivities.filter((tool) => tool.id.startsWith(`${turn.turnId}:`));
+  const runningTool = activeToolActivities.filter((tool) => tool.state === 'running').at(-1);
+  const workingLabel = runningTool === undefined ? `${activityText}…` : `${runningTool.label}…`;
+  const headerActivity = runningTool === undefined ? activityText : runningTool.label;
+  const orbitState =
+    runtimeStatus === 'unavailable' || runtimeStatus === 'not-configured'
+      ? 'unavailable'
+      : turn !== null || startingTurn
+        ? 'thinking'
+        : 'ready';
+
   if (collapsed && !drawerOpen) {
-    return (
-      <aside className="product-pal product-pal-collapsed" aria-label="Assistant">
-        <span className="pal-collapsed-label">Ask assistant</span>
+    return collapsedVariant === 'askbar' ? (
+      <aside className="product-pal product-pal-collapsed pal-askbar" aria-label="Product Pal">
+        <button
+          ref={drawerOpenerRef}
+          className="pal-askbar-button"
+          type="button"
+          aria-label="Open Product Pal"
+          onClick={onOpenDrawer}
+        >
+          <Orbit r={9} state={orbitState} />
+          <span className="pal-askbar-placeholder">Ask Product Pal…</span>
+          {unread ? <span className="pal-unread" aria-hidden="true" /> : null}
+          {unread ? <span className="screen-reader-only">Product Pal has replied.</span> : null}
+          <span className="pal-askbar-send" aria-hidden="true">
+            <ArrowUp />
+          </span>
+        </button>
+      </aside>
+    ) : (
+      <aside className="product-pal product-pal-collapsed pal-margin-tab" aria-label="Product Pal">
         <button
           ref={drawerOpenerRef}
           className="icon-button"
           type="button"
-          aria-label="Open assistant"
-          title="Open assistant"
+          aria-label="Open Product Pal"
+          title="Open Product Pal"
           onClick={onOpenDrawer}
         >
-          <ArrowRight size={16} strokeWidth={1.8} aria-hidden="true" />
+          <PanelRightOpen aria-hidden="true" />
         </button>
+        <button
+          type="button"
+          className="pal-margin-tab-label"
+          tabIndex={-1}
+          aria-hidden="true"
+          onClick={onOpenDrawer}
+        >
+          <span className="pal-margin-tab-orbit">
+            <Orbit r={11} state={orbitState} />
+            {unread ? <span className="pal-unread" /> : null}
+          </span>
+          <span className="pal-margin-tab-name">Product Pal</span>
+        </button>
+        {unread ? <span className="screen-reader-only">Product Pal has replied.</span> : null}
       </aside>
     );
   }
+
+  const emptyState =
+    runtimeStatus === 'unavailable' || runtimeStatus === 'not-configured' ? (
+      <p className="conversation-unavailable">
+        No provider is configured, or it could not be reached. Everything on the canvas still works
+        by hand — Product Pal only ever proposes.
+      </p>
+    ) : arena === 'Brainstorm' && decisionsWritten === 0 ? (
+      <div className="conversation-empty">
+        <Orbit r={22} state="ready" />
+        <p className="conversation-empty-title">Start with the idea.</p>
+        <span className="conversation-empty-body">
+          Describe what you want to make, in your own words. Product Pal writes it into the brief;
+          you can edit, reject or reopen any line.
+        </span>
+        <StarterPrompts
+          prompts={[
+            'It’s an app for…',
+            'The people I’m making this for are…',
+            'The problem I want to solve is…',
+          ]}
+        />
+      </div>
+    ) : (
+      <div className="conversation-empty">
+        <Orbit r={22} state="ready" />
+        <p className="conversation-empty-title">Ask about the step you are on.</p>
+        <span className="conversation-empty-body">
+          Tell Product Pal what to change, check or explain. It proposes; you decide what is
+          applied.
+        </span>
+      </div>
+    );
 
   const panelContent = (
     <aside
       ref={drawerRef}
       className={`product-pal ${drawerOpen ? 'product-pal-drawer-open' : 'product-pal-contextual'}`}
       data-arena={arena}
-      aria-label="Assistant"
+      data-presentation={drawerOpen ? 'drawer' : presentation}
+      aria-label="Product Pal"
       aria-labelledby="product-pal-title"
       onKeyDown={trapDrawerFocus}
     >
       <div className="pal-header">
-        <div>
-          <h2 id="product-pal-title">Assistant</h2>
-          {/* One grounding line. The rail owns the arena and the workspace owns
-              the revision, so neither is restated here. */}
-          <p className="pal-grounding">
-            {projectName}
-            <span aria-hidden="true"> · </span>
-            {arenaLabel(arena)}
-          </p>
+        <Orbit r={11} state={orbitState} className="pal-header-orbit" />
+        <div className="pal-header-copy">
+          <h2 id="product-pal-title">Product Pal</h2>
+          <ProductPalThinking
+            label={orbitState === 'unavailable' ? 'Unavailable' : headerActivity}
+            active={turn !== null || startingTurn || orbitState === 'unavailable'}
+            arena={arenaLabel(arena)}
+          />
         </div>
         <div className="pal-header-actions">
-          <button
-            ref={(node) => {
-              closeDrawerRef.current = node;
-              if (node !== null && drawerOpen) node.focus();
-            }}
-            className="icon-button drawer-close"
-            type="button"
-            aria-label="Close assistant"
-            onClick={onCloseDrawer}
-          >
-            <X size={16} strokeWidth={1.8} aria-hidden="true" />
-          </button>
+          {drawerOpen ? (
+            <button
+              ref={(node) => {
+                closeDrawerRef.current = node;
+                if (node !== null && drawerOpen) node.focus();
+              }}
+              className="icon-button drawer-close"
+              type="button"
+              aria-label="Close Product Pal"
+              onClick={onCloseDrawer}
+            >
+              <X aria-hidden="true" />
+            </button>
+          ) : onFold === undefined || presentation === 'stage' ? null : (
+            <button
+              className="icon-button pal-fold"
+              type="button"
+              aria-label="Fold Product Pal into the margin"
+              title="Fold Product Pal into the margin"
+              onClick={onFold}
+            >
+              <PanelRightClose aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
+
+      <ProductPalContext items={contextItems.map((item) => ({ ...item }))} />
 
       {/* Runtime state stays in the accessibility tree and keeps announcing
           changes, but a healthy runtime is the expected case and does not earn
@@ -2167,57 +2608,79 @@ export const ProductPalRail = ({
         role="status"
         aria-live="polite"
       >
-        <span aria-hidden="true" />
-        Assistant: {statusText}
+        <CircleAlert aria-hidden="true" />
+        <span className="runtime-status-copy">
+          <strong className="screen-reader-only">Product Pal: {statusText}</strong>
+          {runtimeStatus === 'unavailable' ? (
+            <>
+              <strong aria-hidden="true">Product Pal is unavailable</strong>
+              <span>Every step still works by hand.</span>
+            </>
+          ) : null}
+        </span>
         {runtimeStatus === 'unavailable' && (
-          <button className="text-button" type="button" onClick={() => void connect()}>
+          <button className="button button-sm" type="button" onClick={() => void connect()}>
             Try again
           </button>
         )}
       </div>
-
-      <AnimatePresence initial={false} mode="wait">
-        <motion.div
-          key={`${turn?.turnId ?? 'idle'}-${startingTurn ? 'starting' : 'settled'}`}
-          initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          {...(reducedMotion ? {} : { exit: { opacity: 0, y: -4 } })}
-          transition={reducedMotion ? { duration: 0 } : { duration: 0.16, ease: 'easeOut' }}
-        >
-          <ProductPalThinking label={activityText} active={turn !== null || startingTurn} />
-        </motion.div>
-      </AnimatePresence>
-
-      {activeToolActivities.length > 0 ? (
-        <div className="pal-work-observability">
-          <ProductPalToolChips tools={activeToolActivities} />
-          <ProductPalTaskProgress tasks={activeToolActivities} />
-        </div>
-      ) : null}
-
-      <ProductPalContext title={arenaLabel(arena)} items={contextItems} />
 
       <div className="conversation-shell">
         <ThreadPrimitive.Root className="assistant-ui-thread">
           <ThreadPrimitive.Viewport
             ref={conversationRef}
             className="conversation"
-            aria-label="Assistant conversation"
+            aria-label="Product Pal conversation"
             tabIndex={0}
             autoScroll={false}
           >
             <AiElementsConversation className="assistant-ui-conversation" stickToBottom={false}>
               {messages.length === 0 ? (
-                <div className="conversation-empty">
-                  <p>Ask about the step you are on.</p>
-                  <span>Tell the assistant what to change, check, or explain.</span>
-                </div>
+                emptyState
               ) : (
                 <ConversationMessages
                   messages={messages}
                   safeFailure={safeFailure}
                   scrollRef={conversationRef}
+                  toolActivities={toolActivities}
                 />
+              )}
+              {preparedChange === null ? null : (
+                <div className="pal-outcome-cards" id="product-pal-change-preview">
+                  <ProductPalApproval
+                    summary={preparedChange.summary}
+                    busy={promoting}
+                    preview={
+                      <ProductPalChangePreview
+                        path={preparedChange.path}
+                        before={preparedChange.before}
+                        after={preparedChange.after}
+                      />
+                    }
+                    onApprove={() => {
+                      if (promoting) return;
+                      setPromoting(true);
+                      void product
+                        .promoteSourceChange(preparedChange.promotion)
+                        .then(async (result) => {
+                          if (!result.ok) {
+                            toast.error('That change could not be applied.');
+                            return;
+                          }
+                          setPreparedChange(null);
+                          await refreshFromCanonicalAuthority?.('Product', undefined);
+                          toast.success('Change applied to the app.');
+                        })
+                        .finally(() => setPromoting(false));
+                    }}
+                    onDismiss={() => {
+                      // The change stays in the working sandbox; only the decision is
+                      // deferred, so nothing is silently thrown away.
+                      setPreparedChange(null);
+                      toast('Left for you to review.');
+                    }}
+                  />
+                </div>
               )}
             </AiElementsConversation>
           </ThreadPrimitive.Viewport>
@@ -2229,7 +2692,8 @@ export const ProductPalRail = ({
             onClick={jumpToLatest}
             aria-label="Jump to latest message"
           >
-            Jump to latest message
+            <ArrowDown aria-hidden="true" />
+            Latest message
           </button>
         ) : null}
       </div>
@@ -2238,55 +2702,18 @@ export const ProductPalRail = ({
         {announcement}
       </p>
 
-      {preparedChange === null ? null : (
-        <div className="pal-outcome-cards">
-          <ProductPalRecommendation
-            summary={preparedChange.summary}
-            onPreview={() =>
-              document
-                .getElementById('product-pal-change-preview')
-                ?.scrollIntoView({ block: 'nearest' })
-            }
-          />
-          <ProductPalApproval
-            summary={`Review ${preparedChange.path} before it becomes part of the app.`}
-            onApprove={() => {
-              if (promoting) return;
-              setPromoting(true);
-              void product
-                .promoteSourceChange(preparedChange.promotion)
-                .then(async (result) => {
-                  if (!result.ok) {
-                    toast.error('That change could not be applied.');
-                    return;
-                  }
-                  setPreparedChange(null);
-                  await refreshFromCanonicalAuthority?.('Product', undefined);
-                  toast.success('Change applied to the app.');
-                })
-                .finally(() => setPromoting(false));
-            }}
-            onDismiss={() => {
-              // The change stays in the working sandbox; only the decision is
-              // deferred, so nothing is silently thrown away.
-              setPreparedChange(null);
-              toast('Left for you to review.');
-            }}
-          />
-          <div id="product-pal-change-preview">
-            <ProductPalChangePreview
-              path={preparedChange.path}
-              before={preparedChange.before}
-              after={preparedChange.after}
-            />
-          </div>
-        </div>
-      )}
-
       <ProductPalComposer
         disabled={composerBlocked}
-        placeholder={COMPOSER_PLACEHOLDERS[arena]}
+        placeholder={
+          arena === 'Brainstorm' && decisionsWritten > 0
+            ? 'Ask about the plan…'
+            : arena === 'Product' && previewActivity?.view === 'source'
+              ? 'Ask about the source…'
+              : COMPOSER_PLACEHOLDERS[arena]
+        }
         turnActive={turn !== null}
+        workingLabel={workingLabel}
+        unavailable={runtimeStatus === 'unavailable' || runtimeStatus === 'not-configured'}
         showRetry={messages.some((message) => message.state === 'failed') && lastPrompt !== null}
         onSubmit={(prompt) => sendPrompt(prompt, false)}
         onStop={stop}
@@ -2303,13 +2730,17 @@ export const ProductPalRail = ({
         <Dialog.Root open onOpenChange={(open) => !open && onCloseDrawer()}>
           <Dialog.Portal>
             <Dialog.Backdrop className="product-pal-dialog-backdrop" />
-            <Dialog.Viewport className="product-pal-dialog-viewport">
+            <Dialog.Viewport className="product-pal-dialog-viewport" data-variant={drawerVariant}>
               <Dialog.Popup
                 className="product-pal-dialog-popup"
+                data-variant={drawerVariant}
                 aria-labelledby="product-pal-title"
                 initialFocus={closeDrawerRef}
                 onKeyDown={trapDrawerFocus}
               >
+                {drawerVariant === 'sheet' ? (
+                  <span className="product-pal-sheet-handle" aria-hidden="true" />
+                ) : null}
                 {panelContent}
               </Dialog.Popup>
             </Dialog.Viewport>

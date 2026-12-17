@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebArenaSessionFacade, WebWorkspaceController } from '../../src/client/web-sessions';
+import {
+  typecheckDiagnostics,
+  WebArenaSessionFacade,
+  WebWorkspaceController,
+} from '../../src/client/web-sessions';
 import type { ProductSessionSnapshot } from '../../src/product/studio/arena-sessions';
 
 afterEach(() => vi.restoreAllMocks());
@@ -236,5 +240,36 @@ describe('real web arena command bridge', () => {
     expect(writes).toEqual(['export default App']);
     expect(product.getSnapshot().diagnostics).toEqual([]);
     expect(exportSession.getSnapshot().lastOutcome).toBe('Export saved.');
+  });
+});
+
+describe('typecheck problems', () => {
+  it('lists one problem per file and line the typecheck names', () => {
+    const output = [
+      '> app@1.0.0 typecheck /tmp/vpp-prototype-x',
+      '> tsc --noEmit',
+      '',
+      "src/App.tsx(38,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "src/styles.ts(2,1): warning TS6133: 'unused' is declared but its value is never read.",
+      ' ELIFECYCLE  Command failed with exit code 2.',
+    ].join('\n');
+    expect(typecheckDiagnostics(output)).toEqual([
+      {
+        severity: 'error',
+        file: 'src/App.tsx',
+        message: "Type 'string' is not assignable to type 'number'. (TS2322, line 38:14)",
+      },
+      {
+        severity: 'warning',
+        file: 'src/styles.ts',
+        message: "'unused' is declared but its value is never read. (TS6133, line 2:1)",
+      },
+    ]);
+  });
+
+  it('keeps output that names no file as one problem on the project', () => {
+    expect(typecheckDiagnostics('The app checks did not finish.')).toEqual([
+      { severity: 'error', file: 'Project', message: 'The app checks did not finish.' },
+    ]);
   });
 });

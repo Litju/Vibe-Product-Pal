@@ -1,16 +1,16 @@
 import {
-  CheckCircle2,
   ChevronDown,
+  CircleCheck,
   CircleDashed,
-  FileDiff,
-  Lightbulb,
+  CircleX,
+  FileCode,
+  GitCompare,
   LoaderCircle,
-  PanelsTopLeft,
   ShieldCheck,
-  Wrench,
-  XCircle,
+  type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Mark, Orbit } from '../atelier/Atelier';
 
 /*
  * Beautiful UI provenance: adapted from the official beautifului.dev patterns
@@ -18,7 +18,9 @@ import type { ReactNode } from 'react';
  * Recommendation Card, Context Cards, Diff Table, and Approval Card. The
  * source catalog is https://beautifului.dev/#thinking-state and its adjacent
  * anchored patterns. VPP keeps the interaction language and replaces demo
- * state/Tailwind with typed Product Pal state and the existing CSS tokens.
+ * state/Tailwind with typed Product Pal state and the Atelier tokens: the
+ * tool chips and task rows are one work log; the recommendation, approval
+ * and diff are one proposal card.
  */
 export type ProductPalToolState = 'running' | 'completed' | 'failed';
 
@@ -130,153 +132,142 @@ export const productPalToolLabel = (toolName: string, state: ProductPalToolState
 const stateLabel = (state: ProductPalToolState): string =>
   state === 'running' ? 'In progress' : state === 'completed' ? 'Done' : 'Needs attention';
 
-const stateIcon = (state: ProductPalToolState) =>
-  state === 'completed' ? CheckCircle2 : state === 'failed' ? XCircle : LoaderCircle;
+const stateIcon = (state: ProductPalToolState): LucideIcon =>
+  state === 'completed' ? CircleCheck : state === 'failed' ? CircleX : LoaderCircle;
 
+/**
+ * Pal's live status, stated once in its header: "Ready", or what it is doing.
+ */
 export const ProductPalThinking = ({
   label,
   active,
+  arena,
 }: {
   readonly label: string;
   readonly active: boolean;
+  readonly arena?: string;
 }) => (
-  <section
-    className="pal-thinking-state"
+  <p
+    className="pal-thinking-state pal-status-line"
     role="status"
     aria-live="polite"
     data-state={active ? 'running' : 'ready'}
   >
-    {/* Grounding is stated once. Idle needs one word, not three restatements
-        of the same fact (AI-UX-001). */}
-    <span className="pal-thinking-orbit" aria-hidden="true" />
-    {active ? (
-      <>
-        <span className="pal-card-kicker">Thinking</span>
-        <strong className="pal-thinking-copy">{label}</strong>
-      </>
-    ) : (
-      <span className="pal-thinking-copy">Ready</span>
-    )}
-  </section>
+    <span className="pal-status-text">{active ? label : 'Ready'}</span>
+    {arena === undefined ? null : <span className="pal-status-arena"> · {arena}</span>}
+  </p>
 );
 
 export const ProductPalActivity = ProductPalThinking;
 
+/**
+ * What Pal is grounded in, stated once, as a quiet line. When the line is too
+ * narrow, the trailing items drop out whole (the wrap is drawn below the
+ * line's height) and a single item too long for the line ends in an
+ * ellipsis: a word is never cut mid-way. Screen readers get every item.
+ */
 export const ProductPalContext = ({
-  title,
   items,
 }: {
-  readonly title: string;
-  readonly items: readonly { readonly label: string; readonly value: string }[];
+  readonly title?: string;
+  readonly items: readonly {
+    readonly label: string;
+    readonly value?: string;
+    readonly icon?: ReactNode;
+    readonly strong?: boolean;
+  }[];
 }) => (
-  <section className="pal-context-card" aria-label="Current context">
-    <div className="pal-card-heading">
-      <span className="pal-card-kicker">Current context</span>
-      <PanelsTopLeft size={13} aria-hidden="true" />
-    </div>
-    <strong>{title}</strong>
-    <dl>
-      {items.map((item) => (
-        <div key={item.label}>
-          <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
-        </div>
-      ))}
-    </dl>
-  </section>
+  <p className="pal-context-line" aria-label="Current context">
+    {items.map((item, index) => (
+      <span
+        key={`${item.label}-${index}`}
+        className={item.strong === true ? 'pal-context-item is-strong' : 'pal-context-item'}
+      >
+        {item.icon}
+        <span className="pal-context-label">
+          {item.value === undefined ? item.label : `${item.label} ${item.value}`}
+        </span>
+      </span>
+    ))}
+  </p>
 );
 
+/**
+ * The work log: one list of what Pal dispatched and how it resolved. Each row
+ * opens to its technical name.
+ */
 export const ProductPalToolChips = ({
   tools,
   compact = false,
 }: {
   readonly tools: readonly ProductPalToolActivityModel[];
   readonly compact?: boolean;
-}) =>
-  tools.length === 0 ? null : (
+}) => {
+  if (tools.length === 0) return null;
+  const done = tools.filter((tool) => tool.state === 'completed').length;
+  return (
     <section
-      className={`pal-tool-activity ${compact ? 'is-compact' : ''}`}
-      aria-label="Assistant work"
+      className={`pal-tool-activity pal-work-log ${compact ? 'is-compact' : ''}`}
+      aria-label="Product Pal work"
     >
-      <div className="pal-card-heading">
-        <span className="pal-card-kicker">Working on</span>
-        <span className="pal-card-count">
-          <Wrench size={12} aria-hidden="true" />
-          {tools.length}
-        </span>
-      </div>
-      <div className="pal-tool-chips">
+      <p className="overline pal-work-log-title">
+        Work · {done} of {tools.length}
+      </p>
+      <ol className="pal-tool-chips">
         {tools.map((tool) => {
           const Icon = stateIcon(tool.state);
           const label = productPalToolLabel(tool.technicalName, tool.state);
           return (
-            <details
-              className={`pal-tool-chip tool-${tool.state}`}
-              data-state={tool.state}
-              key={tool.id}
-            >
-              <summary>
-                <span className="pal-tool-chip-icon">
+            <li key={tool.id}>
+              <details className={`pal-tool-chip tool-${tool.state}`} data-state={tool.state}>
+                <summary>
                   <Icon
-                    size={13}
+                    className={
+                      tool.state === 'running'
+                        ? 'pal-tool-chip-icon is-spinning'
+                        : 'pal-tool-chip-icon'
+                    }
+                    size={14}
                     aria-hidden="true"
-                    className={tool.state === 'running' ? 'is-spinning' : ''}
                   />
-                </span>
-                <span className="pal-tool-chip-copy">
-                  <strong>{label}</strong>
-                  <small>{stateLabel(tool.state)}</small>
-                  <ChevronDown className="pal-tool-chip-chevron" size={13} aria-hidden="true" />
-                </span>
-              </summary>
-              <div className="pal-tool-chip-detail">
-                <span>Technical detail</span>
-                <code>{tool.technicalName}</code>
-                {tool.detail === undefined || tool.detail === tool.technicalName ? null : (
-                  <span>{tool.detail}</span>
-                )}
-              </div>
-            </details>
+                  <strong className="pal-tool-chip-label">{label}</strong>
+                  <span className="screen-reader-only">{stateLabel(tool.state)}</span>
+                  <span className="pal-tool-chip-name">{tool.technicalName}</span>
+                  <ChevronDown className="pal-tool-chip-chevron" size={12} aria-hidden="true" />
+                </summary>
+                <div className="pal-tool-chip-detail">
+                  <span>tool</span>
+                  <code>{tool.technicalName}</code>
+                  {tool.detail === undefined || tool.detail === tool.technicalName ? null : (
+                    <code className="pal-tool-chip-extra">{tool.detail}</code>
+                  )}
+                </div>
+              </details>
+            </li>
           );
         })}
-      </div>
+      </ol>
     </section>
   );
+};
 
+export const ProductPalToolActivity = ProductPalToolChips;
+
+/** Queued work, shown in the same log language. */
 export const ProductPalTaskProgress = ({
   tasks,
 }: {
   readonly tasks: readonly ProductPalToolActivityModel[];
 }) =>
   tasks.length === 0 ? null : (
-    <section className="pal-task-progress" aria-label="Assistant progress">
-      <div className="pal-card-heading">
-        <span className="pal-card-kicker">Work stages</span>
-        <CircleDashed size={13} aria-hidden="true" />
-      </div>
-      <ol>
-        {tasks.map((task, index) => {
-          const Icon = stateIcon(task.state);
-          const label = productPalToolLabel(task.technicalName, task.state);
-          return (
-            <li className={`task-${task.state}`} data-state={task.state} key={`task-${task.id}`}>
-              <span className="pal-task-index">{String(index + 1).padStart(2, '0')}</span>
-              <span className="pal-task-status">
-                <Icon
-                  size={13}
-                  aria-hidden="true"
-                  className={task.state === 'running' ? 'is-spinning' : ''}
-                />
-              </span>
-              <span className="pal-task-copy">
-                <strong>{label}</strong>
-                <small>{stateLabel(task.state)}</small>
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+    <ol className="pal-task-progress" aria-label="Product Pal progress">
+      {tasks.map((task) => (
+        <li key={task.id} data-state={task.state}>
+          <CircleDashed size={14} aria-hidden="true" />
+          {productPalToolLabel(task.technicalName, task.state)}
+        </li>
+      ))}
+    </ol>
   );
 
 export const ProductPalStreamingText = ({
@@ -290,16 +281,7 @@ export const ProductPalStreamingText = ({
     className={streaming ? 'pal-streaming-text is-streaming' : 'pal-streaming-text'}
     data-streaming={streaming}
   >
-    {streaming ? (
-      <div className="pal-streaming-meta">
-        <span className="pal-card-kicker">Replying</span>
-        <span className="pal-live-mark">Live</span>
-      </div>
-    ) : null}
-    <div className="pal-streaming-content">
-      {children}
-      {streaming ? <span className="pal-streaming-caret" aria-hidden="true" /> : null}
-    </div>
+    <div className="pal-streaming-content">{children}</div>
   </div>
 );
 
@@ -314,83 +296,56 @@ export const ProductPalPromptBar = ({
 }) => (
   <section
     className={`pal-prompt-bar ${disabled ? 'is-disabled' : ''}`}
-    aria-label="Assistant message"
+    aria-label="Product Pal message"
     aria-busy={turnActive}
     data-state={turnActive ? 'working' : disabled ? 'disabled' : 'ready'}
   >
-    <div className="pal-prompt-bar-heading">
-      <span className="pal-card-kicker">Message</span>
-      <span className="pal-prompt-bar-hint">
-        {turnActive ? 'Working in context' : 'Enter to send'}
-      </span>
-    </div>
     {children}
   </section>
 );
 
-export const ProductPalRecommendation = ({
-  summary,
-  onPreview,
+/** The orbit header glyph, exported for the rail. */
+export const ProductPalOrbit = Orbit;
+
+/** Changed lines only: the shared head and tail are trimmed away. */
+export const changedLines = (
+  before: string,
+  after: string,
+): { readonly removed: readonly string[]; readonly added: readonly string[] } => {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let end = 0;
+  while (
+    end < a.length - start &&
+    end < b.length - start &&
+    a[a.length - 1 - end] === b[b.length - 1 - end]
+  )
+    end += 1;
+  return { removed: a.slice(start, a.length - end), added: b.slice(start, b.length - end) };
+};
+
+const DiffLines = ({
+  lines,
+  sign,
+  label,
 }: {
-  readonly summary: string;
-  readonly onPreview?: () => void;
+  readonly lines: readonly string[];
+  readonly sign: 'removed' | 'added';
+  readonly label: string;
 }) => (
-  <section className="pal-recommendation-card" aria-label="Assistant suggestion">
-    <div className="pal-card-heading">
-      <span className="pal-card-kicker">Suggested next move</span>
-      <Lightbulb size={13} aria-hidden="true" />
-    </div>
-    <div className="pal-recommendation-body">
-      <span className="pal-recommendation-mark" aria-hidden="true">
-        ↳
+  <pre className={`pal-diff-lines pal-diff-${sign}`} role="group" aria-label={label}>
+    {lines.map((line, index) => (
+      <span key={index} className="pal-diff-line">
+        {line}
+        {index < lines.length - 1 ? '\n' : null}
       </span>
-      <p>{summary}</p>
-    </div>
-    {onPreview === undefined ? null : (
-      <button className="text-button" type="button" onClick={onPreview}>
-        Review suggestion
-      </button>
-    )}
-  </section>
+    ))}
+  </pre>
 );
 
-export const ProductPalApproval = ({
-  summary,
-  onApprove,
-  onDismiss,
-}: {
-  readonly summary: string;
-  readonly onApprove?: () => void;
-  readonly onDismiss?: () => void;
-}) => (
-  <section className="pal-approval-card" aria-label="Review change" data-state="pending">
-    <div className="pal-card-heading">
-      <span className="pal-card-kicker">Review before applying</span>
-      <ShieldCheck size={13} aria-hidden="true" />
-    </div>
-    <div className="pal-approval-intent">
-      <span className="pal-approval-mark" aria-hidden="true">
-        !
-      </span>
-      <p>{summary}</p>
-    </div>
-    {onApprove === undefined && onDismiss === undefined ? null : (
-      <div className="pal-card-actions">
-        {onApprove === undefined ? null : (
-          <button className="button button-accent" type="button" onClick={onApprove}>
-            Approve
-          </button>
-        )}
-        {onDismiss === undefined ? null : (
-          <button className="button button-quiet" type="button" onClick={onDismiss}>
-            Keep reviewing
-          </button>
-        )}
-      </div>
-    )}
-  </section>
-);
-
+/** Before and after, as the lines that change. */
 export const ProductPalChangePreview = ({
   path,
   before,
@@ -399,35 +354,82 @@ export const ProductPalChangePreview = ({
   readonly path: string;
   readonly before: string;
   readonly after: string;
+}) => {
+  const { removed, added } = changedLines(before, after);
+  return (
+    <div className="pal-diff-table" role="group" aria-label="Change preview">
+      <div className="pal-diff-meta">
+        <FileCode size={13} aria-hidden="true" />
+        <code className="pal-diff-path">{path}</code>
+        <span className="pal-diff-count">
+          +{added.length} −{removed.length}
+        </span>
+      </div>
+      <DiffLines lines={removed} sign="removed" label="Before change" />
+      <DiffLines lines={added} sign="added" label="After change" />
+    </div>
+  );
+};
+
+/**
+ * A proposal, drawn proposed: hatched head, dashed rule, "Not applied yet".
+ * Nothing changes until the person applies it.
+ */
+export const ProductPalApproval = ({
+  summary,
+  preview,
+  busy = false,
+  onApprove,
+  onDismiss,
+}: {
+  readonly summary: string;
+  readonly preview?: ReactNode;
+  readonly busy?: boolean;
+  readonly onApprove?: () => void;
+  readonly onDismiss?: () => void;
 }) => (
-  <section className="pal-diff-table" aria-label="Change preview">
+  <section
+    className="pal-approval-card pal-proposal"
+    aria-label="Review change"
+    data-state="pending"
+  >
     <div className="pal-card-heading">
-      <span className="pal-card-kicker">Change preview</span>
-      <FileDiff size={13} aria-hidden="true" />
+      <GitCompare size={14} aria-hidden="true" />
+      <span className="overline">Proposed change</span>
+      <span className="chip pal-proposal-chip">
+        <Mark kind="unresolved" r={4.5} />
+        Not applied yet
+      </span>
     </div>
-    <div className="pal-diff-meta">
-      <code className="pal-diff-path">{path}</code>
-      <span>Before / after</span>
-    </div>
-    <div className="pal-diff-columns" role="table" aria-label="Before and after change">
-      <div role="rowgroup">
-        <span className="pal-diff-column-heading" role="columnheader">
-          Before
-        </span>
-        <pre role="cell" aria-label="Before change">
-          {before}
-        </pre>
+    <p className="pal-proposal-summary">{summary}</p>
+    {preview}
+    <p className="pal-proposal-note">
+      <ShieldCheck size={13} aria-hidden="true" />
+      Nothing changes until you apply it.
+    </p>
+    {onApprove === undefined && onDismiss === undefined ? null : (
+      <div className="pal-card-actions">
+        {onApprove === undefined ? null : (
+          <button
+            className="button button-accent button-sm"
+            type="button"
+            onClick={onApprove}
+            disabled={busy}
+          >
+            {busy ? (
+              <LoaderCircle className="is-spinning" aria-hidden="true" />
+            ) : (
+              <CircleCheck aria-hidden="true" />
+            )}
+            Apply change
+          </button>
+        )}
+        {onDismiss === undefined ? null : (
+          <button className="button button-quiet button-sm" type="button" onClick={onDismiss}>
+            Keep reviewing
+          </button>
+        )}
       </div>
-      <div role="rowgroup">
-        <span className="pal-diff-column-heading" role="columnheader">
-          After
-        </span>
-        <pre role="cell" aria-label="After change">
-          {after}
-        </pre>
-      </div>
-    </div>
+    )}
   </section>
 );
-
-export const ProductPalToolActivity = ProductPalToolChips;

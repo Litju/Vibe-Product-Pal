@@ -30,7 +30,11 @@ describe('packaged desktop application', () => {
   it('launches one window running the canonical application', async () => {
     expect(await browser.getTitle()).toBe('VibeProductPal Web');
     await openProjectsHome();
-    expect(await $('h1').getText()).toBe('Your projects');
+    // Read as text content: with no projects yet the heading is kept for
+    // assistive technology while the empty composition fills the page.
+    expect(await browser.execute(() => document.querySelector('h1')?.textContent?.trim())).toBe(
+      'Your projects',
+    );
   });
 
   it('exposes host facts only, with no project surface to reach a second authority', async () => {
@@ -103,7 +107,7 @@ describe('packaged desktop application', () => {
   });
 
   it('reaches Product Pal through the application server, not through this process', async () => {
-    expect(await $('[aria-label="Assistant"]').isExisting()).toBe(true);
+    expect(await $('[aria-label="Product Pal"]').isExisting()).toBe(true);
     // The runtime answers on the application's own origin: the window talks to
     // the server it was served from, exactly as a browser tab would.
     const health = await browser.execute(

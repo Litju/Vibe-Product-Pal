@@ -24,3 +24,7 @@ artifacts/
 .live-e2e-receipt/
 output/
 
+# Local UI verification harness output (tools/ui-verify).
+tools/ui-verify/out/
+# ...but its recorded evidence is kept.
+!tools/ui-verify/evidence/*.log
