@@ -39,7 +39,9 @@ interface LocalPreview {
 
 interface LocalState {
   readonly handle: SandboxHandle;
+  readonly sessionRoot: string;
   readonly stagingRoot: string;
+  readonly runtimeRoot: string;
   readonly base: Map<string, string>;
   readonly files: Map<string, string>;
   preview: LocalPreview | null;
@@ -89,6 +91,8 @@ export const sandboxEnvironment = (root: string, installing: boolean): NodeJS.Pr
   WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? '',
   TEMP: root,
   TMP: root,
+  TMPDIR: root,
+  npm_config_store_dir: join(root, 'store'),
   HOME: root,
   USERPROFILE: root,
   CI: '1',
@@ -200,7 +204,13 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   }> {
     const root = await mkdtemp(join(tmpdir(), 'vpp-local-probe-'));
     try {
-      const result = await this.runLocal(root, 'node', ['--version'], 10_000);
+      const result = await runProcess(
+        'node',
+        ['--version'],
+        root,
+        sandboxEnvironment(root, false),
+        10_000,
+      );
       return result.exitCode === 0
         ? { ok: true, backend: 'bounded-local-development', detail: 'not-production-isolation' }
         : { ok: false, backend: 'bounded-local-development', detail: 'node-runtime-unavailable' };
@@ -237,7 +247,8 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       );
       if (unique.size !== input.files.length)
         throw new Error('Sandbox source contains duplicate paths.');
-      await rm(state.stagingRoot, { recursive: true, force: true });
+      await rm(state.sessionRoot, { recursive: true, force: true });
+      await mkdir(state.runtimeRoot, { recursive: true });
       await mkdir(state.stagingRoot, { recursive: true });
       state.base.clear();
       state.files.clear();
@@ -304,12 +315,12 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
             ]
           : ['run', script!],
       );
-      const result = await this.runLocal(
-        state.stagingRoot,
+      const result = await runProcess(
         invocation.command,
         invocation.args,
+        state.stagingRoot,
+        sandboxEnvironment(state.runtimeRoot, installing),
         installing ? INSTALL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
-        installing,
       );
       return {
         ok: result.exitCode === 0 && !result.timedOut,
@@ -352,7 +363,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       const child = spawn(invocation.command, [...invocation.args], {
         cwd: state.stagingRoot,
         windowsHide: true,
-        env: this.safeEnvironment(state.stagingRoot, false),
+        env: sandboxEnvironment(state.runtimeRoot, false),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const preview: LocalPreview = { child, port, logs: '' };
@@ -556,7 +567,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     this.byHandle.delete(handle.id);
     for (const [key, candidate] of this.prototypes)
       if (candidate === state) this.prototypes.delete(key);
-    await rm(state.stagingRoot, { recursive: true, force: true });
+    await rm(state.sessionRoot, { recursive: true, force: true });
   }
 
   private async create(
@@ -571,9 +582,13 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       canonicalRevision: null,
       workspaceFingerprint: null,
     };
+    const sessionRoot = await mkdtemp(join(tmpdir(), `vpp-${kind}-`));
+    const runtimeRoot = join(sessionRoot, 'runtime');
     const state: LocalState = {
       handle,
-      stagingRoot: await mkdtemp(join(tmpdir(), `vpp-${kind}-`)),
+      sessionRoot,
+      runtimeRoot,
+      stagingRoot: join(sessionRoot, 'workspace'),
       base: new Map(),
       files: new Map(),
       preview: null,
@@ -600,20 +615,6 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   private assertSynchronized(sandbox: SandboxHandle, revision: number, fingerprint: string): void {
     if (sandbox.canonicalRevision !== revision || sandbox.workspaceFingerprint !== fingerprint)
       throw new Error('Sandbox revision is stale and must be synchronized before execution.');
-  }
-
-  private safeEnvironment(root: string, installing: boolean): NodeJS.ProcessEnv {
-    return sandboxEnvironment(root, installing);
-  }
-
-  private runLocal(
-    root: string,
-    command: string,
-    args: readonly string[],
-    timeoutMs = DEFAULT_TIMEOUT_MS,
-    installing = false,
-  ): Promise<ProcessResult> {
-    return runProcess(command, args, root, this.safeEnvironment(root, installing), timeoutMs);
   }
 
   private async serialized<T>(key: string, work: () => Promise<T>): Promise<T> {

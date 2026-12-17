@@ -643,16 +643,6 @@ const CHECKS = {
     return `${problems[0].slice(0, 110)}…; stage "${stage}"; opened App.tsx from the problem`;
   },
   'source · a file edited after Run checks still saves': {
-    knownDefect: {
-      summary:
-        'Backend (packages/infrastructure, bounded local sandbox): installing for the checks writes the pnpm store and cache under HOME, which is the working tree, so the next source edit is refused with "Local working tree exceeds the bounded source-file limit" (and then "Local edit base hash is stale").',
-      // The server's own words for this defect. A save that fails any other
-      // way is a different failure and is reported as FAIL.
-      signature: /Local working tree exceeds the bounded source-file limit|Local edit base hash is stale/u,
-      // The defect can only be claimed once the checks really ran and passed
-      // and a save of the edit was really sent.
-      requires: ['checks passed', 'save sent'],
-    },
     run: async (page, t) => {
       const id = await seedPrototype();
       t.step('seeded');
@@ -681,8 +671,7 @@ const CHECKS = {
         return /Saving/u.test(text) ? null : text;
       }, 30_000, 'the save to finish');
       const file = await sourceFile(id, 'src/App.tsx');
-      if (!file?.content.includes(stamp))
-        t.reproduced(`The edit was not saved after the checks ran (the editor says "${state}")`, answers.join(' | '));
+      expect(file?.content.includes(stamp), `The edit was not saved after the checks ran (${state}): ${answers.join(' | ')}`);
       t.step('edit saved');
       return `saved after checks ("${state}")`;
     },

@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const filter = process.argv[2] ?? '';
 
-const KNOWN_DEFECT_CHECK = 'edited after Run checks';
+const EDIT_AFTER_CHECKS = 'edited after Run checks';
 
 /*
  * A stand-in for a dev server that lost its nested routes (Next's dev server
@@ -176,7 +176,7 @@ const CASES = [
   {
     name: 'seeding fails with "fetch failed" before Run checks: ERROR, never DEFECT',
     script: 'interactions.mjs',
-    args: [KNOWN_DEFECT_CHECK],
+    args: [EDIT_AFTER_CHECKS],
     // The Preview build is the last seed step before the check's operation.
     env: { SIMULATE_FETCH_FAILURE: 'commands/start .*"Product"' },
     exit: 2,
@@ -186,7 +186,7 @@ const CASES = [
   {
     name: 'the checks themselves fail (injected 503): FAIL, never DEFECT',
     script: 'interactions.mjs',
-    args: [KNOWN_DEFECT_CHECK],
+    args: [EDIT_AFTER_CHECKS],
     env: { FAULT: JSON.stringify({ match: 'POST .*/commands/prototype .*"task":"typecheck"', status: 503, times: 1 }) },
     exit: 1,
     expect: /FAIL {3}source · a file edited after Run checks still saves\n\s+Checks did not pass first/u,
@@ -195,7 +195,7 @@ const CASES = [
   {
     name: 'the save after checks fails some other way (injected 500): FAIL, never DEFECT',
     script: 'interactions.mjs',
-    args: [KNOWN_DEFECT_CHECK],
+    args: [EDIT_AFTER_CHECKS],
     env: {
       FAULT: JSON.stringify({
         match: 'POST .*/commands/prototype .*"action":"patch"',
@@ -204,17 +204,16 @@ const CASES = [
       }),
     },
     exit: 1,
-    expect: /FAIL {3}source · a file edited after Run checks still saves\n\s+.*does not match the known defect.*Injected: the disk is full/u,
+    expect: /FAIL {3}source · a file edited after Run checks still saves\n\s+.*Injected: the disk is full/u,
     forbid: /DEFECT source/u,
   },
   {
-    name: 'the known defect itself: DEFECT with the server’s own words, and a red run',
+    name: 'the edited source persists after checks',
     script: 'interactions.mjs',
-    args: [KNOWN_DEFECT_CHECK],
+    args: [EDIT_AFTER_CHECKS],
     env: {},
-    exit: 1,
-    expect: /DEFECT source · a file edited after Run checks still saves\n\s+reached: seeded → code open → checks passed → save sent[\s\S]*evidence: .*(exceeds the bounded source-file limit|base hash is stale)/u,
-    forbid: /^PASS /mu,
+    exit: 0,
+    expect: /PASS +source · a file edited after Run checks still saves/u,
   },
   {
     name: 'a dev server whose nested routes answer 404: an environment error, not board failures',
@@ -228,7 +227,7 @@ const CASES = [
   {
     name: 'a server that does not answer: nothing is verified',
     script: 'interactions.mjs',
-    args: [KNOWN_DEFECT_CHECK],
+    args: [EDIT_AFTER_CHECKS],
     env: { VPP_ORIGIN: 'http://127.0.0.1:9' },
     exit: 2,
     expect: /ERROR {2}environment: the app at http:\/\/127\.0\.0\.1:9 is not usable for verification — nothing was checked/u,
