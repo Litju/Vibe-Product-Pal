@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { javascript } from '@codemirror/lang-javascript';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { EditorState } from '@codemirror/state';
+import { Annotation, Compartment, EditorState } from '@codemirror/state';
 import {
   EditorView,
   highlightActiveLine,
@@ -113,17 +113,22 @@ const atelierTheme = EditorView.theme(
   { dark: true },
 );
 
+const replaceFromSnapshot = Annotation.define<boolean>();
+
 export const CodeMirrorSourceEditor = ({
   value,
   ariaLabel,
+  readOnly,
   onChange,
   onSave,
 }: {
   readonly value: string;
   readonly ariaLabel: string;
+  readonly readOnly: boolean;
   readonly onChange: (value: string) => void;
   readonly onSave: (value: string) => void;
 }) => {
+  const [editability] = useState(() => new Compartment());
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -131,13 +136,14 @@ export const CodeMirrorSourceEditor = ({
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (hostRef.current === null) return;
     const view = new EditorView({
       state: EditorState.create({
         doc: value,
         extensions: [
           atelierTheme,
+          editability.of([]),
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightActiveLine(),
@@ -159,7 +165,13 @@ export const CodeMirrorSourceEditor = ({
             },
           ]),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+            if (
+              update.docChanged &&
+              !update.transactions.some((transaction) =>
+                transaction.annotation(replaceFromSnapshot),
+              )
+            )
+              onChangeRef.current(update.state.doc.toString());
           }),
         ],
       }),
@@ -180,11 +192,22 @@ export const CodeMirrorSourceEditor = ({
     // naming that rule was itself a lint error.)
   }, []);
 
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editability.reconfigure([
+        EditorState.readOnly.of(readOnly),
+        EditorView.editable.of(!readOnly),
+        EditorView.contentAttributes.of({ 'aria-readonly': String(readOnly) }),
+      ]),
+    });
+  }, [editability, readOnly]);
+
   useEffect(() => {
     const view = viewRef.current;
     if (view === null || value === view.state.doc.toString()) return;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: value },
+      annotations: replaceFromSnapshot.of(true),
     });
   }, [value]);
 

@@ -367,14 +367,19 @@ const SCENARIOS = {
     await openProject(page, id);
     await selectArena(page, 'Preview');
     await shows(page, '.product-source-preview-frame', 'the live preview', { timeout: 120_000 });
+    await clickItem(page, '.prototype-screen-switch button', 'Code');
+    await clickItem(page, '.code-studio-commandbar button', 'Run checks');
+    await shows(page, '.product-build-state[data-verification="passed"]', 'a verified prototype', { timeout: 240_000 });
+    await clickItem(page, '.prototype-screen-switch button', 'Preview');
+    await shows(page, '.product-source-preview-frame', 'the verified live preview');
   },
   '72-preview-code': async (page) => {
     const id = await seedPreviewStory();
     // The board's tabs: App.tsx and styles.css changed (saved edits), product.ts open.
     for (const path of ['src/styles.css', 'src/App.tsx']) {
       const file = (await workspace(id, 'Product')).artifact.source.files.find((item) => item.path === path);
-      const patched = await command(id, 'Product', { action: 'patch', files: [{ path, patch: `${file.content}\n` }] }, `edit-${path}`, 'prototype');
-      await command(id, 'Product', { action: 'promote', promotion: patched.body.data.promotion }, `promote-${path}`, 'prototype');
+      const extra = path === 'src/App.tsx' ? "\nexport const a: number = 'a';\nexport const b: number = 'b';\n" : '\n';
+      await command(id, 'Product', { action: 'save', files: [{ path, patch: file.content + extra }] }, `edit-${path}`, 'prototype');
     }
     await openProject(page, id);
     await selectArena(page, 'Preview');
@@ -389,7 +394,8 @@ const SCENARIOS = {
     await clickItem(page, '.source-tab', 'App.tsx');
     await shows(page, '.source-tab.is-active', 'App.tsx active', { text: 'App.tsx' });
     await until(page, () => [...document.querySelectorAll('.source-tab')].map((tab) => tab.textContent.trim().replace(/\s.*$/u, '')).join(',').startsWith('App.tsx'), 'the tabs in the board’s order');
-    await sleep(400);
+    await clickItem(page, '.code-studio-commandbar button', 'Run checks');
+    await shows(page, '.product-build-state[data-verification="failed"]', 'two reported type errors', { text: '2 problems', timeout: 240_000 });
   },
   '80-export-prepare': async (page) => {
     const id = await seedRouteLog();

@@ -1148,7 +1148,10 @@ export const ProductPalRail = ({
           actionFailureRef.current.set(event.turnId, synchronizationFailure);
         return synchronized;
       };
-      const captureAction = (apply: () => { readonly ok: boolean }, success: string): void => {
+      const captureAction = (
+        apply: () => { readonly ok: boolean } | Promise<{ readonly ok: boolean }>,
+        success: string,
+      ): void => {
         if (!brainstorm.ensureArenaEditable(event.arena)) {
           actionCommitRef.current.set(event.turnId, Promise.resolve(false));
           finishAnnouncement('This step could not be reopened safely. Nothing changed.');
@@ -1159,7 +1162,9 @@ export const ProductPalRail = ({
         actionCommitRef.current.set(
           event.turnId,
           previous.then(async (valid) => {
-            if (!valid || !result.ok) {
+            if (!valid || !(await result).ok) {
+              if (result instanceof Promise)
+                finishAnnouncement('The app files could not be saved.');
               await acknowledgeTool(false, 'The change could not be saved.');
               return false;
             }
@@ -1168,10 +1173,16 @@ export const ProductPalRail = ({
               await acknowledgeTool(false, synchronizationFailure);
               return false;
             }
+            if (result instanceof Promise) {
+              actionRevisionRef.current.set(event.turnId, revision);
+              finishAnnouncement(success);
+            }
             return acknowledgeTool(true, success, revision);
           }),
         );
-        if (result.ok) {
+        if (result instanceof Promise) {
+          finishAnnouncement('Saving the change…');
+        } else if (result.ok) {
           actionRevisionRef.current.set(event.turnId, expectedRevision + 1);
           finishAnnouncement(serverAuthoritative ? 'Saving the change…' : success);
         } else {

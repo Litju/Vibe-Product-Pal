@@ -12,4 +12,10 @@ Node: `v24.14.0`; pnpm: `9.15.4`
 
 The local adapter suite subsequently passed seven tests and the hosted adapter suite passed four, including generated and project-supplied lockfiles. The hosted adapter tests use the repository's remote machine test double. The [Linux CI run for the final implementation](https://github.com/Litju/Vibe-Product-Pal/actions/runs/49958368587/job/153987168373) passed formatting, lint, TypeScript, license checks, automated tests and the web production build at `071ec83`.
 
-The isolated UI harness retains the archive's pinned Puppeteer version. During setup, `npm audit` reported four high-severity dependency findings in that harness (`chromium-bidi`, `puppeteer-core`, `ws` and `zod`).
+The original harness audit reported four high-severity entries. The isolated
+harness and workspace browser tools now pin Puppeteer Core 25.19.0. Its
+updated Chromium BiDi resolves Zod 4.6.7, and its ws resolves to 8.23.3.
+The isolated npm audit reports zero vulnerabilities. The four reported
+entries trace to the [Zod advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+and the [ws advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr).
+These results cover the browser harness dependency graph.

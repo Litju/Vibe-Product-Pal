@@ -113,16 +113,12 @@ their reason on every run.
 
 `selftest.mjs` proves each reading can fail, with the switches above.
 
-The repository's own responsive and accessibility gate
-(`scripts/run-responsive-accessibility.mjs`, axe-core plus layout probes at five
-viewports) also runs against the dev server; it imports `puppeteer-core`, which
-the root workspace does not install, so point it at this harness's copy for the
-run:
+The repository's responsive and accessibility gate uses the workspace's pinned
+Puppeteer and runs axe-core plus layout probes at five viewports. Run it from
+the repository root against the dedicated development server.
 
 ```sh
-ln -s "$PWD/tools/ui-verify/node_modules/puppeteer-core" node_modules/puppeteer-core
-CHROME_PATH=/path/to/chromium node scripts/run-responsive-accessibility.mjs
-rm node_modules/puppeteer-core
+CHROME_PATH=/path/to/chromium pnpm test:responsive http://localhost:3000
 ```
 
 The gate refuses to pass on a surface it did not reach: it proves the shell,

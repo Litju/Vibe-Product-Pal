@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type NextRequest } from 'next/server';
 import {
   badRequest,
@@ -36,7 +37,7 @@ const prototypeContextFor = (
   projectId: string,
   expectedWorkingRevision: number,
 ) => {
-  const commandId = requiredString(body, 'commandId') ?? `web-prototype-${Date.now()}`;
+  const commandId = requiredString(body, 'commandId') ?? `web-prototype-${randomUUID()}`;
   return {
     projectId,
     commandId,
@@ -105,7 +106,7 @@ export async function POST(
         );
       return badRequest('Prototype inspection requires a supported bounded request.');
     }
-    if (action === 'patch') {
+    if (action === 'patch' || action === 'save') {
       if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > 20)
         return badRequest('Prototype patches must contain one to twenty files.');
       const files = body.files.filter(
@@ -115,7 +116,9 @@ export async function POST(
       if (files.length !== body.files.length)
         return badRequest('Prototype patch files are malformed.');
       return mutationResponse(
-        await prototypeApplicationService.patchPrototypeWorkingTree({ ...command, files }),
+        action === 'save'
+          ? await prototypeApplicationService.savePrototypeSource({ ...command, files })
+          : await prototypeApplicationService.patchPrototypeWorkingTree({ ...command, files }),
       );
     }
     if (action === 'execute') {
@@ -127,8 +130,17 @@ export async function POST(
           ? { task: 'package_script' as const, name: body.name }
           : null;
       if (task === null) return badRequest('Prototype task is not supported.');
+      const expectedSourceFingerprint = requiredString(body, 'workspaceFingerprint');
+      if (body.requireCanonicalSource === true && expectedSourceFingerprint === null)
+        return badRequest('App checks require a source fingerprint.');
       return mutationResponse(
-        await prototypeApplicationService.executePrototype({ ...command, task }),
+        await prototypeApplicationService.executePrototype({
+          ...command,
+          task,
+          ...(body.requireCanonicalSource === true && expectedSourceFingerprint !== null
+            ? { expectedSourceFingerprint }
+            : {}),
+        }),
       );
     }
     if (action === 'preview') {

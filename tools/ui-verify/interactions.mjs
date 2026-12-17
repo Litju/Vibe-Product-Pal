@@ -14,6 +14,7 @@ import {
   createProject,
   ensureDir,
   launch,
+  mustClick,
   newPage,
   openHome,
   openProject,
@@ -128,8 +129,8 @@ const waitFor = async (probe, timeout, label) => {
 const openCode = async (page, id) => {
   await openProject(page, id);
   await selectArena(page, 'Preview');
-  await page.evaluate(() => [...document.querySelectorAll('.prototype-screen-switch button')].find((n) => n.textContent.includes('Code'))?.click());
-  await page.waitForSelector('.cm-content', { timeout: 20_000 });
+  await mustClick(page, 'Code');
+  await page.waitForSelector('.cm-content', { timeout: 30_000 });
   await sleep(400);
 };
 
@@ -170,7 +171,7 @@ const caretToEnd = async (page) => {
 const patchRequests = (page) => {
   const times = [];
   page.on('request', (request) => {
-    if (request.method() === 'POST' && request.url().endsWith('/commands/prototype') && (request.postData() ?? '').includes('"action":"patch"'))
+    if (request.method() === 'POST' && request.url().endsWith('/commands/prototype') && (request.postData() ?? '').includes('"action":"save"'))
       times.push(Date.now());
   });
   return times;
@@ -615,6 +616,64 @@ const CHECKS = {
     expect(savePatch !== undefined && savePatch - pressedAt < 440, `Ctrl+S sent its save ${savePatch === undefined ? 'never' : `${savePatch - pressedAt}ms`} after the key (an autosave would wait 450ms)`);
     return `autosave ${firstPatch - typedEnd}ms after typing; Ctrl+S ${savePatch - pressedAt}ms after the key; tab marked`;
   },
+  'source · rapid edits across files survive tab and arena navigation': async (page) => {
+    const id = await seedPrototype();
+    await openCode(page, id);
+    await caretToEnd(page);
+    await page.keyboard.sendCharacter('\n// rapid App draft');
+    await page.evaluate(() => [...document.querySelectorAll('button.source-file')]
+      .find((node) => node.textContent.trim() === 'styles.css').click());
+    const styleEditor = '.cm-content[aria-label="Edit src/styles.css"]';
+    await page.waitForSelector(styleEditor);
+    await page.focus(styleEditor);
+    await page.keyboard.sendCharacter('/* rapid style draft */\n');
+    await page.evaluate(() => [...document.querySelectorAll('nav[aria-label="Project steps"] button')]
+      .find((node) => node.querySelector('.journey-step-name')?.textContent.trim() === 'Design').click());
+    await page.waitForSelector('.vpp-web-shell[data-arena="Design"]');
+    await waitFor(async () => {
+      const [app, style] = await Promise.all([sourceFile(id, 'src/App.tsx'), sourceFile(id, 'src/styles.css')]);
+      return app?.content.includes('rapid App draft') && style?.content.includes('rapid style draft');
+    }, 30_000, 'both rapid edits in canonical source after navigation');
+    return 'both source files saved after leaving Preview';
+  },
+  'source · a rejected save preserves the draft and blocks checks and approval': async (page) => {
+    const id = await seedPrototype();
+    await page.evaluateOnNewDocument(() => {
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, init) => {
+        if (typeof url === 'string' && url.endsWith('/commands/prototype') &&
+            init?.method === 'POST' && JSON.parse(init.body).action === 'save' && !window.__retrySave) {
+          return Promise.resolve(new Response(JSON.stringify({ success: false }), {
+            status: 503, headers: { 'content-type': 'application/json' },
+          }));
+        }
+        return realFetch(url, init);
+      };
+    });
+    await openCode(page, id);
+    const commands = [];
+    page.on('request', (request) => {
+      if (request.method() !== 'POST') return;
+      if (request.url().endsWith('/commands/prototype') || request.url().endsWith('/checkpoints'))
+        commands.push(request.postData());
+    });
+    await caretToEnd(page);
+    await page.keyboard.sendCharacter('\n// retained after rejection');
+    await waitFor(() => page.$eval('.source-save-state', (node) => /retry/u.test(node.textContent)), 15_000, 'unsaved draft error');
+    expect(await page.$eval('.cm-content', (node) => node.textContent.includes('retained after rejection')), 'editor discarded the rejected draft');
+    expect(await page.evaluate(() => [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Save preview').disabled), 'Save preview was available after a rejected save');
+    await page.evaluate(() => [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Run checks').click());
+    expect(commands.length === 0, 'checks or a checkpoint were sent with a rejected draft');
+    expect(!(await sourceFile(id, 'src/App.tsx')).content.includes('retained after rejection'), 'rejected draft was present in canonical source');
+    await clickByLabel(page, 'Back to your projects');
+    await waitFor(() => page.$eval('.source-save-state', (node) => /retry/u.test(node.textContent)), 15_000, 'navigation blocked after rejected flush');
+    expect(await page.$eval('.cm-content', (node) => node.textContent.includes('retained after rejection')), 'project navigation discarded the rejected draft');
+    await page.evaluate(() => { window.__retrySave = true; });
+    await clickByLabel(page, 'Back to your projects');
+    await page.waitForSelector('.projects-workspace');
+    expect((await sourceFile(id, 'src/App.tsx')).content.includes('retained after rejection'), 'leaving the project did not flush the draft');
+    return 'project navigation stayed blocked until the rejected draft was saved';
+  },
   'source · a style edit shows in the live preview': async (page) => {
     const id = await seedPrototype();
     await openCode(page, id);
@@ -663,6 +722,7 @@ const CHECKS = {
   'source · Run checks passes on the prototype as built': async (page) => {
     const id = await seedPrototype();
     await openCode(page, id);
+    expect(await page.$eval('.product-build-state', (node) => node.dataset.verification) === 'not-checked', 'a new prototype claimed verification');
     const passed = await runProductChecks(page);
     const remaining = await page.$$eval('.diagnostic-row', (rows) => rows.length);
     expect(/passed/u.test(passed) && remaining === 0, `Checks on an untouched prototype: "${passed}", ${remaining} problem(s)`);
@@ -724,6 +784,7 @@ const CHECKS = {
       }, 30_000, 'the save to finish');
       const file = await sourceFile(id, 'src/App.tsx');
       expect(file?.content.includes(stamp), `The edit was not saved after the checks ran (${state}): ${answers.join(' | ')}`);
+      expect(await page.$eval('.product-build-state', (node) => node.dataset.verification) === 'stale', 'the previous passing check stayed current');
       t.step('edit saved');
       return `saved after checks ("${state}")`;
     },
@@ -761,6 +822,7 @@ const CHECKS = {
     await page.keyboard.press('s');
     await page.keyboard.up('Control');
     await waitFor(async () => (await sourceFile(id, 'src/App.tsx'))?.content.includes(stamp), 20_000, 'the edit to save');
+    await waitFor(() => page.$eval('.source-save-state', (node) => /App file saved/u.test(node.textContent)), 10_000, 'the save readback');
     await clickByLabel(page, 'Save preview');
     await waitFor(async () => (await workspace(id, 'Product')).project?.arenas?.Product?.currentAcceptedSnapshotId, 20_000, 'Preview to be saved');
     await waitFor(() => page.$eval('.stage-bar-status', (node) => /saved/iu.test(node.textContent)), 15_000, 'the stage bar to say the preview is saved');

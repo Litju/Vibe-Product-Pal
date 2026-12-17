@@ -118,11 +118,18 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
   readonly acceptedSnapshot: AcceptedSnapshot | null;
 }
 
+export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
+
 export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   readonly artifact: ProductPrototypeArtifactV1 | null;
   readonly runtime: ProductRuntimeView | null;
   readonly acceptedSnapshot: AcceptedSnapshot | null;
   readonly diagnostics: readonly SourceDiagnostic[];
+  readonly verification: PrototypeVerification;
+  readonly canAccept: boolean;
+  readonly accepting: boolean;
+  readonly sourceDrafts: ReadonlyMap<string, string>;
+  readonly sourceSaveError: string | null;
 }
 
 export interface ExportSessionSnapshot extends ArenaSnapshotBase {
@@ -172,7 +179,8 @@ export interface DesignArenaSession extends ArenaSessionBase<DesignSessionSnapsh
 export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnapshot> {
   readonly continueToExport: () => boolean;
   readonly runChecks: () => SessionOutcome;
-  readonly editSource: (path?: string, content?: string) => SessionOutcome;
+  readonly stageSourceEdit: (path: string, content: string) => void;
+  readonly flushSourceEdits: () => Promise<boolean>;
   /**
    * Makes a change Product Pal prepared in the working sandbox canonical.
    *
@@ -184,12 +192,12 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
   readonly applyUserDirectedSourceSet: (
     changes: readonly unknown[],
     expectedWorkingRevision?: number,
-  ) => SessionOutcome;
+  ) => Promise<SessionOutcome>;
   readonly applyUserDirectedSourceChange: (
     path?: string,
     content?: string,
     expectedWorkingRevision?: number,
-  ) => SessionOutcome;
+  ) => Promise<SessionOutcome>;
 }
 
 export interface ExportArenaSession extends ArenaSessionBase<ExportSessionSnapshot> {

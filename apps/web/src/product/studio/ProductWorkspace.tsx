@@ -252,7 +252,6 @@ export const ProductWorkspace = ({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [activePath, setActivePath] = useState('src/App.tsx');
   const [openPaths, setOpenPaths] = useState<readonly string[]>(['src/App.tsx']);
-  const [draft, setDraft] = useState('');
   const [previewNonce, setPreviewNonce] = useState(1);
   const [sourceQuery, setSourceQuery] = useState('');
   const [changedOnly, setChangedOnly] = useState(false);
@@ -261,41 +260,41 @@ export const ProductWorkspace = ({
   useEffect(() => {
     onFocusChange?.({ view, file: activePath });
   }, [activePath, onFocusChange, view]);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => headingRef.current?.focus(), []);
   const source = state.artifact?.source;
   const activeFile = source?.files.find((file) => file.path === activePath) ?? source?.files[0];
   const matches = (file: ProductSourceFileV1) =>
-    (!changedOnly || file.origin !== 'materialized') &&
+    (!changedOnly || state.sourceDrafts.has(file.path) || file.origin !== 'materialized') &&
     (sourceQuery.trim() === '' ||
       file.path.toLowerCase().includes(sourceQuery.trim().toLowerCase()) ||
       file.content.toLowerCase().includes(sourceQuery.trim().toLowerCase()));
   const visibleFiles = (source?.files ?? []).filter(matches);
   const issuesFor = (path: string) => state.diagnostics.filter((item) => item.file === path).length;
-  useEffect(() => {
-    setDraft(activeFile?.content ?? '');
-  }, [activeFile?.path, activeFile?.content]);
-  useEffect(
-    () => () => {
-      if (saveTimer.current !== null) clearTimeout(saveTimer.current);
-    },
-    [],
-  );
-  /** Typing not yet saved is saved now, before anything that builds on it. */
-  const flushPendingSave = () => {
-    if (saveTimer.current === null) return;
-    clearTimeout(saveTimer.current);
-    saveTimer.current = null;
-    if (activeFile !== undefined && draft !== activeFile.content)
-      session.editSource(activeFile.path, draft);
-  };
+  const draft =
+    activeFile === undefined ? '' : (state.sourceDrafts.get(activeFile.path) ?? activeFile.content);
 
   const previewSource = useMemo(
     () => previewDocument(source?.files ?? [], previewNonce),
     [source?.files, previewNonce],
   );
-  const errorText = state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
+  const errorText =
+    state.sourceSaveError ?? state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
   const problems = state.diagnostics.length;
+  const problemLabel = `${problems} problem${problems === 1 ? '' : 's'}`;
+  const verificationLabel = {
+    'not-checked': 'Not checked',
+    running: 'Running checks…',
+    passed: 'Ready · no issues',
+    failed: problems > 0 ? problemLabel : 'Checks failed',
+    stale: 'Checks stale',
+  }[state.verification];
+  const saveStatus =
+    state.sourceSaveError ??
+    (state.verification === 'running'
+      ? 'Running app checks…'
+      : state.sourceDrafts.size > 0
+        ? 'Saving app files…'
+        : (state.lastError ?? state.lastOutcome));
   const workingRevision = state.project.arenas?.Product?.workingRevision;
   const status = stageStatusFrom(state.lastOutcome, state.lastError);
 
@@ -392,7 +391,7 @@ export const ProductWorkspace = ({
           <Icon aria-hidden="true" />
           <span className="source-file-name">{file.path.split('/').at(-1)}</span>
           {issues > 0 ? <span className="source-file-issues">{issues}</span> : null}
-          {file.origin !== 'materialized' ? (
+          {state.sourceDrafts.has(file.path) || file.origin !== 'materialized' ? (
             <span className="source-file-changed" aria-label="changed" />
           ) : null}
         </button>
@@ -413,11 +412,19 @@ export const ProductWorkspace = ({
             : 'Edit the source; the preview rebuilds as you type'}
         </p>
         <div className="arena-header-tools">
-          <span className="chip product-build-state">
-            {problems === 0 ? <Mark kind="confirmed" r={4.5} /> : <CircleX aria-hidden="true" />}
-            {problems === 0
-              ? 'Ready · no issues'
-              : `${problems} problem${problems === 1 ? '' : 's'}`}
+          <span
+            className="chip product-build-state"
+            role="status"
+            data-verification={state.verification}
+          >
+            {state.verification === 'passed' ? (
+              <Mark kind="confirmed" r={4.5} />
+            ) : state.verification === 'failed' ? (
+              <CircleX aria-hidden="true" />
+            ) : (
+              <Mark kind="open" r={4.5} />
+            )}
+            {verificationLabel}
           </span>
           <Segmented
             label="App views"
@@ -556,6 +563,7 @@ export const ProductWorkspace = ({
                       path={path}
                       active={path === activeFile?.path}
                       changed={
+                        state.sourceDrafts.has(path) ||
                         source.files.find((file) => file.path === path)?.origin !== 'materialized'
                       }
                       onOpen={() => openFile(path)}
@@ -574,16 +582,13 @@ export const ProductWorkspace = ({
                 ))}
               </span>
               <span className="source-save-state" role="status">
-                {state.lastError ?? state.lastOutcome}
+                {saveStatus}
               </span>
               <button
                 type="button"
                 className="button button-sm"
-                onClick={() => {
-                  flushPendingSave();
-                  session.runChecks();
-                  setPreviewNonce((value) => value + 1);
-                }}
+                disabled={state.verification === 'running'}
+                onClick={() => session.runChecks()}
               >
                 <Play aria-hidden="true" />
                 Run checks
@@ -592,35 +597,36 @@ export const ProductWorkspace = ({
             <CodeMirrorSourceEditor
               key={activeFile?.path ?? 'empty-source'}
               value={draft}
+              readOnly={state.accepting}
               ariaLabel={`Edit ${activeFile?.path ?? 'source'}`}
               onChange={(value) => {
-                setDraft(value);
-                if (activeFile !== undefined && value !== activeFile.content) {
-                  if (saveTimer.current !== null) clearTimeout(saveTimer.current);
-                  saveTimer.current = setTimeout(() => {
-                    session.editSource(activeFile.path, value);
-                    setPreviewNonce((current) => current + 1);
-                  }, 450);
-                }
+                if (activeFile !== undefined) session.stageSourceEdit(activeFile.path, value);
               }}
               onSave={(value) => {
-                if (saveTimer.current !== null) clearTimeout(saveTimer.current);
-                saveTimer.current = null;
-                setDraft(value);
-                if (activeFile !== undefined) session.editSource(activeFile.path, value);
-                setPreviewNonce((value) => value + 1);
+                if (activeFile !== undefined) session.stageSourceEdit(activeFile.path, value);
+                void session.flushSourceEdits();
               }}
             />
             <section className="product-bottom-panel" aria-label="App issues">
               <header>
                 <h2 className="overline">Problems · {problems}</h2>
-                <span>from the last check</span>
+                <span>{problems > 0 ? 'from the last check' : verificationLabel}</span>
               </header>
               <ol>
                 {problems === 0 ? (
-                  <li className="success-text">
-                    <CircleCheck aria-hidden="true" />
-                    No issues found.
+                  <li className={state.verification === 'passed' ? 'success-text' : undefined}>
+                    {state.verification === 'passed' ? (
+                      <>
+                        <CircleCheck aria-hidden="true" />
+                        No issues found.
+                      </>
+                    ) : state.verification === 'stale' ? (
+                      'Source changed. Run checks again.'
+                    ) : state.verification === 'not-checked' ? (
+                      'Run checks to see issues.'
+                    ) : (
+                      saveStatus
+                    )}
                   </li>
                 ) : (
                   state.diagnostics.map((item, index) => (
@@ -665,10 +671,8 @@ export const ProductWorkspace = ({
         <button
           className="button"
           type="button"
-          onClick={() => {
-            flushPendingSave();
-            session.acceptSnapshot();
-          }}
+          disabled={!state.canAccept}
+          onClick={() => session.acceptSnapshot()}
         >
           <Check aria-hidden="true" />
           Save preview

@@ -186,6 +186,29 @@ export const WebVppShell = ({
     return () => globalThis.cancelAnimationFrame(frame);
   }, [splitArena, panelGroupRef, wideLayout, palFolded]);
 
+  useEffect(() => {
+    const keepUnsavedSource = (event: BeforeUnloadEvent) => {
+      if (!sessions.product.hasUnsavedSource()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', keepUnsavedSource);
+    return () => window.removeEventListener('beforeunload', keepUnsavedSource);
+  }, [sessions]);
+
+  const leaveProject = async (leave?: () => void | Promise<void>) => {
+    if (leave === undefined) return;
+    const saved = await sessions.product.flushSourceEdits();
+    if (!saved || sessions.product.hasUnsavedSource()) {
+      setActiveArena('Product');
+      toast.error('App files are still unsaved.');
+      return;
+    }
+    await leave();
+  };
+  const openProjects =
+    onOpenProjects === undefined ? undefined : () => void leaveProject(onOpenProjects);
+
   const advanceCanonical = useCallback(
     async (
       arena: PresentationArena,
@@ -194,19 +217,28 @@ export const WebVppShell = ({
     ): Promise<boolean> => {
       const current = controller.get(arena);
       if (current === null || current.project.activeArena !== arena) return false;
-      const ok = await controller.checkpoint(
-        arena,
-        true,
-        'accept',
-        undefined,
-        expected ?? current.workingRevision,
-      );
+      if (arena === 'Product') {
+        const product = current.project.arenas.Product;
+        const accepted = product.acceptedSnapshots.find(
+          (snapshot) => snapshot.id === product.currentAcceptedSnapshotId,
+        );
+        if (
+          !sessions.product.canCheckpoint() ||
+          accepted?.sourceWorkingRevision !== current.workingRevision
+        )
+          return false;
+      }
+      const revision = expected ?? current.workingRevision;
+      const ok =
+        arena === 'Product'
+          ? await sessions.product.checkpointProduct(revision, true)
+          : await controller.checkpoint(arena, true, 'accept', undefined, revision);
       if (!ok) return false;
       await controller.loadArena(next).catch(() => undefined);
       setActiveArena(next);
       return true;
     },
-    [controller],
+    [controller, sessions],
   );
 
   /* Once the furthest step is saved (and unchanged since), the next one is the
@@ -359,9 +391,11 @@ export const WebVppShell = ({
     ): Promise<boolean> => {
       const record = controller.get(arena);
       if (record === null || record.workingRevision !== expectedWorkingRevision) return false;
+      if (arena === 'Product')
+        return sessions.product.checkpointProduct(expectedWorkingRevision, advance);
       return controller.checkpoint(arena, advance, 'accept', undefined, expectedWorkingRevision);
     },
-    [controller],
+    [controller, sessions],
   );
 
   const onNavigateCommand = useCallback(
@@ -430,7 +464,7 @@ export const WebVppShell = ({
                   <button
                     className="button button-quiet button-lg"
                     type="button"
-                    onClick={onOpenProjects}
+                    onClick={openProjects}
                   >
                     <LayoutGrid aria-hidden="true" />
                     Back to projects
@@ -480,7 +514,7 @@ export const WebVppShell = ({
         product={sessions.product}
         exportSession={sessions.exportSession}
         webMode
-        onOpenProjects={onOpenProjects}
+        onOpenProjects={openProjects}
         onPlanReviewChange={setPlanReviewing}
         onPlanEditingChange={setPlanEditing}
         onPreviewFocusChange={setPreviewFocus}
@@ -559,8 +593,8 @@ export const WebVppShell = ({
         availableArena={frontierArena}
         onSelectArena={selectArena}
         stepperVariant={wideLayout ? 'full' : narrowLayout ? 'none' : 'compact'}
-        onNewProject={onNewProject ?? (() => undefined)}
-        {...(onOpenProjects === undefined ? {} : { onOpenProjects })}
+        onNewProject={() => leaveProject(onNewProject)}
+        {...(openProjects === undefined ? {} : { onOpenProjects: openProjects })}
         accountActions={accountActions}
         {...(wideLayout
           ? {
