@@ -13,10 +13,11 @@
  * there. Every arena is driven through the packaged application's own surfaces
  * and asserted against the packaged application's own canonical record.
  */
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import puppeteer from 'puppeteer-core';
 import { artifactRoot, sleep, startDesktopHost } from './twin-parity.mjs';
 
@@ -364,7 +365,7 @@ try {
     /* already gone */
   }
   await desktop?.stop();
-  rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await rm(dataDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
 }
 
 const passed = results.failures.length === 0;

@@ -44,11 +44,31 @@ const seedGarden = async () => {
 const focused = (page) =>
   page.evaluate(() => {
     const element = document.activeElement;
-    if (element === null || element === document.body) return { name: '(body)' };
+    if (element === null || element === document.body)
+      return {
+        name: '(body)',
+        tag: 'body',
+        role: null,
+        ring: 'none',
+        visible: false,
+        inProjectsWorkspace: false,
+        workspaceControlIndex: -1,
+      };
     const name = (element.getAttribute('aria-label') ?? element.textContent ?? '').replace(/\s+/gu, ' ').trim().slice(0, 60);
     const style = getComputedStyle(element);
     const ring = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 ? 'outline' : style.boxShadow !== 'none' ? 'shadow' : 'none';
-    return { name, tag: element.tagName.toLowerCase(), role: element.getAttribute('role'), ring, visible: element.matches(':focus-visible') };
+    const workspaceControls = [...document.querySelectorAll('.projects-workspace button:not(:disabled)')].filter(
+      (button) => button.getClientRects().length > 0,
+    );
+    return {
+      name,
+      tag: element.tagName.toLowerCase(),
+      role: element.getAttribute('role'),
+      ring,
+      visible: element.matches(':focus-visible'),
+      inProjectsWorkspace: element.closest('.projects-workspace') !== null,
+      workspaceControlIndex: workspaceControls.indexOf(element),
+    };
   });
 
 const press = async (page, key, times = 1) => {
@@ -176,10 +196,42 @@ const CHECKS = {
     void id;
     await openHome(page);
     const seen = [];
-    for (let i = 0; i < 9; i += 1) {
+    const expectedControls = await page.$$eval(
+      '.projects-workspace button:not(:disabled)',
+      (buttons) => buttons.filter((button) => button.getClientRects().length > 0).length,
+    );
+    const visited = new Set();
+    for (let i = 0; i <= expectedControls; i += 1) {
       await press(page, 'Tab');
-      seen.push(await focused(page));
+      const item = await focused(page);
+      // Next's devtools portal becomes a focus stop after the app surface. It
+      // is outside the product and has no product focus treatment to verify.
+      if (!item.inProjectsWorkspace) {
+        expect(
+          visited.size === expectedControls,
+          `Focus left Projects at ${visited.size} of ${expectedControls} controls (${item.tag} "${item.name}")`,
+        );
+        expect(
+          item.tag === 'nextjs-portal' || item.tag === 'body',
+          `Focus left Projects unexpectedly: ${item.tag} "${item.name}"`,
+        );
+        break;
+      }
+      expect(
+        item.workspaceControlIndex >= 0,
+        `Focused a Projects element outside the expected button order: ${item.tag} "${item.name}"`,
+      );
+      expect(
+        !visited.has(item.workspaceControlIndex),
+        `Projects control ${item.workspaceControlIndex} received focus more than once`,
+      );
+      visited.add(item.workspaceControlIndex);
+      seen.push(item);
     }
+    expect(
+      visited.size === expectedControls,
+      `Visited ${visited.size} of ${expectedControls} focusable Projects controls before leaving the surface`,
+    );
     const names = seen.map((item) => item.name);
     expect(names.some((name) => /New project/u.test(name)), `New project not reached: ${names.join(' | ')}`);
     expect(names.some((name) => /^Open /u.test(name) || /Untitled project/u.test(name)), `No card reached: ${names.join(' | ')}`);

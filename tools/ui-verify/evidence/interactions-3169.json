@@ -1,0 +1,200 @@
+{
+  "results": [
+    {
+      "name": "projects · tab order reaches every card with a visible ring",
+      "status": "PASS",
+      "detail": "New project → Active4 → Archived projects (0) → IIIIIIIVVPlanUntitled projectUpdated just now → Open → More actions for Untitled project → IIIIIIIVVPlanUntitled projectUpdated 1 minute ago → Open → More actions for Untitled project → IIIIIIIVVPreviewA shared route log for climbing partners.Rou → Open → More actions for A shared route log for climbing partners. → IIIIIIIVVPlanUntitled projectUpdated 3 minutes ago → Open → More actions for Untitled project",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "projects · card menu opens from the keyboard, arrows move, Escape returns focus",
+      "status": "PASS",
+      "detail": "Rename → Archive → back to trigger",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "projects · rename dialog focuses the name, Escape cancels without saving",
+      "status": "PASS",
+      "detail": "input focused; Escape closed without saving",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "projects · rename saves with Enter",
+      "status": "PASS",
+      "detail": "renamed through the canonical API",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "projects · Active / Archived switch is a pressed toggle",
+      "status": "PASS",
+      "detail": "true,false → false,true",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "studio · stepper arrows, Home and End move focus across reachable steps",
+      "status": "PASS",
+      "detail": "VExport → Home IPlan → IIStructure → End VExport → IVPreview → Enter opens Preview",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "studio · header project menu and account dialog close with Escape and return focus",
+      "status": "PASS",
+      "detail": "menu → Escape → trigger; account → Escape → avatar",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "plan · write a line with the keyboard and save it",
+      "status": "PASS",
+      "detail": "Write → textarea → Tab → Save and confirm → saved",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "plan · review the plan, save it, and Structure opens",
+      "status": "PASS",
+      "detail": "saved on Brainstorm; Structure became the frontier and opened from the journey",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "projects · delete asks first and removes only on confirm",
+      "status": "PASS",
+      "detail": "Escape kept it; Delete removed it",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "plan · composer: Shift+Enter adds a line, Enter sends",
+      "status": "PASS",
+      "detail": "newline kept; Enter sent and cleared",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "studio · fold Product Pal to the margin and back",
+      "status": "PASS",
+      "detail": "open → folded (margin tab) → open",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "structure · search narrows the canvas; selecting a part opens the inspector",
+      "status": "PASS",
+      "detail": "search lit only Route store; inspector shows Route log API",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "design · Enter selects and opens the inspector; arrows nudge, Shift moves by the grid",
+      "status": "PASS",
+      "detail": "Primary action: x 320 → 321 → 329 on the artboard (saved offset 48 → 57); width typed 200 (saved 200); Escape reverted 999",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "preview · Preview/Code switch and file tabs",
+      "status": "PASS",
+      "detail": "opened styles.css; tabs App.tsx, styles.css",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "source · typing autosaves, Ctrl+S saves at once, and the tab marks the change",
+      "status": "PASS",
+      "detail": "autosave 459ms after typing; Ctrl+S 31ms after the key; tab marked",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "source · a style edit shows in the live preview",
+      "status": "PASS",
+      "detail": "preview repainted from the saved stylesheet: 0.0% → 9.8% of the preview in the new colour",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "source · Run checks passes on the prototype as built",
+      "status": "PASS",
+      "detail": "\"App checks passed.\"; header says \"Ready · no issues\"",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "source · Run checks reports a type error on its file, and the problem opens it",
+      "status": "PASS",
+      "detail": "Errorsrc/App.tsxType 'string' is not assignable to type 'number'. (TS2322, line 58:14)…; stage \"1 problem from the last checkworking r2\"; opened App.tsx from the problem",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "source · a file edited after Run checks still saves",
+      "status": "PASS",
+      "detail": "saved after checks (\"App file saved.\")",
+      "steps": [
+        "seeded",
+        "code open",
+        "checks passed",
+        "save sent",
+        "edit saved"
+      ],
+      "errors": []
+    },
+    {
+      "name": "source · Save preview, then Export writes the edited file",
+      "status": "PASS",
+      "detail": "18 files written to the chosen folder; App.tsx carries the edit; SHA256SUMS present",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "design · Save design records the design",
+      "status": "PASS",
+      "detail": "accepted snapshot web-design-22; stage \"Saving…working r1\"",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "export · format cards are one choice, readiness runs",
+      "status": "PASS",
+      "detail": "[[\"Complete appApp file\",\"true\"],[\"App files onlyJust w\",\"false\"]] → false,true; manifest \"18 files · 36 KB\"",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "medium · margin tab opens the side drawer, Escape closes it",
+      "status": "PASS",
+      "detail": "focus returned to Open Product Pal",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "narrow · the ask bar never covers the plan: every line, its actions and the editor stay usable",
+      "status": "PASS",
+      "detail": "28 controls tabbed, none covered; the editor on the seventh line is clear; the brief ends 12px above the bar",
+      "steps": [],
+      "errors": []
+    },
+    {
+      "name": "narrow · ask bar opens the sheet, Tab stays inside, Escape returns focus",
+      "status": "PASS",
+      "detail": "12 Tabs stayed in the sheet; Escape → ask bar",
+      "steps": [],
+      "errors": []
+    }
+  ],
+  "summary": {
+    "passed": 26,
+    "failed": 0,
+    "defects": 0,
+    "errors": 0,
+    "notRun": 0
+  },
+  "exitCode": 0
+}

@@ -1,0 +1,59 @@
+PASS  30-projects  texts 26/36 in place 26 · controls 7/7 · surfaces 4/4 · structure missing 0.1% extra 0.0% · states 2/2
+PASS  31-projects-menu  texts 28/38 in place 28 · controls 7/7 · surfaces 5/5 · structure missing 0.1% extra 0.0% · states 1/1
+PASS  32-projects-rename  texts 25/32 in place 25 · controls 3/3 · surfaces 5/5 · structure missing 0.0% extra 0.0% · states 2/2
+PASS  33-projects-delete  texts 22/32 in place 22 · controls 2/2 · surfaces 5/5 · structure missing 0.0% extra 0.0% · states 1/1
+PASS  34-projects-archived  texts 13/21 in place 13 · controls 4/4 · surfaces 4/4 · structure missing 0.1% extra 0.0% · states 2/2
+PASS  36-projects-loading  texts 7/9 in place 7 · controls 3/3 · surfaces 13/13 · structure missing 0.0% extra 0.0% · states 1/1
+PASS  37-projects-error  texts 6/8 in place 6 · controls 3/3 · surfaces 3/3 · structure missing 0.0% extra 0.0% · states 1/1
+PASS  35-projects-empty  texts 3/6 in place 3 · controls 2/2 · surfaces 2/2 · structure missing 0.0% extra 0.0% · states 2/2
+PASS  40-plan-fresh  texts 31/47 in place 31 · controls 11/11 · surfaces 5/5 · structure missing 0.0% extra 0.0% · states 3/3
+      · allowed: text set differently: "Untitled project" (italic true≠false) — the board generator asks for italics (o.untitled) but drops them for sans text; untitled names are italic everywhere else (board 30)
+PASS  41-plan-conversation  texts 25/37 in place 25 · controls 7/7 · surfaces 4/4 · structure missing 0.1% extra 0.1% · states 1/1
+      · allowed: text missing: "Ask Product Pal…" @703,782 — once a line is written the Plan composer names its subject, "Ask about the plan…", as board 43 does
+PASS  42-plan-edit-line  texts 26/41 in place 26 · controls 10/10 · surfaces 5/5 · structure missing 0.2% extra 0.1% · states 1/1
+      · allowed: text missing: "Ask Product Pal…" @703,782 — once a line is written the Plan composer names its subject, "Ask about the plan…", as board 43 does
+PASS  43-plan-review  texts 31/49 in place 31 · controls 9/9 · surfaces 7/7 · structure missing 0.0% extra 0.0% · states 2/2
+PASS  44-plan-saved  texts 29/47 in place 29 · controls 8/8 · surfaces 6/7 · structure missing 0.9% extra 0.4% · states 2/2
+      · allowed: text missing: "Ask Product Pal…" @703,782 — once a line is written the Plan composer names its subject, "Ask about the plan…", as board 43 does
+      · allowed: text missing: "Derives the first parts from your plan" @348,801 — Start Structure opens the step; deriving parts is the Start action inside it, so the tooltip reads "Opens Structure with your saved plan"
+      · allowed: text set differently: "r9" (colour rgb(135, 128, 117)≠#5f5a53) [in a data region] — small ink-4 text lifted to #878075 so it meets WCAG AA 4.5:1 (flagged by axe)
+      · allowed: surface without a match: 339,796,229,26 — Start Structure opens the step; deriving parts is the Start action inside it, so the tooltip reads "Opens Structure with your saved plan"
+      · allowed: structure missing: region 336,784,240,64 (43 tiles) — Start Structure opens the step; deriving parts is the Start action inside it, so the tooltip reads "Opens Structure with your saved plan"
+PASS  50-structure-not-started  texts 20/31 in place 20 · controls 11/11 · surfaces 5/5 · structure missing 0.0% extra 0.2% · states 2/2
+      · allowed: control in another state: "Start Design" is enabled, board disabled — kept enabled: moving on from a step that is not started is existing behaviour pinned by the shell tests
+PASS  51-structure-proposal  texts 33/45 in place 33 · controls 14/14 · surfaces 8/8 · structure missing 0.2% extra 3.8% · states 2/2 · components 4/4
+      · allowed: control in another state: "Start Design" is enabled, board disabled — kept enabled: moving on from a step that is not started is existing behaviour pinned by the shell tests
+PASS  53-structure-pal-unavailable  texts 36/48 in place 36 · controls 25/25 · surfaces 15/15 · structure missing 0.2% extra 1.6% · states 2/2 · components 4/4
+PASS  60-design-not-started  texts 25/34 in place 25 · controls 11/11 · surfaces 8/8 · structure missing 0.1% extra 0.1% · states 2/2
+      · allowed: control in another state: "Build Prototype" is enabled, board disabled — kept enabled: moving on from a step that is not started is existing behaviour pinned by the shell tests
+PASS  70-preview-not-started  texts 23/30 in place 23 · controls 12/12 · surfaces 5/5 · structure missing 0.0% extra 0.2% · states 1/1
+      · allowed: control in another state: "Prepare Export" is enabled, board disabled — kept enabled: moving on from a step that is not started is existing behaviour pinned by the shell tests
+PASS  52-structure-canvas  texts 33/42 in place 33 · controls 24/24 · surfaces 13/13 · structure missing 0.2% extra 2.0% · states 4/4 · components 4/4
+PASS  61-design-editor  texts 55/70 in place 55 · controls 28/28 · surfaces 21/21 · structure missing 0.3% extra 0.0% · states 3/3
+      · allowed: text missing: "250" @1000,307 — Y is where the seeded design puts the button (336); the board’s screen is laid out more tightly
+PASS  62-design-focus-multiselect  texts 33/39 in place 33 · controls 22/22 · surfaces 9/9 · structure missing 0.0% extra 0.2% · states 4/4
+PASS  71-preview-live  texts 23/26 in place 23 · controls 14/14 · surfaces 7/7 · structure missing 0.3% extra 0.6% · states 2/2
+PASS  72-preview-code  texts 40/44 in place 36 · controls 14/14 · surfaces 12/12 · structure missing 1.5% extra 0.8% · states 4/4
+      · allowed: text out of place: "index.html" by 0,29.1 — root files are listed in the order the generated project holds them
+      · allowed: text out of place: "package.json" by 0,-28.9 — root files are listed in the order the generated project holds them
+      · allowed: text out of place: "README.md" by 0,29.1 — root files are listed in the order the generated project holds them
+      · allowed: text out of place: ".gitignore" by 0,-28.9 — root files are listed in the order the generated project holds them
+PASS  80-export-prepare  texts 42/58 in place 42 · controls 15/15 · surfaces 14/14 · structure missing 0.0% extra 0.2% · states 2/2
+PASS  81-export-ready  texts 64/79 in place 62 · controls 14/14 · surfaces 8/8 · structure missing 0.2% extra 0.2% · states 2/2
+      · allowed: text out of place: "index.html" by 1,26.9 — file order comes from the generated project
+      · allowed: text out of place: "package.json" by 1,-27.1 — file order comes from the generated project
+      · allowed: text set differently: "App.tsx" (weight 400≠600, colour rgb(191, 183, 171)≠#eee8de) [in a data region] — the board shows a selected manifest row; the manifest is a read-only list
+PASS  23-entry-opening  texts 1/2 in place 1 · controls 1/1 · surfaces 2/2 · structure missing 0.0% extra 0.0% · states 1/1
+PASS  24-entry-open-failed  texts 3/6 in place 3 · controls 3/3 · surfaces 2/2 · structure missing 0.0% extra 0.0% · states 1/1
+PASS  82-export-saved  texts 24/32 in place 24 · controls 14/14 · surfaces 5/5 · structure missing 0.3% extra 0.4% · states 2/2
+PASS  20-entry-sign-in  texts 12/14 in place 12 · controls 3/3 · surfaces 5/5 · structure missing 0.0% extra 0.1% · states 2/2
+PASS  21-entry-create-account  texts 16/18 in place 16 · controls 3/3 · surfaces 8/8 · structure missing 0.0% extra 0.1% · states 1/1
+PASS  22-entry-account-security  texts 5/6 in place 5 · controls 2/2 · surfaces 2/2 · structure missing 0.2% extra 1.5% · states 1/1
+PASS  91-narrow-plan  texts 13/26 in place 13 · controls 4/4 · surfaces 5/5 · structure missing 0.3% extra 1.8% · states 2/2
+      · allowed: structure extra: region 144,880,112,48 (20 tiles) — the app draws something the board does not — Review plan stays in the narrow stage bar: it is the only way to save the plan on a phone
+PASS  92-narrow-pal-sheet  texts 7/9 in place 7 · controls 1/1 · surfaces 3/3 · structure missing 0.2% extra 0.5% · states 1/1
+      · allowed: text missing: "Ask Product Pal…" @34,822 — once a line is written the Plan composer names its subject, "Ask about the plan…", as board 43 does
+PASS  90-narrow-projects  texts 19/29 in place 19 · controls 6/6 · surfaces 4/4 · structure missing 0.1% extra 0.1% · states 1/1
+PASS  93-medium-structure  texts 10/13 in place 10 · controls 21/21 · surfaces 4/4 · structure missing 1.0% extra 0.7% · states 2/2 · components 4/4
+
+35 of 35 boards pass fidelity · 0 fail · 0 could not be reproduced · 0 not run
