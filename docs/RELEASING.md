@@ -1,0 +1,36 @@
+# Release operations
+
+Vibe Product Pal uses the same Atelier application on Vercel and in the Windows desktop package. Build both from the commit tagged for the release. The GitHub release lists the public web URL, the Windows download, and the artifact checksums.
+
+## Hosted configuration
+
+Link the existing Vercel project to the release checkout. Its root directory is `apps/web` and its Node.js version is 24. Supply these settings through Vercel environment variables. Keep secret values in the platform's secret store.
+
+| Settings                                                                    | Purpose                                                                                                                                |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                              | Connection to the existing Neon database used by Better Auth and project storage.                                                      |
+| `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`                                     | Canonical public origin and session signing secret. Keep the secret stable across deployments.                                         |
+| `RESEND_API_KEY`, `AUTH_EMAIL_FROM`                                         | Transactional email credentials and verified sender for registration and account recovery.                                             |
+| `OPENCODE_API_KEY`, `VPP_EVE_PROVIDER`, `VPP_EVE_MODEL`, `VPP_EVE_BASE_URL` | Real Product Pal inference. The hosted provider is `opencode-go`.                                                                      |
+| `VPP_TOOL_CALLBACK_TOKEN`, `VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL`           | Authenticated calls from Eve to the application. Set the latter to `1` on Vercel so staged and live builds call their own application. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET`                                           | The Vercel project’s automation bypass used by Eve when the deployment is protected.                                                   |
+
+Vercel OIDC supplies identity for hosted prototype execution. See [the environment template](../.env.example) for development options, admission settings, and deployment-specific configuration.
+
+## Stage, qualify, and promote
+
+Set `VPP_PUBLIC_REGISTRATION=true` to enable verified public accounts. In private mode, the server checks `VPP_ALLOWED_EMAILS`. Hosted accounts can start up to 100 Product Pal turns per UTC day by default. Use `VPP_PRODUCT_PAL_DAILY_TURN_LIMIT` to configure that allowance.
+
+1. Check that GitHub CI passed on the exact release commit. Use a clean checkout and verify the linked Vercel project before running `vercel deploy --prod --skip-domain`.
+2. Verify the Vercel deployment's commit metadata and successful build. The production build runs the idempotent Neon migration command before compiling the application. Check the migration history table and confirm that Better Auth and the project schema are ready.
+3. Qualify the staged URL with disposable accounts and a benign project. Exercise account recovery, project ownership, Product Pal in all five arenas, approved changes, source edits, real Sandbox runs, and the exported project's build. Remove test projects and accounts after collecting results.
+4. Record the currently promoted deployment as the rollback target. Use `vercel promote <verified-deployment>` and check that the public URL serves the accepted build. Repeat sign-in, project readback, and a real Product Pal interaction on the public domain.
+5. Monitor Vercel runtime errors and request status, Neon compute and database errors, and the inference provider's usage dashboard. If you roll back with `vercel rollback <previous-deployment>`, verify the public URL again. A deployment rollback leaves applied database migrations in place.
+
+## Windows x64
+
+Run `pnpm install --frozen-lockfile` and `pnpm package` from a clean checkout on Windows with Node.js 24 and pnpm 9.15.4. The packaging script stages the application and Product Pal alongside Electron. Package the entire `apps/desktop/out/VibeProductPal-win32-x64/` directory as a ZIP and verify the extracted copy on a disposable Windows profile. Include the license and third-party notices with the distribution.
+
+Run the packaged journey, lifecycle checks and real provider qualification. Check the Authenticode status on the executable and report it in the release notes. Generate a SHA-256 digest of the final ZIP and publish it in `SHA256SUMS.txt` alongside the exact file tested.
+
+The desktop app reads OpenCode Go credentials from the current user's existing OpenCode login or `OPENCODE_API_KEY`. It also reads `.env` from the `VibeProductPal` folder in the user's Documents directory. Keep this file outside the distributable. Start the app again after changing the configuration.

@@ -26,7 +26,11 @@ import { Orbit } from '../product/components/atelier/Atelier';
  */
 export const LocalOwnerGate = () => <ProductEntry />;
 
-export const ProductionAuthGate = () => {
+export const ProductionAuthGate = ({
+  publicRegistration = false,
+}: {
+  publicRegistration?: boolean;
+}) => {
   const session = authClient.useSession();
   const [securityOpen, setSecurityOpen] = useState(false);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
@@ -52,7 +56,8 @@ export const ProductionAuthGate = () => {
       </main>
     );
 
-  if (session.data?.user === undefined || session.data.user === null) return <AuthScreen />;
+  if (session.data?.user === undefined || session.data.user === null)
+    return <AuthScreen publicRegistration={publicRegistration} />;
 
   return (
     <>
@@ -94,9 +99,13 @@ const DevelopmentEntry = () => {
   return forceAuthScreen ? <ProductionAuthGate /> : <DevelopmentAuthGate />;
 };
 
-export const AuthGate = () => {
+export const AuthGate = ({ publicRegistration = false }: { publicRegistration?: boolean }) => {
   // A host that supplies its own account never shows a hosted sign-in screen.
   const { suppliesLocalAccount } = usePlatformCapabilities();
   if (suppliesLocalAccount === true) return <LocalOwnerGate />;
-  return process.env.NODE_ENV === 'production' ? <ProductionAuthGate /> : <DevelopmentEntry />;
+  return process.env.NODE_ENV === 'production' ? (
+    <ProductionAuthGate publicRegistration={publicRegistration} />
+  ) : (
+    <DevelopmentEntry />
+  );
 };

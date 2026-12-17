@@ -52,7 +52,26 @@ jobs:
         run: pnpm test:parity
 
       - name: Responsive and accessibility
-        run: pnpm test:responsive
+        shell: pwsh
+        run: |
+          $web = Join-Path $env:GITHUB_WORKSPACE 'apps/web'
+          $server = Start-Process -FilePath node -ArgumentList @('node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', '3097') -WorkingDirectory $web -PassThru -WindowStyle Hidden
+          try {
+            $origin = 'http://127.0.0.1:3097'
+            $deadline = (Get-Date).AddMinutes(4)
+            do {
+              $server.Refresh()
+              if ($server.HasExited) { throw 'The web application exited during startup.' }
+              try { $status = (Invoke-WebRequest $origin -TimeoutSec 10).StatusCode } catch { $status = 0 }
+              if ($status -eq 200) { break }
+              Start-Sleep -Seconds 2
+            } while ((Get-Date) -lt $deadline)
+            if ($status -ne 200) { throw 'The web application did not become ready.' }
+            pnpm test:responsive $origin
+            if ($LASTEXITCODE -ne 0) { throw 'The responsive and accessibility gate failed.' }
+          } finally {
+            if (!$server.HasExited) { taskkill /PID $server.Id /T /F | Out-Null }
+          }
 
       - uses: actions/upload-artifact@v4
         if: always()

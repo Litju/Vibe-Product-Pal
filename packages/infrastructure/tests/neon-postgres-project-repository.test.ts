@@ -135,6 +135,9 @@ class FakeDatabase implements PostgresPool {
       const binding = this.bindings.get(String(values[0]));
       return result(binding === undefined ? [] : [binding]) as PostgresQueryResult<T>;
     }
+    if (normalized.includes('PG_ADVISORY_XACT_LOCK')) return result([]) as PostgresQueryResult<T>;
+    if (normalized.includes('VPP_PRODUCT_PAL_DAILY_ADMISSIONS'))
+      return result([{ admitted: true }]) as PostgresQueryResult<T>;
     if (normalized.includes('VPP_PRODUCT_PAL_TURN_LEASES')) {
       if (normalized.includes('INSERT INTO')) {
         const lease: TurnLeaseRow = {

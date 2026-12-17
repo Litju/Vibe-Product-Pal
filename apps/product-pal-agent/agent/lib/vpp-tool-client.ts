@@ -27,7 +27,14 @@ export const executeSemanticTool = async (
       revision: 2,
       changed: [{ id: 'fixture-target', summary: `${toolName} persisted` }],
     };
-  const endpoint = process.env.VPP_TOOL_CALLBACK_URL;
+  const deploymentHost = process.env.VERCEL_URL?.trim();
+  const endpoint =
+    process.env.VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL === '1' &&
+    process.env.VERCEL === '1' &&
+    deploymentHost !== undefined &&
+    /^[a-z0-9-]+\.vercel\.app$/iu.test(deploymentHost)
+      ? `https://${deploymentHost}/api/eve/tools`
+      : process.env.VPP_TOOL_CALLBACK_URL;
   const token = process.env.VPP_TOOL_CALLBACK_TOKEN;
   if (!endpoint || !token)
     return {
