@@ -151,6 +151,9 @@ const isFailure = (value: unknown): value is PrototypeApplicationFailure =>
   'success' in value &&
   (value as { readonly success?: unknown }).success === false;
 
+const replayKey = (input: PrototypeCommandContext, stage: 'working' | 'canonical'): string =>
+  JSON.stringify([input.projectId, input.idempotencyKey, stage]);
+
 const isBoundedContext = (input: PrototypeCommandContext): PrototypeApplicationFailure | null => {
   if (
     input.projectId.trim() === '' ||
@@ -276,7 +279,7 @@ export class PrototypeApplicationService {
     if (contextFailure !== null) return contextFailure;
     if (input.files.length === 0 || input.files.length > 20)
       return failure('INVALID_OPERATION', 'Prototype patch set is not bounded.');
-    const prior = this.idempotency.get(`${input.idempotencyKey}:working`);
+    const prior = this.idempotency.get(replayKey(input, 'working'));
     if (prior !== undefined)
       return prior as PrototypeApplicationResult<PrototypePatchWorkingTreeResult>;
     return this.withWorkspace(input, async (workspace) => {
@@ -323,7 +326,7 @@ export class PrototypeApplicationService {
         },
       });
       this.idempotency.set(
-        `${input.idempotencyKey}:working`,
+        replayKey(input, 'working'),
         result as PrototypeApplicationResult<ResultData>,
       );
       return result;
@@ -393,7 +396,7 @@ export class PrototypeApplicationService {
     return this.withWorkspace<PrototypePromotionResult | { readonly changed: false }>(
       input,
       async (workspace) => {
-        const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+        const prior = this.idempotency.get(replayKey(input, 'canonical'));
         if (prior !== undefined)
           return prior as PrototypeApplicationResult<PrototypePromotionResult>;
         const canonicalByPath = new Map(workspace.files.map((file) => [file.path, file.content]));
@@ -433,7 +436,7 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
     const contextFailure = isBoundedContext(input) ?? userAuthority(input);
     if (contextFailure !== null) return contextFailure;
-    const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+    const prior = this.idempotency.get(replayKey(input, 'canonical'));
     if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
     return this.withProjectLock(input.projectId, async () => {
       const workspace = await this.loadWorkspace(input);
@@ -455,9 +458,56 @@ export class PrototypeApplicationService {
     });
   }
 
+  /**
+   * Commits a prepared proposal after an authenticated editor explicitly clicks Apply.
+   * The proposal is checked against current canonical revisions and file hashes; the browser
+   * approval does not need to recreate the sandbox session that originally produced it.
+   */
+  public async approvePrototypeDiff(
+    input: PrototypePromotionCommand,
+  ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
+    const contextFailure = isBoundedContext(input) ?? userAuthority(input);
+    if (contextFailure !== null) return contextFailure;
+    const promotion = input.promotion;
+    if (
+      !promotion ||
+      promotion.projectId !== input.projectId ||
+      typeof promotion.sandboxSessionId !== 'string' ||
+      promotion.sandboxSessionId.trim() === '' ||
+      !promotion.diff ||
+      !Array.isArray(promotion.diff.files) ||
+      promotion.diff.sandboxSessionId !== promotion.sandboxSessionId ||
+      promotion.diff.files.length < 1 ||
+      promotion.diff.files.length > 20 ||
+      !Number.isSafeInteger(promotion.baseCanonicalRevision) ||
+      !Number.isSafeInteger(promotion.baseWorkingRevision) ||
+      typeof promotion.baseWorkspaceFingerprint !== 'string'
+    )
+      return failure('INVALID_OPERATION', 'The approved Prototype proposal is malformed.');
+    const prior = this.idempotency.get(replayKey(input, 'canonical'));
+    if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
+    return this.withProjectLock(input.projectId, async () => {
+      const base = await this.loadCanonicalWorkspace(input);
+      if (isFailure(base)) return base;
+      if (
+        promotion.baseWorkingRevision !== base.workingRevision ||
+        promotion.baseCanonicalRevision !== base.canonicalRevision ||
+        promotion.baseWorkspaceFingerprint !== base.workspaceFingerprint ||
+        promotion.diff.baseCanonicalRevision !== promotion.baseCanonicalRevision ||
+        promotion.diff.baseWorkspaceFingerprint !== promotion.baseWorkspaceFingerprint
+      )
+        return failure('STALE_REVISION', 'Prototype promotion targets a stale source base.');
+      const workspace: PromotionWorkspace = {
+        ...base,
+        sandboxSessionId: promotion.sandboxSessionId,
+      };
+      return this.commitSourceDiff(input, workspace, promotion.diff);
+    });
+  }
+
   private async commitSourceDiff(
     input: PrototypeCommandContext,
-    workspace: Workspace,
+    workspace: PromotionWorkspace,
     diff: SandboxWorkingTreeDiff,
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
     let promoted: readonly CanonicalSourceFile[];
@@ -522,7 +572,7 @@ export class PrototypeApplicationService {
         workingRevision: edited.value.project.arenas.Product.workingRevision,
         workspaceFingerprint: promotedFingerprint,
         files: promoted,
-      },
+      } satisfies PrototypeWorkspaceView,
       {
         canonical: true as const,
         promotedFiles: promoted,
@@ -531,10 +581,11 @@ export class PrototypeApplicationService {
       },
     );
     this.idempotency.set(
-      `${input.idempotencyKey}:canonical`,
+      replayKey(input, 'canonical'),
       result as PrototypeApplicationResult<ResultData>,
     );
     try {
+      if (workspace.sandbox === undefined) return result;
       await this.execution.syncCanonicalWorkspace({
         sandbox: workspace.sandbox,
         projectId: input.projectId,
@@ -588,6 +639,48 @@ export class PrototypeApplicationService {
   private async loadWorkspace(
     input: PrototypeCommandContext,
   ): Promise<Workspace | PrototypeApplicationFailure> {
+    const base = await this.loadCanonicalWorkspace(input);
+    if (isFailure(base)) return base;
+    let sandbox;
+    try {
+      sandbox = await this.execution.ensurePrototypeSession({
+        projectId: input.projectId,
+        sessionId: input.sessionId,
+      });
+      if (sandbox.projectId !== input.projectId || sandbox.sessionId !== input.sessionId)
+        return failure('CONFLICT', 'Prototype sandbox identity does not match the command.');
+      if (
+        sandbox.canonicalRevision !== base.canonicalRevision ||
+        sandbox.workspaceFingerprint !== base.workspaceFingerprint
+      )
+        await this.execution.syncCanonicalWorkspace({
+          sandbox,
+          projectId: input.projectId,
+          canonicalRevision: base.canonicalRevision,
+          workspaceFingerprint: base.workspaceFingerprint,
+          files: base.files,
+        });
+      if (
+        sandbox.canonicalRevision !== base.canonicalRevision ||
+        sandbox.workspaceFingerprint !== base.workspaceFingerprint
+      )
+        return failure('SANDBOX_UNAVAILABLE', 'Prototype sandbox synchronization failed closed.');
+    } catch (caught) {
+      return failure(
+        'SANDBOX_UNAVAILABLE',
+        caught instanceof Error ? caught.message : 'Prototype sandbox is unavailable.',
+      );
+    }
+    return {
+      ...base,
+      sandbox,
+      sandboxSessionId: sandbox.id,
+    };
+  }
+
+  private async loadCanonicalWorkspace(
+    input: PrototypeCommandContext,
+  ): Promise<CanonicalWorkspace | PrototypeApplicationFailure> {
     const loaded = await this.canonical.read(input.projectId);
     if (!loaded.ok) return failure('PERSISTENCE_FAILED', loaded.error.message);
     if (loaded.value === null) return failure('PROJECT_NOT_FOUND', 'The project does not exist.');
@@ -599,50 +692,17 @@ export class PrototypeApplicationService {
       return failure('STALE_REVISION', 'The Prototype command targets a stale working revision.');
     const parsed = productSource(record, input.projectId);
     if (isFailure(parsed)) return parsed;
-    const workspaceFingerprint = workspaceFingerprintFor(parsed.files);
-    let sandbox;
-    try {
-      sandbox = await this.execution.ensurePrototypeSession({
-        projectId: input.projectId,
-        sessionId: input.sessionId,
-      });
-      if (sandbox.projectId !== input.projectId || sandbox.sessionId !== input.sessionId)
-        return failure('CONFLICT', 'Prototype sandbox identity does not match the command.');
-      if (
-        sandbox.canonicalRevision !== record.project.revision ||
-        sandbox.workspaceFingerprint !== workspaceFingerprint
-      )
-        await this.execution.syncCanonicalWorkspace({
-          sandbox,
-          projectId: input.projectId,
-          canonicalRevision: record.project.revision,
-          workspaceFingerprint,
-          files: parsed.files,
-        });
-      if (
-        sandbox.canonicalRevision !== record.project.revision ||
-        sandbox.workspaceFingerprint !== workspaceFingerprint
-      )
-        return failure('SANDBOX_UNAVAILABLE', 'Prototype sandbox synchronization failed closed.');
-    } catch (caught) {
-      return failure(
-        'SANDBOX_UNAVAILABLE',
-        caught instanceof Error ? caught.message : 'Prototype sandbox is unavailable.',
-      );
-    }
     return {
       record,
       artifact: parsed.artifact,
       files: parsed.files,
-      sandbox,
-      sandboxSessionId: sandbox.id,
       canonicalRevision: record.project.revision,
       workingRevision: product.workingRevision,
-      workspaceFingerprint,
+      workspaceFingerprint: workspaceFingerprintFor(parsed.files),
     };
   }
 
-  private success<T>(workspace: Workspace, data: T): PrototypeApplicationSuccess<T> {
+  private success<T>(workspace: PrototypeWorkspaceView, data: T): PrototypeApplicationSuccess<T> {
     return {
       success: true,
       canonicalRevision: workspace.canonicalRevision,
@@ -669,8 +729,17 @@ export class PrototypeApplicationService {
   }
 }
 
-interface Workspace extends PrototypeWorkspaceView {
+interface CanonicalWorkspace extends Omit<PrototypeWorkspaceView, 'sandboxSessionId'> {
   readonly record: CanonicalProjectRecord;
   readonly artifact: ProductPrototypeArtifactV1;
+}
+
+interface Workspace extends CanonicalWorkspace {
+  readonly sandboxSessionId: string;
   readonly sandbox: Awaited<ReturnType<ExecutionSandboxPort['ensurePrototypeSession']>>;
+}
+
+interface PromotionWorkspace extends CanonicalWorkspace {
+  readonly sandboxSessionId: string;
+  readonly sandbox?: Awaited<ReturnType<ExecutionSandboxPort['ensurePrototypeSession']>>;
 }

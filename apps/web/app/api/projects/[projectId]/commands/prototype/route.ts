@@ -153,7 +153,7 @@ export async function POST(
     }
     if (action === 'promote' && isRecord(body.promotion))
       return mutationResponse(
-        await prototypeApplicationService.promotePrototypeDiff({
+        await prototypeApplicationService.approvePrototypeDiff({
           ...command,
           promotion: body.promotion as never,
         }),

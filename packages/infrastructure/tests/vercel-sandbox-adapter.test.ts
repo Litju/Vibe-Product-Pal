@@ -88,7 +88,7 @@ class FakeMachine implements RemoteSandboxMachine {
     this.policies.push(policy);
   }
   public domain(port: number) {
-    return `sandbox.example.test:${port}`;
+    return `https://sandbox.example.test:${port}`;
   }
   public async stop() {
     this.stopped = true;
@@ -229,6 +229,9 @@ describe('RemoteProductionSandboxBackend', () => {
         action: 'start',
       }),
     ).toEqual({ status: 'running', url: 'https://sandbox.example.test:4173' });
+    expect(factory.machines[0]!.commands.at(-1)).toMatchObject({
+      env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: 'sandbox.example.test' },
+    });
     expect((await backend.readDiagnostics({ sandbox, limit: 20 })).status).toBe('running');
     expect(JSON.stringify(factory.inputs)).not.toContain('secret');
   });
