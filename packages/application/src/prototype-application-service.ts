@@ -151,6 +151,9 @@ const isFailure = (value: unknown): value is PrototypeApplicationFailure =>
   'success' in value &&
   (value as { readonly success?: unknown }).success === false;
 
+const replayKey = (input: PrototypeCommandContext, stage: 'working' | 'canonical'): string =>
+  JSON.stringify([input.projectId, input.idempotencyKey, stage]);
+
 const isBoundedContext = (input: PrototypeCommandContext): PrototypeApplicationFailure | null => {
   if (
     input.projectId.trim() === '' ||
@@ -276,7 +279,7 @@ export class PrototypeApplicationService {
     if (contextFailure !== null) return contextFailure;
     if (input.files.length === 0 || input.files.length > 20)
       return failure('INVALID_OPERATION', 'Prototype patch set is not bounded.');
-    const prior = this.idempotency.get(`${input.idempotencyKey}:working`);
+    const prior = this.idempotency.get(replayKey(input, 'working'));
     if (prior !== undefined)
       return prior as PrototypeApplicationResult<PrototypePatchWorkingTreeResult>;
     return this.withWorkspace(input, async (workspace) => {
@@ -323,7 +326,7 @@ export class PrototypeApplicationService {
         },
       });
       this.idempotency.set(
-        `${input.idempotencyKey}:working`,
+        replayKey(input, 'working'),
         result as PrototypeApplicationResult<ResultData>,
       );
       return result;
@@ -393,7 +396,7 @@ export class PrototypeApplicationService {
     return this.withWorkspace<PrototypePromotionResult | { readonly changed: false }>(
       input,
       async (workspace) => {
-        const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+        const prior = this.idempotency.get(replayKey(input, 'canonical'));
         if (prior !== undefined)
           return prior as PrototypeApplicationResult<PrototypePromotionResult>;
         const canonicalByPath = new Map(workspace.files.map((file) => [file.path, file.content]));
@@ -433,7 +436,7 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
     const contextFailure = isBoundedContext(input) ?? userAuthority(input);
     if (contextFailure !== null) return contextFailure;
-    const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+    const prior = this.idempotency.get(replayKey(input, 'canonical'));
     if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
     return this.withProjectLock(input.projectId, async () => {
       const workspace = await this.loadWorkspace(input);
@@ -481,7 +484,7 @@ export class PrototypeApplicationService {
       typeof promotion.baseWorkspaceFingerprint !== 'string'
     )
       return failure('INVALID_OPERATION', 'The approved Prototype proposal is malformed.');
-    const prior = this.idempotency.get(`${input.idempotencyKey}:canonical`);
+    const prior = this.idempotency.get(replayKey(input, 'canonical'));
     if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
     return this.withProjectLock(input.projectId, async () => {
       const base = await this.loadCanonicalWorkspace(input);
@@ -578,7 +581,7 @@ export class PrototypeApplicationService {
       },
     );
     this.idempotency.set(
-      `${input.idempotencyKey}:canonical`,
+      replayKey(input, 'canonical'),
       result as PrototypeApplicationResult<ResultData>,
     );
     try {

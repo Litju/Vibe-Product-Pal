@@ -350,6 +350,17 @@ describe('PrototypeApplicationService', () => {
       `${target.content}\n// approved\n`,
     );
     expect(execution.sandbox.sessionId).toBe('session-1');
+
+    const anotherProject = 'another-prototype-project';
+    const otherApproval = await service.approvePrototypeDiff({
+      ...context({ projectId: anotherProject, sessionId: 'web-prototype-session' }),
+      promotion: {
+        ...patched.data.promotion,
+        projectId: anotherProject,
+        diff: { ...patched.data.promotion.diff, projectId: anotherProject },
+      },
+    });
+    expect(otherApproval).toMatchObject({ success: false, error: { code: 'PERSISTENCE_FAILED' } });
   });
 
   it('rejects browser approval when the prepared proposal content hash was changed', async () => {
