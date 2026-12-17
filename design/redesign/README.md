@@ -1,8 +1,8 @@
 # Atelier — the VibeProductPal redesign
 
 A full redesign of every screen, component and state of VibeProductPal, delivered
-as standalone SVG boards. This folder is design only: nothing in `apps/` or
-`packages/` has changed.
+as standalone SVG boards. The [shared web and Electron studio](../../apps/web/src/product) implements these boards.
+The [UI verification harness](../../tools/ui-verify/README.md) compares running states against them.
 
 - **Browse:** open [`index.html`](index.html) — a gallery of every board.
 - **Any board on its own:** open a file in [`svg/`](svg/). Each SVG embeds the

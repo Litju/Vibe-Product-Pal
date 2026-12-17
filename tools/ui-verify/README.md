@@ -20,7 +20,9 @@ export CHROME_PATH=/path/to/chromium
 
 `VPP_ORIGIN` overrides `http://localhost:3000`. Every script seeds its own
 projects through the canonical API with the development identity, so the dev
-server's in-memory store is all it needs.
+server's in-memory store is all it needs. Use a dedicated development server
+for each run. The Projects scenarios clear the project list while building
+their fixtures.
 
 ## Outcomes and exit codes
 
@@ -52,7 +54,7 @@ node --test tools/ui-verify/runner.test.mjs
 | Script             | What it does |
 | ------------------ | ------------ |
 | `compare.mjs`      | For each board: reproduces the board's state in the app at the board's size, renders the SVG, runs the fidelity engine (`fidelity.mjs`) and prints `PASS`/`FAIL` per board with every finding and every allowed deviation with its reason. Each scenario proves it reached its state (every click waits for its control to be enabled, every step waits for its result — no fixed sleeps gate a state) before anything is captured; one that cannot is an `ERROR`. Writes `out/compare/<board>.png` (app \| design), `-overlay.png` and `-heat.png`. `node compare.mjs '^(52\|61)'` filters boards by regex. `VIEWPORT=390x844 node compare.mjs` reproduces every state at another size and judges what is wrong at any size (text cut without an ellipsis, collisions, escapes, page errors). |
-| `interactions.mjs` | Interaction checks in a real browser: tab order and focus rings, menus, dialogs, the journey stepper, writing/saving a plan line, review and save, the composer, folding Product Pal, canvas search and selection, design nudging and typed inspector values (Enter commits, Escape reverts), **source editing** (autosave after a quiet pause, Ctrl/Cmd+S saves at once, changed-tab mark, a style edit repaints the preview), Run checks on a built prototype, a type error reported per file with code and line, Save preview → Prepare Export → Export writing the edited file plus `SHA256SUMS` (through a stubbed File System Access picker), the medium drawer, the narrow sheet's focus trap and the narrow ask bar never covering content. Known backend defects are listed with a signature and required steps (see Outcomes). `node interactions.mjs 'source'` filters checks by name. |
+| `interactions.mjs` | Interaction checks in a real browser: tab order and focus rings, menus, dialogs, the journey stepper, writing/saving a plan line, review and save, the composer, folding Product Pal, canvas search and selection, design nudging and typed inspector values (Enter commits, Escape reverts), **source editing** (autosave after a quiet pause, Ctrl/Cmd+S saves at once, changed-tab mark, a style edit repaints the preview), Run checks on a built prototype, a type error reported per file with code and line, Save preview → Prepare Export → Export writing the edited file plus `SHA256SUMS` (through a stubbed File System Access picker), the medium drawer, the narrow sheet's focus trap and the narrow ask bar never covering content. The post-check editing regression requires the persisted file to contain the new text. `node interactions.mjs 'source'` filters checks by name. |
 | `selftest.mjs`     | Checks the checks. Each case breaks something on purpose — injected CSS, an injected server fault (`FAULT`), a simulated network failure (`SIMULATE_FETCH_FAILURE`), a dead server — and asserts the exit code, the finding printed, and what must not be printed (e.g. `DEFECT` for an unrelated failure). |
 | `runner.mjs`       | The outcome rules above, shared by the interaction checks. |
 | `responsive.mjs`   | Every surface at 1440 / 1280 / 1024 / 768 / 390 with an overflow audit, screenshots in `out/responsive/`. Exploratory only — the strict gate is the repository's script below. |
