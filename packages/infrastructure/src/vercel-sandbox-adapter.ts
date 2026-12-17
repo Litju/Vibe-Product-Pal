@@ -19,6 +19,7 @@ import type {
 } from '@vibeproductpal/application';
 
 const ROOT = '/vercel/sandbox/workspace';
+const PACKAGE_MANAGER_OUTPUT = '/vercel/sandbox/workspace-pnpm-output';
 const COMMAND_TIMEOUT = 120_000;
 const INSTALL_TIMEOUT = 300_000;
 const MAX_OUTPUT = 64 * 1024;
@@ -239,6 +240,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       throw new Error('Remote sandbox contains duplicate paths.');
     if (workspaceFingerprintFor(input.files) !== input.workspaceFingerprint)
       throw new Error('Remote sandbox workspace fingerprint is invalid.');
+    await state.machine.remove(PACKAGE_MANAGER_OUTPUT);
     await state.machine.remove(ROOT);
     await state.machine.mkdir(ROOT);
     await state.machine.writeFiles(
@@ -272,17 +274,24 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     if (!/^[A-Za-z0-9:_-]+$/u.test(script)) throw new Error('Remote package script is invalid.');
     const installing =
       input.task.task === 'install_dependencies' || input.task.task === 'lock_dependencies';
+    const projectLockfile =
+      installing &&
+      (state.base.has('pnpm-lock.yaml') ||
+        (await state.machine.readFile(posix.join(ROOT, 'pnpm-lock.yaml'))) !== null);
+    if (installing && !projectLockfile) await state.machine.mkdir(PACKAGE_MANAGER_OUTPUT);
     if (installing) await state.machine.updateNetworkPolicy(INSTALL_NETWORK);
     try {
+      const installArgs = [
+        'install',
+        input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
+        '--ignore-scripts',
+        ...(!projectLockfile
+          ? [`--lockfile-dir=${posix.relative(ROOT, PACKAGE_MANAGER_OUTPUT)}`]
+          : []),
+      ];
       const command = await state.machine.run({
         cmd: 'pnpm',
-        args: installing
-          ? [
-              'install',
-              input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
-              '--ignore-scripts',
-            ]
-          : ['run', script],
+        args: installing ? installArgs : ['run', script],
         cwd: ROOT,
         timeoutMs: installing ? INSTALL_TIMEOUT : COMMAND_TIMEOUT,
       });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import { workspaceFingerprintFor, type CanonicalSourceFile } from '@vibeproductpal/application';
 import {
   RemoteProductionSandboxBackend,
@@ -30,6 +31,8 @@ class FakeMachine implements RemoteSandboxMachine {
   public readonly cwd = '/vercel/sandbox';
   public readonly stored = new Map<string, string>();
   public readonly policies: unknown[] = ['deny-all'];
+  public readonly commands: Parameters<RemoteSandboxMachine['run']>[0][] = [];
+  public readonly directories: string[] = [];
   public stopped = false;
   public constructor(public readonly id: string) {}
   public async writeFiles(entries: readonly { readonly path: string; readonly content: string }[]) {
@@ -42,7 +45,9 @@ class FakeMachine implements RemoteSandboxMachine {
     for (const key of [...this.stored.keys()])
       if (key === path || key.startsWith(`${path}/`)) this.stored.delete(key);
   }
-  public async mkdir() {}
+  public async mkdir(path: string) {
+    this.directories.push(path);
+  }
   public async run(input: {
     readonly cmd: string;
     readonly args: readonly string[];
@@ -50,6 +55,12 @@ class FakeMachine implements RemoteSandboxMachine {
     readonly timeoutMs: number;
     readonly detached?: boolean;
   }) {
+    this.commands.push(input);
+    const lockDir = input.args.find((argument) => argument.startsWith('--lockfile-dir='));
+    if (input.cmd === 'pnpm' && input.args[0] === 'install' && lockDir !== undefined) {
+      const directory = posix.resolve(input.cwd, lockDir.slice('--lockfile-dir='.length));
+      this.stored.set(posix.join(directory, 'pnpm-lock.yaml'), 'lockfileVersion: "9.0"\n');
+    }
     const relativeFiles = [...this.stored.keys()]
       .filter(
         (path) => path.startsWith(`${input.cwd}/`) && !path.endsWith('.vpp-sandbox-binding.json'),
@@ -194,6 +205,10 @@ describe('RemoteProductionSandboxBackend', () => {
         })
       ).ok,
     ).toBe(true);
+    const canonicalInstall = factory.machines[0]!.commands.find(
+      ({ cmd, args }) => cmd === 'pnpm' && args[0] === 'install',
+    );
+    expect(canonicalInstall?.args).not.toContain('--lockfile-dir=../workspace-pnpm-output');
     expect(factory.machines[0]!.policies.at(-1)).toBe('deny-all');
     for (const task of ['typecheck', 'test', 'build'] as const)
       expect(
@@ -216,6 +231,93 @@ describe('RemoteProductionSandboxBackend', () => {
     ).toEqual({ status: 'running', url: 'https://sandbox.example.test:4173' });
     expect((await backend.readDiagnostics({ sandbox, limit: 20 })).status).toBe('running');
     expect(JSON.stringify(factory.inputs)).not.toContain('secret');
+  });
+
+  it('keeps generated pnpm locks outside the source diff and clears them on canonical sync', async () => {
+    const factory = new FakeFactory();
+    const backend = new RemoteProductionSandboxBackend(factory);
+    const canonical = files().filter(({ path }) => path !== 'pnpm-lock.yaml');
+    const fingerprint = workspaceFingerprintFor(canonical);
+    const sandbox = await backend.ensurePrototypeSession({
+      projectId: 'project-generated-lock',
+      sessionId: 'generated-lock',
+    });
+    const revision = { sandbox, canonicalRevision: 1, workspaceFingerprint: fingerprint };
+    await backend.syncCanonicalWorkspace({
+      ...revision,
+      projectId: sandbox.projectId,
+      files: canonical,
+    });
+
+    for (const task of ['lock_dependencies', 'install_dependencies'] as const)
+      expect((await backend.executeTask({ ...revision, task: { task } })).ok).toBe(true);
+
+    const machine = factory.machines[0]!;
+    const packageInstalls = machine.commands.filter(
+      ({ cmd, args }) => cmd === 'pnpm' && args[0] === 'install',
+    );
+    expect(packageInstalls).toHaveLength(2);
+    for (const command of packageInstalls)
+      expect(command.args).toContain('--lockfile-dir=../workspace-pnpm-output');
+    expect(machine.directories).toContain('/vercel/sandbox/workspace-pnpm-output');
+    expect(machine.stored.get('/vercel/sandbox/workspace-pnpm-output/pnpm-lock.yaml')).toBe(
+      'lockfileVersion: "9.0"\n',
+    );
+
+    const source = canonical.find(({ path }) => path === 'src/App.tsx')!;
+    const replacement = source.content.replace('base', 'updated');
+    await backend.editWorkingTree({
+      ...revision,
+      edits: [{ path: source.path, expectedSha256: sha(source.content), content: replacement }],
+    });
+    const diff = await backend.extractWorkingTreeDiff(revision);
+    expect(diff.files.map(({ path, content }) => ({ path, content }))).toEqual([
+      { path: source.path, content: replacement },
+    ]);
+
+    await backend.syncCanonicalWorkspace({
+      ...revision,
+      projectId: sandbox.projectId,
+      files: canonical,
+    });
+    expect(machine.stored.has('/vercel/sandbox/workspace-pnpm-output/pnpm-lock.yaml')).toBe(false);
+  });
+
+  it('preserves a lockfile generated inside the working tree and lets pnpm use it', async () => {
+    const factory = new FakeFactory();
+    const backend = new RemoteProductionSandboxBackend(factory);
+    const canonical = files().filter(({ path }) => path !== 'pnpm-lock.yaml');
+    const fingerprint = workspaceFingerprintFor(canonical);
+    const sandbox = await backend.ensurePrototypeSession({
+      projectId: 'project-user-lock',
+      sessionId: 'user-lock',
+    });
+    const revision = { sandbox, canonicalRevision: 2, workspaceFingerprint: fingerprint };
+    await backend.syncCanonicalWorkspace({
+      ...revision,
+      projectId: sandbox.projectId,
+      files: canonical,
+    });
+    await backend.editWorkingTree({
+      ...revision,
+      edits: [{ path: 'pnpm-lock.yaml', expectedSha256: null, content: 'user lock\n' }],
+    });
+
+    expect(
+      (
+        await backend.executeTask({
+          ...revision,
+          task: { task: 'install_dependencies' },
+        })
+      ).ok,
+    ).toBe(true);
+    const machine = factory.machines[0]!;
+    const install = machine.commands.find(
+      ({ cmd, args }) => cmd === 'pnpm' && args[0] === 'install',
+    );
+    expect(install?.args).not.toContain('--lockfile-dir=../workspace-pnpm-output');
+    expect(machine.directories).not.toContain('/vercel/sandbox/workspace-pnpm-output');
+    expect(machine.stored.get('/vercel/sandbox/workspace/pnpm-lock.yaml')).toBe('user lock\n');
   });
 
   it('uses a distinct fresh deny-by-default Export clean-room and destroys it after reproducible checks', async () => {
