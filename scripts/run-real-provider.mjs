@@ -985,6 +985,8 @@ try {
   chrome = await puppeteer.launch({
     executablePath: chromeExecutable(),
     headless: 'new',
+    pipe: true,
+    timeout: 90_000,
     args: ['--no-sandbox'],
   });
   const webPage = await chrome.newPage();

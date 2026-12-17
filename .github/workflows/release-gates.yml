@@ -43,6 +43,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Package
+        id: package
         run: pnpm package
 
       - name: Packaged desktop end-to-end
@@ -52,6 +53,7 @@ jobs:
         run: pnpm test:parity
 
       - name: Responsive and accessibility
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         run: |
           $web = Join-Path $env:GITHUB_WORKSPACE 'apps/web'
