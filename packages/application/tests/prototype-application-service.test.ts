@@ -326,6 +326,60 @@ describe('PrototypeApplicationService', () => {
     expect(repository.persistCount).toBe(writesAfterPromotion);
   });
 
+  it('accepts explicit browser approval of the exact prepared diff without recreating its sandbox session', async () => {
+    const { repository, service, execution } = await createFixture();
+    const source = repository.record!.project.arenas.Product.workingState!.payload as unknown as {
+      source: { files: readonly { path: string; content: string }[] };
+    };
+    const target = source.source.files.find(({ path }) => path === 'src/App.tsx')!;
+    const patched = await service.patchPrototypeWorkingTree({
+      ...context({ authority: { classification: 'agent-initiated' } }),
+      files: [{ path: target.path, patch: `${target.content}\n// approved\n` }],
+    });
+    if (!patched.success) throw new Error(patched.error.message);
+
+    const approved = await service.approvePrototypeDiff({
+      ...context({ sessionId: 'web-prototype-session', commandId: 'browser-approval' }),
+      promotion: patched.data.promotion,
+    });
+    expect(approved).toMatchObject({ success: true, canonicalRevision: 2, workingRevision: 2 });
+    const committedSource = repository.record?.project.arenas.Product.workingState?.payload as {
+      source: { files: readonly { path: string; content: string }[] };
+    };
+    expect(committedSource.source.files.find(({ path }) => path === target.path)?.content).toBe(
+      `${target.content}\n// approved\n`,
+    );
+    expect(execution.sandbox.sessionId).toBe('session-1');
+  });
+
+  it('rejects browser approval when the prepared proposal content hash was changed', async () => {
+    const { repository, service } = await createFixture();
+    const source = repository.record!.project.arenas.Product.workingState!.payload as unknown as {
+      source: { files: readonly { path: string; content: string }[] };
+    };
+    const target = source.source.files.find(({ path }) => path === 'src/App.tsx')!;
+    const patched = await service.patchPrototypeWorkingTree({
+      ...context({ authority: { classification: 'agent-initiated' } }),
+      files: [{ path: target.path, patch: `${target.content}\n// approved\n` }],
+    });
+    if (!patched.success) throw new Error(patched.error.message);
+    const tampered = {
+      ...patched.data.promotion,
+      diff: {
+        ...patched.data.promotion.diff,
+        files: patched.data.promotion.diff.files.map((file) => ({
+          ...file,
+          currentSha256: 'sha256:tampered',
+        })),
+      },
+    };
+
+    expect(await service.approvePrototypeDiff({ ...context(), promotion: tampered })).toMatchObject(
+      { success: false, error: { code: 'INVALID_OPERATION' } },
+    );
+    expect(repository.persistCount).toBe(1);
+  });
+
   it('does not report canonical success when repository persistence fails', async () => {
     const { repository, service } = await createFixture();
     const source = repository.record!.project.arenas.Product.workingState!.payload as unknown as {

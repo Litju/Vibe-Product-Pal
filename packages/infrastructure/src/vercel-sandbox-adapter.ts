@@ -55,6 +55,7 @@ export interface RemoteSandboxMachine {
     readonly cwd: string;
     readonly timeoutMs: number;
     readonly detached?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
   }): Promise<RemoteCommandResult>;
   updateNetworkPolicy(policy: 'deny-all' | typeof INSTALL_NETWORK): Promise<void>;
   domain(port: number): string;
@@ -111,6 +112,7 @@ export const createVercelSandboxFactory = (
           cwd: command.cwd,
           detached: command.detached ?? false,
           timeoutMs: command.timeoutMs,
+          ...(command.env === undefined ? {} : { env: { ...command.env } }),
         });
         const boundedOutput = async (): Promise<string> => {
           if (command.detached !== true) return result.output('both');
@@ -454,14 +456,16 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     }
     state.preview = null;
     if (input.action === 'stop') return { status: 'stopped' };
+    const address = new URL(state.machine.domain(4173));
     state.preview = await state.machine.run({
       cmd: 'pnpm',
       args: ['run', 'dev', '--host', '0.0.0.0', '--port', '4173'],
       cwd: ROOT,
       timeoutMs: COMMAND_TIMEOUT,
       detached: true,
+      env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: address.hostname },
     });
-    return { status: 'running', url: `https://${state.machine.domain(4173)}` };
+    return { status: 'running', url: address.origin };
   }
 
   public async readDiagnostics(input: {
