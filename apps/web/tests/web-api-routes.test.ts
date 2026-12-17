@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
+import { workspaceFingerprintFor } from '@vibeproductpal/application';
 import { GET as getProject } from '../app/api/projects/[projectId]/route';
 import { GET as getWorkspace } from '../app/api/projects/[projectId]/workspace/[arena]/route';
 import { POST as postBrainstorm } from '../app/api/projects/[projectId]/commands/brainstorm/route';
@@ -315,6 +316,15 @@ describe('typed web API routes', () => {
     );
     expect(designCheckpoint.status).toBe(200);
     expect((await startArena('Product')).status).toBe(200);
+    const productWorkspace = await getWorkspace(
+      requestFor(`/api/projects/${projectId}/workspace/Product`),
+      workspaceParams('Product'),
+    );
+    const productBody = await productWorkspace.json();
+    expect(productBody.sourceFingerprint).toBe(
+      workspaceFingerprintFor(productBody.artifact.source.files),
+    );
+    expect(productBody.sourceFingerprint).not.toBe(productBody.workspaceFingerprint);
     const productCheckpoint = await postCheckpoint(
       requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'Product', advance: true }),
       projectParams(),

@@ -6,6 +6,7 @@ import {
   PrototypeApplicationService,
   SemanticApplicationService,
   canonicalProjectFingerprint,
+  workspaceFingerprintFor,
   type CanonicalProjectRecord,
   type EveSessionBinding,
   type EveSessionBindingRepository,
@@ -25,6 +26,7 @@ import {
   RemoteProductionSandboxBackend,
   type VercelSandboxCredentials,
 } from '@vibeproductpal/infrastructure/vercel-sandbox-adapter';
+import { parseProductPrototypeArtifact } from '@vibeproductpal/contracts';
 import { type Arena, type JsonValue } from '@vibeproductpal/domain';
 import { createWebBootstrapCanonicalRecord, isPristineWebProject } from './project-bootstrap';
 import { serverPlatform, webDevelopmentRepository } from './platform';
@@ -61,6 +63,7 @@ export interface WebWorkspaceResponse {
   readonly canonicalRevision: number;
   readonly workingRevision: number;
   readonly workspaceFingerprint: string;
+  readonly sourceFingerprint?: string;
   readonly artifact: JsonValue | null;
 }
 
@@ -234,13 +237,17 @@ export const workspaceFor = async (
 ): Promise<WebWorkspaceResponse> => {
   const record = await readWebProject(projectId);
   const area = record.project.arenas[arena];
+  const artifact = area.workingState?.payload ?? null;
+  const prototype = arena === 'Product' ? parseProductPrototypeArtifact(artifact) : null;
+  const files = prototype?.ok === true ? prototype.value.source?.files : undefined;
   return {
     project: record.project,
     arena,
     canonicalRevision: record.project.revision,
     workingRevision: area.workingRevision,
     workspaceFingerprint: canonicalProjectFingerprint(record),
-    artifact: area.workingState?.payload ?? null,
+    ...(files === undefined ? {} : { sourceFingerprint: workspaceFingerprintFor(files) }),
+    artifact,
   };
 };
 

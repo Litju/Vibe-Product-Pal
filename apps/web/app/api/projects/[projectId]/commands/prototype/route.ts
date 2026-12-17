@@ -130,7 +130,7 @@ export async function POST(
           ? { task: 'package_script' as const, name: body.name }
           : null;
       if (task === null) return badRequest('Prototype task is not supported.');
-      const expectedSourceFingerprint = requiredString(body, 'workspaceFingerprint');
+      const expectedSourceFingerprint = requiredString(body, 'expectedSourceFingerprint');
       if (body.requireCanonicalSource === true && expectedSourceFingerprint === null)
         return badRequest('App checks require a source fingerprint.');
       return mutationResponse(

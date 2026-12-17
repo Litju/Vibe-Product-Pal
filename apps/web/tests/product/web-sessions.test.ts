@@ -227,7 +227,7 @@ describe('real web arena command bridge', () => {
         task,
         requireCanonicalSource: true,
         expectedWorkingRevision: 1,
-        workspaceFingerprint: 'source-1',
+        expectedSourceFingerprint: 'source-1',
       })),
     );
     expect(await exportSession.materialize('Demo export', true)).toBe(true);
@@ -250,7 +250,8 @@ const productRecord = (
     arena: 'Product',
     canonicalRevision: revision,
     workingRevision: revision,
-    workspaceFingerprint: `source-${revision}`,
+    workspaceFingerprint: `workspace-${revision}`,
+    sourceFingerprint: `source-${revision}`,
     artifact: { source: { files } },
   }) as unknown as WebWorkspaceRecord;
 

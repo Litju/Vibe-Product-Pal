@@ -27,6 +27,7 @@ export interface WebWorkspaceRecord {
   readonly canonicalRevision: number;
   readonly workingRevision: number;
   readonly workspaceFingerprint: string;
+  readonly sourceFingerprint?: string;
   readonly artifact: JsonValue | null;
 }
 
@@ -889,7 +890,8 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         throw new Error('Save the app files before running checks.');
       generation = this.sourceGeneration;
       record = this.controller.get('Product');
-      if (record === null) throw new Error('The app source is unavailable.');
+      if (record?.sourceFingerprint === undefined)
+        throw new Error('The app source is unavailable.');
       for (const [task, fallback] of [
         ['lock_dependencies', 'The app dependencies could not be resolved.'],
         ['install_dependencies', 'The app dependencies could not be prepared.'],
@@ -900,12 +902,12 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           task,
           requireCanonicalSource: true,
           expectedWorkingRevision: record.workingRevision,
-          workspaceFingerprint: record.workspaceFingerprint,
+          expectedSourceFingerprint: record.sourceFingerprint,
         });
         if (task === 'typecheck' && result.ok) await this.controller.loadArena('Product');
         if (
           generation !== this.sourceGeneration ||
-          this.controller.get('Product')?.workspaceFingerprint !== record.workspaceFingerprint
+          this.controller.get('Product')?.sourceFingerprint !== record.sourceFingerprint
         ) {
           this.verification = 'stale';
           this.outcome = 'Source changed. Run checks again.';
@@ -938,12 +940,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           : 'The app checks could not run.';
     } finally {
       this.checkedSource =
-        record === null
+        record?.sourceFingerprint === undefined
           ? null
-          : {
-              generation,
-              fingerprint: record.workspaceFingerprint,
-            };
+          : { generation, fingerprint: record.sourceFingerprint };
       this.refreshFromAuthority();
     }
   };
@@ -1065,7 +1064,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         this.verification !== 'running' &&
         checked !== null &&
         (checked.generation !== this.sourceGeneration ||
-          checked.fingerprint !== record?.workspaceFingerprint)
+          checked.fingerprint !== record?.sourceFingerprint)
           ? 'stale'
           : this.verification;
       return {
