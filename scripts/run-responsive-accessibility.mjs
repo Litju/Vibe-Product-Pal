@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { seedJourneyProject } from './seed-journey-project.mjs';
+import { chromeExecutable } from './twin-parity.mjs';
 import {
   ARENA_SURFACES,
   AXE_SOURCE,
@@ -31,12 +32,6 @@ const repoRoot = resolve(here, '..');
 const artifactRoot = join(repoRoot, 'artifacts', 'responsive-accessibility');
 const origin = process.argv[2] ?? 'http://localhost:3000';
 const headers = { 'content-type': 'application/json', 'x-vpp-dev-identity': 'gate3-local' };
-
-const CHROME_CANDIDATES = [
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-  '/usr/bin/google-chrome',
-];
 
 const sleep = (ms) => new Promise((settle) => setTimeout(settle, ms));
 
@@ -134,10 +129,11 @@ const run = async () => {
   const projectId = await seedJourneyProject(origin, headers);
   process.stdout.write(`  seeded ${projectId}\n`);
 
-  const executablePath = process.env.CHROME_PATH ?? CHROME_CANDIDATES.find(Boolean);
   const browser = await puppeteer.launch({
-    executablePath,
+    executablePath: chromeExecutable(),
     headless: 'new',
+    pipe: true,
+    timeout: 90_000,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   const failures = [];

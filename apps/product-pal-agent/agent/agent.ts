@@ -1,8 +1,9 @@
-import { defineAgent } from 'eve';
+import { defineAgent, defineDynamic } from 'eve';
 import { mockModel } from 'eve/evals';
 import { createOpenAI } from '@ai-sdk/openai';
 import { appendFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { openCodeSessionHeaders } from './lib/opencode-session.js';
 
 const modelName = process.env.VPP_EVE_MODEL ?? 'gpt-5.6-luna';
 const providerId = process.env.VPP_EVE_PROVIDER ?? 'opencode-go';
@@ -330,60 +331,63 @@ const providerRequestTimeoutMs = (): number => {
   return Number.isFinite(configured) && configured > 0 ? configured : 120_000;
 };
 
-const openCodeGo = createOpenAI({
-  name: 'opencode-go',
-  baseURL: goResponsesBaseUrl,
-  apiKey: process.env.OPENCODE_API_KEY,
-  fetch: async (input, init) => {
-    const startedAt = performance.now();
-    const deadline = AbortSignal.timeout(providerRequestTimeoutMs());
-    // The caller's own cancellation still has to win; the deadline only adds a
-    // second way for the request to end.
-    const signal = init?.signal == null ? deadline : AbortSignal.any([init.signal, deadline]);
-    let requestInit = init === undefined ? { signal } : { ...init, signal };
-    let shape = emptyProviderRequestShape();
-    try {
-      if (typeof init?.body === 'string') {
-        const body = openCodeResponsesRequestBody(JSON.parse(init.body) as Record<string, any>);
-        if (Array.isArray(body.input)) {
-          for (const item of body.input) {
-            if (!isRecord(item) || !Array.isArray(item.content)) continue;
-            for (const part of item.content) {
-              if (isRecord(part) && part.type === 'input_image' && part.detail === undefined)
-                part.detail = 'auto';
+const createOpenCodeGoModel = (sessionId?: string) => {
+  const openCodeGo = createOpenAI({
+    name: 'opencode-go',
+    baseURL: goResponsesBaseUrl,
+    apiKey: process.env.OPENCODE_API_KEY,
+    headers: openCodeSessionHeaders(sessionId),
+    fetch: async (input, init) => {
+      const startedAt = performance.now();
+      const deadline = AbortSignal.timeout(providerRequestTimeoutMs());
+      // The caller's own cancellation still has to win; the deadline only adds a
+      // second way for the request to end.
+      const signal = init?.signal == null ? deadline : AbortSignal.any([init.signal, deadline]);
+      let requestInit = init === undefined ? { signal } : { ...init, signal };
+      let shape = emptyProviderRequestShape();
+      try {
+        if (typeof init?.body === 'string') {
+          const body = openCodeResponsesRequestBody(JSON.parse(init.body) as Record<string, any>);
+          if (Array.isArray(body.input)) {
+            for (const item of body.input) {
+              if (!isRecord(item) || !Array.isArray(item.content)) continue;
+              for (const part of item.content) {
+                if (isRecord(part) && part.type === 'input_image' && part.detail === undefined)
+                  part.detail = 'auto';
+              }
             }
           }
+          shape = providerRequestShape(body);
+          requestInit = { ...requestInit, body: JSON.stringify(body) };
         }
-        shape = providerRequestShape(body);
-        appendProviderDiagnostic(`inputDump=${JSON.stringify(body.input ?? null)}`);
-        requestInit = { ...requestInit, body: JSON.stringify(body) };
+        const response = await fetch(input, requestInit);
+        await providerResponseClassification(response, shape, startedAt);
+        return response;
+      } catch (caught) {
+        appendProviderDiagnostic(
+          [
+            'httpStatus=none',
+            `providerRequestLatencyMs=${Math.round((performance.now() - startedAt) * 10) / 10}`,
+            'providerRequestId=none',
+            `errorType=${caught instanceof Error ? caught.name : 'unknown'}`,
+            `errorCode=${deadline.aborted ? 'PROVIDER_DEADLINE' : 'NETWORK'}`,
+            `hasImage=${shape.hasImage}`,
+            `imageCount=${shape.imageCount}`,
+            `imageBytes=${shape.imageBytes}`,
+            `imageMediaType=${shape.imageMediaType}`,
+            `toolCount=${shape.toolCount}`,
+            `contextBytes=${shape.contextBytes}`,
+          ].join(' '),
+        );
+        throw caught;
       }
-      const response = await fetch(input, requestInit);
-      await providerResponseClassification(response, shape, startedAt);
-      return response;
-    } catch (caught) {
-      appendProviderDiagnostic(
-        [
-          'httpStatus=none',
-          `providerRequestLatencyMs=${Math.round((performance.now() - startedAt) * 10) / 10}`,
-          'providerRequestId=none',
-          `errorType=${caught instanceof Error ? caught.name : 'unknown'}`,
-          `errorCode=${deadline.aborted ? 'PROVIDER_DEADLINE' : 'NETWORK'}`,
-          `hasImage=${shape.hasImage}`,
-          `imageCount=${shape.imageCount}`,
-          `imageBytes=${shape.imageBytes}`,
-          `imageMediaType=${shape.imageMediaType}`,
-          `toolCount=${shape.toolCount}`,
-          `contextBytes=${shape.contextBytes}`,
-        ].join(' '),
-      );
-      throw caught;
-    }
-  },
-});
+    },
+  });
+  return openCodeGo.responses(modelName);
+};
 
 /* Keep image detail explicit while preserving the SDK request shape sent to Responses. */
-const openCodeGoModel = openCodeGo.responses(modelName);
+const openCodeGoModel = createOpenCodeGoModel();
 
 let handledFixtureToolResults = 0;
 const fixtureModel = mockModel({
@@ -512,7 +516,12 @@ export default defineAgent({
   model:
     process.env.VERCEL !== '1' && process.env.VPP_EVE_MOCK_MODEL === '1'
       ? fixtureModel
-      : openCodeGoModel,
+      : defineDynamic({
+          fallback: openCodeGoModel,
+          events: {
+            'step.started': (_event, ctx) => createOpenCodeGoModel(ctx.session.id),
+          },
+        }),
   modelContextWindowTokens: 200_000,
   limits: { maxInputTokensPerSession: 2_000_000, maxOutputTokensPerSession: 250_000 },
 });

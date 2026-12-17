@@ -281,6 +281,7 @@ export class CanonicalProjectService {
       artifacts: input.artifacts,
       history: input.history,
       productPal: current.productPal ?? this.options.createProductPal(input.projectId),
+      ...(current.library === undefined ? {} : { library: current.library }),
       ...(commandReceipts === undefined ? {} : { commandReceipts }),
     };
     if (current.project.revision === input.project.revision) {

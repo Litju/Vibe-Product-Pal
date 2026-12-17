@@ -43,6 +43,7 @@ export const VIEWPORTS = [
 ];
 
 const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
   '/usr/bin/google-chrome',
@@ -783,13 +784,10 @@ export const compareDigests = (web, desktop) => {
 };
 
 export const chromeExecutable = () => {
-  for (const candidate of CHROME_CANDIDATES) {
-    try {
-      if (candidate) return candidate;
-    } catch {
-      /* try the next candidate */
-    }
-  }
+  const executable = CHROME_CANDIDATES.find(
+    (candidate) => candidate !== undefined && candidate !== '' && existsSync(candidate),
+  );
+  if (executable !== undefined) return executable;
   throw new Error('NO_CHROME');
 };
 

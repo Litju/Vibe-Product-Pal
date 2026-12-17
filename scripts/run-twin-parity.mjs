@@ -135,6 +135,8 @@ try {
   chrome = await puppeteer.launch({
     executablePath: chromeExecutable(),
     headless: 'new',
+    pipe: true,
+    timeout: 90_000,
     // Do not hide scrollbars: the desktop window shows them, and hiding them
     // in the browser alone makes every narrow viewport differ by their width.
     args: ['--no-sandbox'],
