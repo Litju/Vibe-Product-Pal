@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, type Dirent } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createServer } from 'node:net';
 import {
   sha256FileContent,
@@ -306,12 +306,18 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
           output: `Canonical package script '${script ?? 'typecheck'}' is unavailable.`,
           timedOut: false,
         };
+      // Keep generated lockfiles with the session's other package-manager output.
+      // A project-supplied lockfile still governs installs in its own workspace.
+      const projectLockfile =
+        state.files.has('pnpm-lock.yaml') || existsSync(join(state.stagingRoot, 'pnpm-lock.yaml'));
+      const lockDirectory = relative(state.stagingRoot, state.runtimeRoot).split(sep).join('/');
       const invocation = pnpmInvocation(
         installing
           ? [
               'install',
               input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
               '--ignore-scripts',
+              ...(projectLockfile ? [] : [`--lockfile-dir=${lockDirectory}`]),
             ]
           : ['run', script!],
       );

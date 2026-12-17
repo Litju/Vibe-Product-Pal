@@ -176,6 +176,38 @@ describe('ExecutionSandboxPort bounded local development backend', { timeout: 60
     expect(qualified.ok, JSON.stringify(qualified.checks)).toBe(true);
     expect(qualified.manifestSha256).toMatch(/^[a-f0-9]{64}$/u);
   });
+  it('uses a generated lock for frozen installs without adding it to the source diff', async () => {
+    const port = new BoundedLocalExecutionSandboxPort();
+    ports.push(port);
+    const projectId = 'project-sandbox';
+    const sandbox = await port.ensurePrototypeSession({ projectId, sessionId: 'generated-lock' });
+    const files = source().filter(({ path }) => path !== 'pnpm-lock.yaml');
+    const revision = {
+      sandbox,
+      canonicalRevision: 3,
+      workspaceFingerprint: workspaceFingerprintFor(files),
+    };
+    await port.syncCanonicalWorkspace({ ...revision, projectId, files });
+    for (const task of ['lock_dependencies', 'install_dependencies', 'typecheck'] as const) {
+      const result = await port.executeTask({ ...revision, task: { task } });
+      expect(result.ok, result.output).toBe(true);
+    }
+    await port.editWorkingTree({
+      ...revision,
+      edits: [
+        {
+          path: 'src/value.txt',
+          expectedSha256: createHash('sha256').update('canonical').digest('hex'),
+          content: 'after checks',
+        },
+      ],
+    });
+    const diff = await port.extractWorkingTreeDiff(revision);
+    expect(diff.files.map(({ path, content }) => ({ path, content }))).toEqual([
+      { path: 'src/value.txt', content: 'after checks' },
+    ]);
+  });
+
   it('still rejects a working tree with more than 200 actual source files', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);
