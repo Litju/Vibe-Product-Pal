@@ -587,7 +587,7 @@ export const ProductWorkspace = ({
               <button
                 type="button"
                 className="button button-sm"
-                disabled={state.verification === 'running'}
+                disabled={state.accepting || state.verification === 'running'}
                 onClick={() => session.runChecks()}
               >
                 <Play aria-hidden="true" />

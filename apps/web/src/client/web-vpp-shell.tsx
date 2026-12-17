@@ -198,6 +198,10 @@ export const WebVppShell = ({
 
   const leaveProject = async (leave?: () => void | Promise<void>) => {
     if (leave === undefined) return;
+    if (!sessions.product.hasUnsavedSource()) {
+      await leave();
+      return;
+    }
     const saved = await sessions.product.flushSourceEdits();
     if (!saved || sessions.product.hasUnsavedSource()) {
       setActiveArena('Product');

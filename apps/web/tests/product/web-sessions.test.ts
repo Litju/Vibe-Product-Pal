@@ -312,7 +312,9 @@ describe('prototype source and verification', () => {
     checkpoint.mockReturnValueOnce(response.promise);
     expect(session.acceptSnapshot().ok).toBe(true);
     expect(session.getSnapshot()).toMatchObject({ accepting: true, canAccept: false });
-    expect(await session.applyUserDirectedSourceChange('src/App.tsx', 'later edit', 1)).toEqual({
+    expect(
+      await session.applyUserDirectedSourceChange('src/App.tsx', 'later edit', 1),
+    ).toMatchObject({
       ok: false,
     });
     expect(mutate).not.toHaveBeenCalled();

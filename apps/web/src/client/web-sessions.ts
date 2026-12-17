@@ -661,6 +661,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   };
 
   public runChecks = (): { ok: boolean } => {
+    if (this.accepting) return failure('Wait for the current preview save.');
     if (this.verification === 'running') return failure('App checks are already running.');
     // Run checks flushes queued drafts. A failed save stays visible and must be retried explicitly.
     if (this.sourceSaveError !== null)
