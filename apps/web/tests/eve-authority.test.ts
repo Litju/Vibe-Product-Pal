@@ -330,6 +330,96 @@ describe('Eve user-principal authority', () => {
     );
   });
 
+  it('reopens a legacy project, restores an editable brief, and advances in one agent turn', async () => {
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    resetWebDevelopmentState();
+    const projectId = 'legacy-reopen-project';
+    const sessionId = 'legacy-reopen-session';
+    const opened = await openWebProject(projectId);
+    const now = '2026-08-12T00:00:00.000Z';
+    const preserved = {
+      revision: 1,
+      updatedAt: now,
+      payload: { existing: 'Structure work' },
+      origin: 'user-manual',
+    } as const;
+    const legacy = await canonicalProjectService.commit({
+      projectId,
+      project: {
+        ...opened.project,
+        activeArena: 'System',
+        revision: opened.project.revision + 1,
+        arenas: {
+          ...opened.project.arenas,
+          Brainstorm: { ...opened.project.arenas.Brainstorm, workingState: null },
+          System: { ...opened.project.arenas.System, workingRevision: 1, workingState: preserved },
+        },
+      },
+      artifacts: opened.artifacts,
+      history: opened.history,
+      baseRevision: opened.project.revision,
+      baseFingerprint: projectFingerprintFor(opened),
+      expectedRevision: opened.project.revision + 1,
+    });
+    if (!legacy.ok) throw new Error(legacy.error.message);
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Brainstorm',
+      expectedWorkingRevision: legacy.value.record.project.arenas.Brainstorm.workingRevision,
+      messageId: 'reopen-and-save',
+      boundAt: now,
+    });
+    const tool = (toolName: string, callId: string, input: unknown) =>
+      executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer callback-test-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ eveSessionId: sessionId, callId, toolName, input }),
+        }),
+      );
+    const revision = legacy.value.canonicalRevision;
+
+    const view = await tool('navigate_arena', 'view', { target: 'Brainstorm' });
+    expect(view.status).toBe(200);
+    expect((await openWebProject(projectId)).project.activeArena).toBe('System');
+    const stale = await tool('reopen_brainstorm', 'stale', {
+      expectedCanonicalRevision: revision - 1,
+    });
+    expect(stale.status).toBe(409);
+    const role = vi.spyOn(projectAuthorityService, 'roleFor').mockResolvedValueOnce('viewer');
+    try {
+      expect(
+        (await tool('reopen_brainstorm', 'viewer', { expectedCanonicalRevision: revision })).status,
+      ).toBe(403);
+    } finally {
+      role.mockRestore();
+    }
+    const reopened = await tool('reopen_brainstorm', 'reopen', {
+      expectedCanonicalRevision: revision,
+    });
+    expect(reopened.status).toBe(200);
+    expect(await reopened.json()).toMatchObject({ data: { actualArena: 'Brainstorm' } });
+    const editable = (await openWebProject(projectId)).project;
+    expect(editable.activeArena).toBe('Brainstorm');
+    expect(editable.arenas.Brainstorm.workingState?.payload).toMatchObject({
+      decisions: expect.arrayContaining([
+        expect.objectContaining({ id: 'product-direction', value: '' }),
+      ]),
+    });
+    expect(editable.arenas.System.workingState).toEqual(preserved);
+    expect((await tool('brainstorm_update', 'save', { changes: completeBrief })).status).toBe(200);
+    expect((await tool('navigate_arena', 'advance', { target: 'System' })).status).toBe(200);
+    const repaired = (await openWebProject(projectId)).project;
+    expect(repaired.activeArena).toBe('System');
+    expect(repaired.arenas.Brainstorm.acceptedSnapshots).toHaveLength(1);
+    expect(repaired.arenas.System.workingState).toEqual(preserved);
+    expect(repaired.arenas.System.downstreamStatus).toBe('requires-review');
+  });
+
   it('lets Product Pal apply the pending System proposal after conversational approval', async () => {
     Reflect.set(process.env, 'NODE_ENV', 'test');
     process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';

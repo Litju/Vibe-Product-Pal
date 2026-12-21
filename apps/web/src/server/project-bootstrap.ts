@@ -21,7 +21,7 @@ export const BRAINSTORM_CATEGORY_IDS = [
   'open-decisions',
 ] as const;
 
-const brainstormPayload = (): JsonValue => ({
+export const brainstormPayload = () => ({
   decisions: BRAINSTORM_CATEGORY_IDS.map((id, index) => ({
     id,
     label: id
@@ -32,7 +32,7 @@ const brainstormPayload = (): JsonValue => ({
     status: 'Not discussed',
     lineage: [],
     priority: index + 1,
-  })) as JsonValue,
+  })),
   directions: [],
   unresolvedItems: [],
   contradictions: [],

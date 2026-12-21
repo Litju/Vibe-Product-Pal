@@ -2,7 +2,7 @@ import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
 import { ARENAS, successorArena, type Arena, type JsonValue } from '@vibeproductpal/domain';
 import { isRecord, requiredString, serviceFailure } from './api-helpers';
-import { checkpointArena } from './arena-transitions';
+import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
 import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
 import {
   activeProductPalTurnForSession,
@@ -182,13 +182,14 @@ const runTool = async (
   if (
     !readOnlyTool.has(toolName) &&
     toolName !== 'navigate_arena' &&
+    toolName !== 'reopen_brainstorm' &&
     record.project.activeArena !== binding.arena
   )
     return failed({
       success: false,
       error: {
         code: 'STALE_ARENA_BINDING',
-        message: `Open ${record.project.activeArena} to edit it, or explicitly reopen ${binding.arena} before saving there.`,
+        message: `Open ${record.project.activeArena} to edit it, or use reopen_brainstorm before editing the Product Brief if the user asked to reopen it.`,
       },
     });
   const commandId = `eve-${sessionId}-${callId}`;
@@ -241,6 +242,43 @@ const runTool = async (
           });
     if (result.success) return ok(arena, result.canonicalRevision, [], result.data);
     return failed(result);
+  }
+  if (toolName === 'reopen_brainstorm') {
+    if (
+      typeof input.expectedCanonicalRevision !== 'number' ||
+      !Number.isSafeInteger(input.expectedCanonicalRevision) ||
+      input.expectedCanonicalRevision < 0
+    )
+      return failed({
+        success: false,
+        error: {
+          code: 'MALFORMED_TOOL',
+          message: 'Inspect the workspace before reopening the Product Brief.',
+        },
+      });
+    if (record.project.revision !== input.expectedCanonicalRevision)
+      return failed({
+        success: false,
+        error: {
+          code: 'STALE_PROJECT_REVISION',
+          message: 'The project changed. Inspect the workspace again before reopening.',
+        },
+      });
+    const saved = await reopenArenaForEditing(record, 'Brainstorm');
+    if (!saved.ok) return failed({ success: false, error: saved.error });
+    const bound = await updateEveSessionBinding(sessionId, {
+      messageId: binding.messageId,
+      arena: 'Brainstorm',
+      expectedWorkingRevision: saved.value.record.project.arenas.Brainstorm.workingRevision,
+    }).then(
+      () => true,
+      () => false,
+    );
+    return ok('Brainstorm', saved.value.canonicalRevision, [], {
+      actualArena: 'Brainstorm',
+      canonicalArena: 'Brainstorm',
+      ...(bound ? {} : { nextTurnRequired: true }),
+    });
   }
   if (toolName === 'brainstorm_update') {
     const changes = brainstormChanges(input.changes);

@@ -2,11 +2,14 @@ import type { CanonicalProjectRecord } from '@vibeproductpal/application';
 import {
   acceptArenaSnapshot,
   advanceArena,
+  currentAcceptedSnapshot,
+  editArenaWorking,
+  reopenArena,
   type Arena,
   type JsonValue,
 } from '@vibeproductpal/domain';
 import { isRecord } from './api-helpers';
-import { BRAINSTORM_CATEGORY_IDS } from './project-bootstrap';
+import { BRAINSTORM_CATEGORY_IDS, brainstormPayload } from './project-bootstrap';
 import {
   canonicalProjectService,
   projectFingerprintFor,
@@ -108,4 +111,58 @@ export const checkpointArena = async (
   return committed.ok
     ? { ok: true as const, value: { ...committed.value, checkpointed: accepted.value.changed } }
     : committed;
+};
+
+export const reopenArenaForEditing = async (record: CanonicalProjectRecord, target: Arena) => {
+  const prior = record.project;
+  const from = prior.activeArena;
+  const now = new Date().toISOString();
+  let project = prior;
+  if (from !== target) {
+    const reopened = reopenArena(prior, prior.projectId, from, target, now);
+    if (!reopened.ok) return reopened;
+    project = reopened.value.project;
+  }
+  if (target === 'Brainstorm') {
+    const area = project.arenas.Brainstorm;
+    const empty = brainstormPayload();
+    const payload =
+      area.workingState?.payload ?? currentAcceptedSnapshot(project, target)?.payload ?? empty;
+    if (!isRecord(payload) || (payload.decisions != null && !Array.isArray(payload.decisions)))
+      return {
+        ok: false as const,
+        error: {
+          code: 'INVALID_WORKING_STATE',
+          message: 'The stored Product Brief could not be safely reopened.',
+        },
+      };
+    const decisions = Array.isArray(payload.decisions) ? payload.decisions : [];
+    const missing = empty.decisions.filter(
+      (_, index) =>
+        !decisions.some(
+          (decision: unknown) =>
+            isRecord(decision) &&
+            (decision.id === BRAINSTORM_CATEGORY_IDS[index] ||
+              decision.category === BRAINSTORM_CATEGORY_IDS[index]),
+        ),
+    );
+    if (area.workingState === null || missing.length > 0) {
+      const edited = editArenaWorking(
+        project,
+        prior.projectId,
+        target,
+        { ...payload, decisions: [...decisions, ...missing] },
+        area.workingRevision,
+        'user-manual',
+        now,
+      );
+      if (!edited.ok) return edited;
+      project = edited.value.project;
+    }
+  }
+  if (project === prior) return commitArenaProject(record, prior, record.history);
+  return commitArenaProject(record, { ...project, revision: prior.revision + 1 }, [
+    ...record.history,
+    { type: 'arena-reopened', from, to: target, at: now },
+  ]);
 };

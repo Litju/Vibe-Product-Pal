@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { reopenArena, successorArena } from '@vibeproductpal/domain';
+import { successorArena } from '@vibeproductpal/domain';
 import {
   badRequest,
   invalidExpectedWorkingRevision,
@@ -12,7 +12,10 @@ import {
 } from '../../../../../src/server/api-helpers';
 import { isAuthorizedResponse, requireProjectMutationAccess } from '../../../../../src/server/auth';
 import { openWebProject, projectFingerprintFor } from '../../../../../src/server/services';
-import { checkpointArena, commitArenaProject } from '../../../../../src/server/arena-transitions';
+import {
+  checkpointArena,
+  reopenArenaForEditing,
+} from '../../../../../src/server/arena-transitions';
 
 export const runtime = 'nodejs';
 
@@ -55,19 +58,18 @@ export async function POST(
     if (action === 'reopen') {
       const target = requiredString(body, 'targetArena');
       if (target === null || !isArena(target)) return badRequest('Choose a valid step to reopen.');
-      const reopened = reopenArena(
-        record.project,
-        projectId,
-        arena,
-        target,
-        new Date().toISOString(),
-      );
-      if (!reopened.ok)
-        return NextResponse.json({ success: false, error: reopened.error }, { status: 409 });
-      const committed = await commitArenaProject(record, reopened.value.project, [
-        ...record.history,
-        { type: 'arena-reopened', from: arena, to: target, at: new Date().toISOString() },
-      ]);
+      if (arena !== record.project.activeArena)
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'STALE_ARENA_BINDING',
+              message: 'The active step changed. Refresh and try again.',
+            },
+          },
+          { status: 409 },
+        );
+      const committed = await reopenArenaForEditing(record, target);
       if (!committed.ok)
         return NextResponse.json(
           { success: false, error: committed.error },

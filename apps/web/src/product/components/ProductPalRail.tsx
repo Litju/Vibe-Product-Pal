@@ -1081,7 +1081,7 @@ export const ProductPalRail = ({
             return false;
           }
           let navigated = true;
-          if (operationRecord?.toolName === 'navigate_arena') {
+          if (operationToolName === 'navigate_arena' || operationToolName === 'reopen_brainstorm') {
             const outputData =
               outputRecord?.data !== null &&
               typeof outputRecord?.data === 'object' &&
