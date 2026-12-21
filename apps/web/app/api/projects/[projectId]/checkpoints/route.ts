@@ -35,15 +35,14 @@ export async function POST(
   if (body === null) return badRequest('A save request is required.');
   const invalidRevision = invalidExpectedWorkingRevision(body);
   if (invalidRevision !== null) return invalidRevision;
+  const expected = requiredNumber(body, 'expectedWorkingRevision');
+  if (expected === null) return badRequest('Choose the working revision to save.');
   const arena = requiredString(body, 'arena');
   if (arena === null || !isArena(arena)) return badRequest('Choose a valid step.');
   const action = requiredString(body, 'action') ?? 'accept';
   const advance = body.advance === true;
   try {
     const record = await openWebProject(projectId);
-    const expected =
-      requiredNumber(body, 'expectedWorkingRevision') ??
-      record.project.arenas[arena].workingRevision;
     if (record.project.arenas[arena].workingRevision !== expected)
       return NextResponse.json(
         {
