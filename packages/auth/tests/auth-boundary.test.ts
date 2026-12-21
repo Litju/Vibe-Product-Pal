@@ -154,11 +154,17 @@ describe('auth configuration', () => {
     vi.stubEnv('GOOGLE_REDIRECT_URI', 'https://product.vercel.app/api/auth/callback/google');
     vi.stubEnv('VERCEL', '1');
     vi.stubEnv('VERCEL_URL', 'product-candidate.vercel.app');
+    vi.stubEnv('VPP_STAGED_AUTH_HOST', 'product-preview.vercel.app');
     const auth = createBetterAuth();
     try {
       expect(auth.options.baseURL).toMatchObject({
-        allowedHosts: ['product.vercel.app', 'product-candidate.vercel.app'],
+        allowedHosts: [
+          'product.vercel.app',
+          'product-candidate.vercel.app',
+          'product-preview.vercel.app',
+        ],
       });
+      expect(auth.options.trustedOrigins).toContain('https://product-preview.vercel.app');
       expect(auth.options.socialProviders.google).not.toHaveProperty('redirectURI');
     } finally {
       await closeAuthDatabase();

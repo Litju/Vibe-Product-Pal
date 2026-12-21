@@ -138,17 +138,23 @@ const normalizedOrigin = (value: string | undefined): string | null => {
   }
 };
 
-const exactVercelOrigin = (): string | null => {
+const vercelOrigin = (variable: string): string | null => {
   if (process.env.VERCEL !== '1') return null;
-  const host = nonEmptyEnvironmentValue('VERCEL_URL');
+  const host = nonEmptyEnvironmentValue(variable);
   if (host === null || host.includes('/') || host.includes('@') || host.includes(':')) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app$/i.test(host)) return null;
   return `https://${host.toLowerCase()}`;
 };
 
+const exactVercelOrigin = (): string | null => vercelOrigin('VERCEL_URL');
+
 const allowedAuthOrigins = (canonicalOrigin: string): readonly string[] => [
   ...new Set(
-    [canonicalOrigin, exactVercelOrigin()].filter((value): value is string => value !== null),
+    [
+      canonicalOrigin,
+      exactVercelOrigin(),
+      exactVercelOrigin() === null ? null : vercelOrigin('VPP_STAGED_AUTH_HOST'),
+    ].filter((value): value is string => value !== null),
   ),
 ];
 
@@ -222,7 +228,7 @@ export const createBetterAuth = () => {
   configureNeonWebSocket();
   databasePool = new Pool({ connectionString: environment.databaseUrl });
   const trustedOrigins = [
-    environment.origin,
+    ...allowedAuthOrigins(environment.origin),
     process.env.VERCEL_URL,
     process.env.VERCEL_BRANCH_URL,
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
@@ -243,12 +249,7 @@ export const createBetterAuth = () => {
             protocol: 'https',
           },
     secret: environment.secret,
-    trustedOrigins: [
-      ...new Set([
-        ...trustedOrigins,
-        ...(exactVercelOrigin() ? [exactVercelOrigin() as string] : []),
-      ]),
-    ],
+    trustedOrigins: [...new Set(trustedOrigins)],
     socialProviders: configuredSocialProviders(),
     account: {
       accountLinking: socialAccountLinkingOptions,
