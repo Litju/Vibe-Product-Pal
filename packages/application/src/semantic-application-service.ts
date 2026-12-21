@@ -9,7 +9,9 @@ import {
   editArenaWorking,
   predecessorArena,
   systemPayloadAsJson,
+  systemPayloadForAcceptedBrief,
   composeSystemArchitecture,
+  reopenArena,
   parseSystemPayload,
   sha256CanonicalJson,
   validateDesignScene,
@@ -100,6 +102,8 @@ export interface SemanticCommandContext {
   readonly expectedWorkingRevision: number;
   readonly workspaceFingerprint?: string;
   readonly authority: SemanticAuthority;
+  readonly consumeArchitectureProposalId?: string;
+  readonly reopenDesignForEdit?: boolean;
 }
 
 export type BrainstormField =
@@ -882,10 +886,12 @@ export class SemanticApplicationService {
       const record = loaded.value;
       if (record === null)
         return failure('TARGET_NOT_FOUND', 'The project could not be opened for preview.');
-      const parsed = parseSystemPayload(
-        record.project.arenas.System.workingState?.payload,
-        command.projectId,
-      );
+      if (
+        command.workspaceFingerprint !== undefined &&
+        command.workspaceFingerprint !== canonicalProjectFingerprint(record)
+      )
+        return failure('FINGERPRINT_MISMATCH', 'The proposal workspace changed.');
+      const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return failure('INVALID_OPERATION', parsed.error.message);
       const composed = composeSystemArchitecture(parsed.value, command.draft, command.projectId);
       if (!composed.ok) return failure('INVALID_OPERATION', composed.error.message);
@@ -904,12 +910,29 @@ export class SemanticApplicationService {
       };
     }
     return this.commitSemanticCommand(command, command.arena, command, (record) => {
-      const parsed = parseSystemPayload(
-        record.project.arenas.System.workingState?.payload,
-        command.projectId,
-      );
+      const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return candidateFailure('INVALID_OPERATION', parsed.error.message);
-      return this.commitSystemOperation(record, command, parsed.value, {
+      let editingRecord = record;
+      if (
+        record.project.activeArena !== 'System' &&
+        command.consumeArchitectureProposalId !== undefined
+      ) {
+        const reopened = reopenArena(
+          record.project,
+          command.projectId,
+          record.project.activeArena,
+          'System',
+          this.options.now(),
+        );
+        if (!reopened.ok)
+          return candidateDomainFailure(reopened.error.code, reopened.error.message);
+        // Reopen and compose are recorded as one canonical change.
+        editingRecord = {
+          ...record,
+          project: { ...reopened.value.project, revision: record.project.revision },
+        };
+      }
+      return this.commitSystemOperation(editingRecord, command, parsed.value, {
         type: 'compose-system-architecture',
         draft: command.draft,
       });
@@ -1037,38 +1060,45 @@ export class SemanticApplicationService {
    * upstream mark this work stale rather than silently replace it.
    */
   public async startArena(command: StartArenaCommand): Promise<SemanticMutationResult> {
-    return this.commitSemanticCommand(command, command.arena, command, (record) => {
-      const arena = command.arena;
-      const predecessor = predecessorArena(arena);
-      if (predecessor === null)
-        return candidateFailure('INVALID_OPERATION', `${arena} has no predecessor arena.`);
-      const area = record.project.arenas[arena];
-      if (area.workingState !== null)
-        return candidateFailure('CONFLICT', `${arena} has already been started.`);
-      const accepted = currentAcceptedSnapshot(record.project, predecessor);
-      if (accepted === null)
-        return candidateFailure(
-          'INVALID_OPERATION',
-          `Accept ${predecessor} before starting ${arena}.`,
-        );
-      const derived = this.derivedWorkingPayload(command.projectId, arena, accepted);
-      if (!derived.ok) return candidateFailure(derived.error.code, derived.error.message);
-      const edited = editArenaWorking(
-        record.project,
-        command.projectId,
-        arena,
-        derived.value,
-        command.expectedWorkingRevision,
-        workingOrigin,
-        this.options.now(),
+    return this.commitSemanticCommand(command, command.arena, command, (record) =>
+      this.prepareArenaStart(record.project, command.arena, this.options.now()),
+    );
+  }
+
+  public prepareArenaStart(
+    project: ProductProject,
+    arena: StartableArena,
+    now: string,
+  ): Candidate<never> {
+    const predecessor = predecessorArena(arena);
+    if (predecessor === null)
+      return candidateFailure('INVALID_OPERATION', `${arena} has no predecessor arena.`);
+    const area = project.arenas[arena];
+    if (area.workingState !== null)
+      return candidateFailure('CONFLICT', `${arena} has already been started.`);
+    const accepted = currentAcceptedSnapshot(project, predecessor);
+    if (accepted === null)
+      return candidateFailure(
+        'INVALID_OPERATION',
+        `Accept ${predecessor} before starting ${arena}.`,
       );
-      if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
-      return {
-        ok: true,
-        project: edited.value.project,
-        changed: [{ id: accepted.id, summary: `${arena} started from ${accepted.id}.` }],
-      };
-    });
+    const derived = this.derivedWorkingPayload(project.projectId, arena, accepted);
+    if (!derived.ok) return candidateFailure(derived.error.code, derived.error.message);
+    const edited = editArenaWorking(
+      project,
+      project.projectId,
+      arena,
+      derived.value,
+      area.workingRevision,
+      workingOrigin,
+      now,
+    );
+    if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
+    return {
+      ok: true,
+      project: edited.value.project,
+      changed: [{ id: accepted.id, summary: `${arena} started from ${accepted.id}.` }],
+    };
   }
 
   /** Derives one arena's opening working payload from its accepted upstream. */
@@ -1435,11 +1465,43 @@ export class SemanticApplicationService {
       if (currentFingerprint !== command.workspaceFingerprint)
         return failure('FINGERPRINT_MISMATCH', 'The command workspace fingerprint is stale.');
     }
-    if (current.project.activeArena !== arena)
+    const pendingApproval =
+      command.consumeArchitectureProposalId !== undefined &&
+      current.pendingArchitectureProposal?.id === command.consumeArchitectureProposalId;
+    if (command.consumeArchitectureProposalId !== undefined && !pendingApproval)
+      return failure('CONFLICT', 'The architecture proposal is no longer pending.');
+    const reopenDesign =
+      arena === 'Design' &&
+      command.reopenDesignForEdit === true &&
+      command.authority.classification === 'user-directed' &&
+      !!command.authority.sourceUserInstructionId &&
+      command.workspaceFingerprint !== undefined &&
+      ARENAS.indexOf(current.project.activeArena) > ARENAS.indexOf(arena);
+    if (
+      current.project.activeArena !== arena &&
+      !(arena === 'System' && pendingApproval) &&
+      !reopenDesign
+    )
       return failure('CONFLICT', `The ${arena} arena is not currently editable.`);
     if (current.project.arenas[arena].workingRevision !== command.expectedWorkingRevision)
       return failure('STALE_REVISION', 'The semantic command targets a stale working revision.');
-    const candidate = build(current);
+    let editing = current;
+    if (reopenDesign) {
+      const reopened = reopenArena(
+        current.project,
+        command.projectId,
+        current.project.activeArena,
+        arena,
+        this.options.now(),
+      );
+      if (!reopened.ok) return failure('CONFLICT', reopened.error.message);
+      // A rejected edit must leave both the active arena and downstream review untouched.
+      editing = {
+        ...current,
+        project: { ...reopened.value.project, revision: current.project.revision },
+      };
+    }
+    const candidate = build(editing);
     if (!candidate.ok) return failure(candidate.error.code, candidate.error.message);
     if (candidate.project.revision !== current.project.revision + 1)
       return failure('CONFLICT', 'A semantic command must advance the canonical revision once.');
@@ -1452,6 +1514,7 @@ export class SemanticApplicationService {
       canonicalRevision: candidate.project.revision,
       workingRevision: candidate.project.arenas[arena].workingRevision,
       authority: command.authority.classification,
+      ...(reopenDesign ? { reopenedFrom: current.project.activeArena } : {}),
     };
     const projectedRecord: CanonicalProjectRecord = {
       project: candidate.project,
@@ -1486,6 +1549,11 @@ export class SemanticApplicationService {
       baseFingerprint: canonicalProjectFingerprint(current),
       expectedRevision: candidate.project.revision,
       commandReceipt,
+      ...(command.consumeArchitectureProposalId === undefined
+        ? {}
+        : {
+            consumeArchitectureProposalId: command.consumeArchitectureProposalId,
+          }),
     });
     if (!committed.ok) {
       if (committed.error.code === 'STALE_PROJECT_REVISION') {

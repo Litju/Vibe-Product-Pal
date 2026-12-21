@@ -6,6 +6,7 @@ import { POST as postProductPalTurn } from '../app/api/projects/[projectId]/prod
 import { BrowserEveProductPalSessionAdapter } from '../src/client/eve-product-pal-session';
 import { WebArenaSessionFacade, WebWorkspaceController } from '../src/client/web-sessions';
 import {
+  activeProductPalTurnForProject,
   bindEveSession,
   eveBindingFor,
   finishProductPalTurn,
@@ -122,7 +123,7 @@ describe('live web reliability protocol reproducers', () => {
     expect(attach).toHaveBeenCalledTimes(1);
   });
 
-  it('reloads the canonical revision and rebinds before sending a stale turn', async () => {
+  it('does not send a stale turn with a silently updated revision', async () => {
     const fetchMock = vi
       .fn<() => Promise<Response>>()
       .mockResolvedValueOnce(
@@ -164,25 +165,21 @@ describe('live web reliability protocol reproducers', () => {
       projectId: 'revision-rebound-project',
       requestId: 'revision-rebound-request',
     });
-    const handle = await adapter.startTurn({
-      projectId: 'revision-rebound-project',
-      sessionId: opened.sessionId,
-      arena: 'Brainstorm',
-      expectedWorkingRevision: 1,
-      message: 'Rebind against the canonical revision.',
-      idempotencyKey: 'revision-rebound-key',
-      requestId: 'revision-rebound-turn-request',
-      messageId: 'revision-rebound-message',
-    });
+    await expect(
+      adapter.startTurn({
+        projectId: 'revision-rebound-project',
+        sessionId: opened.sessionId,
+        arena: 'Brainstorm',
+        expectedWorkingRevision: 1,
+        message: 'Rebind against the canonical revision.',
+        idempotencyKey: 'revision-rebound-key',
+        requestId: 'revision-rebound-turn-request',
+        messageId: 'revision-rebound-message',
+      }),
+    ).rejects.toThrow('reload required');
 
-    expect(handle.expectedWorkingRevision).toBe(2);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      '/api/projects/revision-rebound-project/workspace/Brainstorm',
-      expect.objectContaining({ cache: 'no-store' }),
-    );
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(send).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('returns the prior durable receipt for a duplicate callback without a second effect', async () => {
@@ -266,6 +263,45 @@ describe('live web reliability protocol reproducers', () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ code: 'MALFORMED_CALLBACK' });
+  });
+
+  it('records a delayed response without ending a newer turn lease', async () => {
+    await openWebProject(projectId);
+    const url = `/api/projects/${projectId}/product-pal/turns`;
+    await postProductPalTurn(
+      requestFor(url, {
+        turnId: 'old-turn',
+        arena: 'Brainstorm',
+        actor: 'user',
+        content: 'Earlier request',
+        status: 'completed',
+      }),
+      params(),
+    );
+    await bindEveSession('newer-session', {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Brainstorm',
+      expectedWorkingRevision: 1,
+      messageId: 'newer-turn',
+      boundAt: '2026-08-14T00:00:00.000Z',
+    });
+    const response = await postProductPalTurn(
+      requestFor(url, {
+        turnId: 'late-reply',
+        replyToTurnId: 'old-turn',
+        arena: 'Brainstorm',
+        actor: 'product-pal',
+        content: 'Delayed reply',
+        status: 'completed',
+      }),
+      params(),
+    );
+    expect(response.status).toBe(200);
+    await expect(activeProductPalTurnForProject(projectId)).resolves.toMatchObject({
+      turnId: 'newer-turn',
+      status: 'active',
+    });
   });
 
   it('allows only one durable Product Pal writer for a project', async () => {

@@ -15,7 +15,7 @@ export interface EveSessionBinding {
 
 export type EveSessionBindingUpdate = Pick<
   EveSessionBinding,
-  'arena' | 'expectedWorkingRevision' | 'boundAt'
+  'arena' | 'expectedWorkingRevision' | 'boundAt' | 'messageId'
 >;
 
 /** Persistence seam used by both the web authority and the Eve channel guard. */
@@ -32,6 +32,9 @@ export interface EveSessionBindingRepository {
     sessionId: string,
   ) => Promise<ProjectRepositoryResult<EveSessionBinding | null>>;
 }
+
+// Longer than the browser's turn and startup deadlines combined.
+export const PRODUCT_PAL_TURN_LEASE_MS = 180_000;
 
 export type ProductPalTurnLeaseStatus = 'active' | 'completed' | 'cancelled' | 'failed';
 
@@ -58,6 +61,7 @@ export interface ProductPalTurnLeaseRepository {
     turnId: string,
     status: Exclude<ProductPalTurnLeaseStatus, 'active'>,
     updatedAt: string,
+    principalSubject?: string,
   ) => Promise<ProjectRepositoryResult<ProductPalTurnLease | null>>;
   readonly activeProductPalTurnForProject: (
     projectId: string,

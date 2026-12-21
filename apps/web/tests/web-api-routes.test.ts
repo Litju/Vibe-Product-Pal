@@ -10,7 +10,7 @@ import { POST as postExport } from '../app/api/projects/[projectId]/commands/exp
 import { POST as postPrototype } from '../app/api/projects/[projectId]/commands/prototype/route';
 import { POST as postCheckpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import { POST as postStart } from '../app/api/projects/[projectId]/commands/start/route';
-import { resetWebDevelopmentState } from '../src/server/services';
+import { openWebProject, resetWebDevelopmentState } from '../src/server/services';
 
 const projectId = 'route-test-project';
 const headers = { 'x-vpp-dev-identity': 'gate3-local' };
@@ -75,7 +75,12 @@ describe('typed web API routes', () => {
       expect(brainstorm.status).toBe(200);
     }
     const brainstormCheckpoint = await postCheckpoint(
-      requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'Brainstorm', advance: true }),
+      requestFor(`/api/projects/${projectId}/checkpoints`, {
+        arena: 'Brainstorm',
+        advance: true,
+        expectedWorkingRevision: (await openWebProject(projectId)).project.arenas.Brainstorm
+          .workingRevision,
+      }),
       projectParams(),
     );
     expect(brainstormCheckpoint.status).toBe(200);
@@ -256,7 +261,12 @@ describe('typed web API routes', () => {
       }),
     );
     const systemCheckpoint = await postCheckpoint(
-      requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'System', advance: true }),
+      requestFor(`/api/projects/${projectId}/checkpoints`, {
+        arena: 'System',
+        advance: true,
+        expectedWorkingRevision: (await openWebProject(projectId)).project.arenas.System
+          .workingRevision,
+      }),
       projectParams(),
     );
     expect(systemCheckpoint.status).toBe(200);
@@ -311,7 +321,12 @@ describe('typed web API routes', () => {
     );
     expect(design.status).toBe(200);
     const designCheckpoint = await postCheckpoint(
-      requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'Design', advance: true }),
+      requestFor(`/api/projects/${projectId}/checkpoints`, {
+        arena: 'Design',
+        advance: true,
+        expectedWorkingRevision: (await openWebProject(projectId)).project.arenas.Design
+          .workingRevision,
+      }),
       projectParams(),
     );
     expect(designCheckpoint.status).toBe(200);
@@ -326,7 +341,12 @@ describe('typed web API routes', () => {
     );
     expect(productBody.sourceFingerprint).not.toBe(productBody.workspaceFingerprint);
     const productCheckpoint = await postCheckpoint(
-      requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'Product', advance: true }),
+      requestFor(`/api/projects/${projectId}/checkpoints`, {
+        arena: 'Product',
+        advance: true,
+        expectedWorkingRevision: (await openWebProject(projectId)).project.arenas.Product
+          .workingRevision,
+      }),
       projectParams(),
     );
     if (productCheckpoint.status !== 200)
@@ -358,11 +378,23 @@ describe('typed web API routes', () => {
     expect(afterBody.workspaceFingerprint).toBe(beforeBody.workspaceFingerprint);
   });
 
+  it('rejects checkpoints without the reviewed working revision and leaves canonical state intact', async () => {
+    const before = await openWebProject(projectId);
+    const response = await postCheckpoint(
+      requestFor(`/api/projects/${projectId}/checkpoints`, { arena: 'Brainstorm', advance: true }),
+      projectParams(),
+    );
+    expect(response.status).toBe(400);
+    expect(await openWebProject(projectId)).toEqual(before);
+  });
+
   it('refuses to start a downstream arena before its predecessor is accepted', async () => {
     const emptyAdvance = await postCheckpoint(
       requestFor(`/api/projects/${projectId}/checkpoints`, {
         arena: 'Brainstorm',
         advance: true,
+        expectedWorkingRevision: (await openWebProject(projectId)).project.arenas.Brainstorm
+          .workingRevision,
       }),
       projectParams(),
     );

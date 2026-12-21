@@ -900,7 +900,9 @@ export const ProductPalRail = ({
   const actionRevisionRef = useRef(new Map<string, number>());
   const actionCommitRef = useRef(new Map<string, Promise<boolean>>());
   const actionFailureRef = useRef(new Map<string, string>());
-  const authoritativeResultRef = useRef(new Set<string>());
+  const authoritativeResultRef = useRef(
+    new Map<string, { arena: PresentationArena; payload: unknown }>(),
+  );
   const sendPromptRef = useRef<(prompt: string, retry: boolean) => Promise<void>>(
     async () => undefined,
   );
@@ -964,15 +966,39 @@ export const ProductPalRail = ({
     }
     if (event.type === 'tool.requested') {
       const toolId = `${event.turnId}:${event.request.toolCallId}`;
+      const payload = event.request.payload;
+      const receipt =
+        payload !== null &&
+        typeof payload === 'object' &&
+        !Array.isArray(payload) &&
+        'kind' in payload &&
+        payload.kind === 'eve-action-result' &&
+        typeof payload.toolName === 'string'
+          ? payload
+          : null;
+      const toolName =
+        typeof receipt?.toolName === 'string' ? receipt.toolName : event.request.toolName;
+      const output = receipt?.output;
+      const state: ProductPalToolActivityModel['state'] =
+        receipt === null
+          ? 'running'
+          : receipt.status === 'completed' &&
+              output !== null &&
+              typeof output === 'object' &&
+              !Array.isArray(output) &&
+              'ok' in output &&
+              output.ok === true
+            ? 'completed'
+            : 'failed';
       setToolActivities((current) =>
         [
           ...current.filter((tool) => tool.id !== toolId),
           {
             id: toolId,
-            label: productPalToolLabel(event.request.toolName, 'running'),
-            technicalName: event.request.toolName,
-            state: 'running' as const,
-            detail: toolDetailFor(event.request.toolName, event.request.payload),
+            label: productPalToolLabel(toolName, state),
+            technicalName: toolName,
+            state,
+            detail: toolDetailFor(toolName, payload),
           },
         ].slice(-12),
       );
@@ -1025,7 +1051,6 @@ export const ProductPalRail = ({
             finishAnnouncement(message);
             return acknowledged;
           }
-          authoritativeResultRef.current.add(event.turnId);
           if (operationStatus !== 'completed' || outputRecord?.ok !== true) {
             const fatal = isFatalToolError(outputRecord);
             const message = fatal
@@ -1038,15 +1063,20 @@ export const ProductPalRail = ({
             // left behind: the next tool call is judged on its own result.
             return !fatal;
           }
+          const resultArena = presentationArenaFor(outputRecord.arena) ?? event.arena;
+          const refreshPayload = {
+            ...outputRecord,
+            ...(resultArena === event.arena ? { expectedWorkingRevision: expectedRevision } : {}),
+          };
+          authoritativeResultRef.current.set(event.turnId, {
+            arena: resultArena,
+            payload: refreshPayload,
+          });
           const refreshed =
             refreshFromCanonicalAuthority === undefined
               ? true
               : ((await boundedUiOperation(
-                  () =>
-                    refreshFromCanonicalAuthority(event.arena, {
-                      ...(outputRecord === null ? {} : outputRecord),
-                      expectedWorkingRevision: expectedRevision,
-                    }),
+                  () => refreshFromCanonicalAuthority(resultArena, refreshPayload),
                   PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
                 )) ?? false);
           if (!refreshed) {
@@ -1057,7 +1087,7 @@ export const ProductPalRail = ({
             return false;
           }
           let navigated = true;
-          if (operationRecord?.toolName === 'navigate_arena') {
+          if (operationToolName === 'navigate_arena' || operationToolName === 'reopen_brainstorm') {
             const outputData =
               outputRecord?.data !== null &&
               typeof outputRecord?.data === 'object' &&
@@ -1075,7 +1105,8 @@ export const ProductPalRail = ({
                 false);
           }
           if (!navigated) {
-            const message = 'The workspace navigation could not be reflected. Nothing changed.';
+            const message =
+              'The workspace changed on the server. Its new location could not be shown.';
             actionFailureRef.current.set(event.turnId, message);
             await acknowledgeTool(false, message);
             finishAnnouncement(message);
@@ -1806,11 +1837,12 @@ export const ProductPalRail = ({
           () => actionCommitRef.current.get(event.turnId) ?? Promise.resolve(true),
           PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
         )) ?? false;
+      const authoritativeResult = authoritativeResultRef.current.get(event.turnId);
       if (
         serverAuthoritative &&
         event.type === 'turn.completed' &&
         actionCommitted &&
-        authoritativeResultRef.current.has(event.turnId) &&
+        authoritativeResult !== undefined &&
         refreshFromCanonicalAuthority !== undefined
       ) {
         // A provider can publish the action result at the session boundary. The
@@ -1819,9 +1851,7 @@ export const ProductPalRail = ({
         const refreshed =
           (await boundedUiOperation(
             () =>
-              refreshFromCanonicalAuthority(activeTurn.arena, {
-                expectedWorkingRevision: activeTurn.expectedWorkingRevision,
-              }),
+              refreshFromCanonicalAuthority(authoritativeResult.arena, authoritativeResult.payload),
             PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
           )) ?? false;
         if (!refreshed) {

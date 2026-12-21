@@ -76,7 +76,7 @@ export const useSystemArchitectureProposal = ({
     systemArchitectureProposalStore.get,
     () => null,
   );
-  const [fetched, setFetched] = useState<SystemArchitectureProposal | null>(null);
+  const [fetched, setFetched] = useState<SystemArchitectureProposal | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -94,14 +94,18 @@ export const useSystemArchitectureProposal = ({
         });
         if (!response.ok) return;
         const body = (await response.json()) as {
-          readonly proposal?: { readonly draft?: JsonValue; readonly prospective?: JsonValue };
+          readonly proposal?: {
+            readonly id?: string;
+            readonly draft?: JsonValue;
+            readonly prospective?: JsonValue;
+          };
         };
         if (cancelled) return;
         const next = body.proposal;
         setFetched(
-          next === null || next === undefined || next.draft === undefined
+          next === null || next === undefined || next.draft === undefined || next.id === undefined
             ? null
-            : { projectId, draft: next.draft, prospective: next.prospective ?? {} },
+            : { projectId, id: next.id, draft: next.draft, prospective: next.prospective ?? {} },
         );
       } catch {
         // A failed read simply leaves the proposal as it is.
@@ -115,7 +119,7 @@ export const useSystemArchitectureProposal = ({
     };
   }, [projectId, enabled]);
 
-  const proposal = streamed ?? fetched;
+  const proposal = fetched === undefined ? streamed : fetched;
   if (!enabled || proposal === null || proposal.projectId !== projectId) return null;
   const prospective = isRecord(proposal.prospective) ? proposal.prospective : {};
 
@@ -123,19 +127,10 @@ export const useSystemArchitectureProposal = ({
     setBusy(true);
     setError(null);
     try {
-      const workspace = await fetch(`/api/projects/${projectId}/workspace/System`, {
-        headers: headers(),
-      });
-      const current = (await workspace.json()) as { readonly workingRevision?: number };
-      const response = await fetch(`/api/projects/${projectId}/commands/system`, {
+      const response = await fetch(`/api/projects/${projectId}/system-proposal`, {
         method: 'POST',
         headers: headers(),
-        body: JSON.stringify({
-          action: 'compose',
-          mode: 'apply',
-          draft: proposal.draft,
-          expectedWorkingRevision: current.workingRevision ?? 0,
-        }),
+        body: JSON.stringify({ proposalId: proposal.id }),
       });
       const body = (await response.json()) as {
         readonly success?: boolean;
@@ -145,10 +140,6 @@ export const useSystemArchitectureProposal = ({
         setError(body.error?.message ?? 'The structure could not be saved.');
         return;
       }
-      await fetch(`/api/projects/${projectId}/system-proposal`, {
-        method: 'DELETE',
-        headers: headers(),
-      }).catch(() => undefined);
       systemArchitectureProposalStore.set(null);
       setFetched(null);
       onApplied();
@@ -159,13 +150,25 @@ export const useSystemArchitectureProposal = ({
     }
   };
 
-  const dismiss = () => {
-    void fetch(`/api/projects/${projectId}/system-proposal`, {
-      method: 'DELETE',
-      headers: headers(),
-    }).catch(() => undefined);
-    systemArchitectureProposalStore.set(null);
-    setFetched(null);
+  const dismiss = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/projects/${projectId}/system-proposal?proposalId=${encodeURIComponent(proposal.id)}`,
+        { method: 'DELETE', headers: headers() },
+      );
+      if (!response.ok) {
+        setError('The proposal changed or could not be dismissed.');
+        return;
+      }
+      systemArchitectureProposalStore.set(null);
+      setFetched(null);
+    } catch {
+      setError('The proposal could not be dismissed.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const sections: SystemProposalSection[] = SECTIONS.flatMap(([collection, heading]) => {

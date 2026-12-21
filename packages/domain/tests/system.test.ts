@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   SYSTEM_COLLECTIONS,
   applySystemOperation,
+  createProject,
   createSystemPayloadFromBrainstorm,
   deterministicSystemId,
   parseSystemPayload,
+  systemPayloadAsJson,
+  systemPayloadForAcceptedBrief,
   systemReadiness,
   type AcceptedSnapshot,
   type AnySystemElement,
@@ -273,6 +276,79 @@ describe('S07 canonical System schemas and operations', () => {
     expect(initial.unresolvedItems).toMatchObject([
       { summary: 'Commercial packaging', source: 'brainstorm', carryForward: true },
     ]);
+  });
+
+  it('carries a long confirmed decision from a legacy brief', () => {
+    const snapshot = brainstormSnapshot();
+    const decision = {
+      id: 'problem',
+      title: 'Problem',
+      status: 'confirmed',
+      value: 'Complete product requirements. '.repeat(30).trim(),
+    };
+    const result = createSystemPayloadFromBrainstorm(snapshot.projectId, {
+      ...snapshot,
+      payload: { decisions: [decision] },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        brainstormAuthority: {
+          acceptedDecisions: [
+            { id: 'problem', label: 'Problem', value: decision.value, status: 'Confirmed' },
+          ],
+        },
+      },
+    });
+  });
+
+  it('refreshes accepted brief authority while retaining an existing architecture', () => {
+    const previous = populatedPayload();
+    const old = brainstormSnapshot();
+    const accepted = {
+      ...old,
+      id: 'snapshot-brainstorm-002',
+      sourceWorkingRevision: old.sourceWorkingRevision + 1,
+      payload: {
+        ...(old.payload as object),
+        unresolvedItems: ['Additional product question'],
+      },
+    };
+    const initial = createProject(old.projectId, old.acceptedAt);
+    const project = {
+      ...initial,
+      arenas: {
+        ...initial.arenas,
+        Brainstorm: {
+          ...initial.arenas.Brainstorm,
+          currentAcceptedSnapshotId: accepted.id,
+          acceptedSnapshots: [accepted],
+        },
+        System: {
+          ...initial.arenas.System,
+          workingState: {
+            revision: 1,
+            updatedAt: old.acceptedAt,
+            payload: systemPayloadAsJson(previous),
+            origin: 'user-manual' as const,
+          },
+        },
+      },
+    };
+    const result = systemPayloadForAcceptedBrief(project);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.brainstormAuthority.snapshotId).toBe(accepted.id);
+    expect(result.value.brainstormAuthority.carriedUnresolvedItems).toEqual([
+      'Additional product question',
+    ]);
+    for (const collection of SYSTEM_COLLECTIONS)
+      expect(result.value[collection]).toEqual(previous[collection]);
+    expect(result.value.unresolvedItems).toEqual(
+      expect.arrayContaining([
+        ...previous.unresolvedItems,
+        expect.objectContaining({ summary: 'Additional product question', carryForward: true }),
+      ]),
+    );
   });
 
   it('refuses to accept a System that only carries authority', () => {

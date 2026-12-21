@@ -90,34 +90,12 @@ export async function POST(
         { status: statusForPersistenceCode(persisted.error.code) },
       );
     if (actor === 'product-pal' && typeof body.replyToTurnId === 'string') {
-      const finished = await finishProductPalTurn(
+      await finishProductPalTurn(
         projectId,
         body.replyToTurnId,
         status === 'interrupted' ? 'failed' : status,
+        access.principal.subject,
       );
-      if (finished === undefined) {
-        // No lease matched this turn id. If some other turn is still active the
-        // conversation is about to deadlock, so finish it rather than reporting
-        // success and leaving the project unable to take another turn.
-        const active = await activeProductPalTurnForProject(projectId);
-        if (active !== undefined && active.turnId !== body.replyToTurnId)
-          await finishProductPalTurn(
-            projectId,
-            active.turnId,
-            status === 'interrupted' ? 'failed' : status,
-          ).catch(() => undefined);
-        if (active?.turnId === body.replyToTurnId)
-          return NextResponse.json(
-            {
-              success: false,
-              error: {
-                code: 'PRODUCT_PAL_TURN_FINISH_FAILED',
-                message: 'The Product Pal turn was recorded but could not be finalized safely.',
-              },
-            },
-            { status: 503 },
-          );
-      }
     }
     return NextResponse.json({ success: true, recorded: true, replayed });
   } catch (error) {

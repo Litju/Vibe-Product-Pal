@@ -255,7 +255,8 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
       // durable tail first, then attach at the current cursor.
       try {
         const attached = this.client.sessions.attach(requested);
-        const snapshot = await attached.snapshot();
+        // A saved run may disappear across deployments; Eve retries its 404s for about 35 seconds.
+        const snapshot = await attached.snapshot({ signal: AbortSignal.timeout(4_000) });
         const eve = this.client.sessions.attach(requested, {
           streamIndex: snapshot.session.streamIndex,
         });
@@ -504,7 +505,6 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
   private bindServerSession = async (
     input: WebRuntimeTurnInput,
     eveSessionId: string,
-    retried = false,
   ): Promise<WebRuntimeTurnInput> => {
     const response = await fetch('/api/eve/session/bind', {
       method: 'POST',
@@ -527,26 +527,6 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
       typeof body?.error?.message === 'string'
         ? body.error.message
         : 'The assistant could not connect to this workspace.';
-    if (code === 'STALE_WORKING_REVISION' && !retried) {
-      const workspace = await fetch(
-        `/api/projects/${encodeURIComponent(input.projectId)}/workspace/${input.arena}`,
-        { headers: bindHeaders(), cache: 'no-store' },
-      );
-      const current = (await workspace.json().catch(() => null)) as {
-        readonly workingRevision?: unknown;
-      } | null;
-      if (
-        workspace.ok &&
-        typeof current?.workingRevision === 'number' &&
-        Number.isSafeInteger(current.workingRevision) &&
-        current.workingRevision >= 0
-      )
-        return this.bindServerSession(
-          { ...input, expectedWorkingRevision: current.workingRevision },
-          eveSessionId,
-          true,
-        );
-    }
     throw new EveSessionBindingError(code, message);
   };
 

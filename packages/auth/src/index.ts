@@ -28,16 +28,10 @@ export interface ProductionAuthConfiguration {
   readonly missing: readonly string[];
 }
 
-/**
- * Social accounts may join the same canonical VPP user only through the
- * explicitly trusted providers and only when their email matches exactly.
- * Existing email/password users were created without local email verification,
- * so the trusted-provider boundary intentionally permits that legacy state.
- */
+// Implicit linking requires a verified email on both accounts.
 export const socialAccountLinkingOptions = {
   enabled: true,
-  trustedProviders: ['google', 'github'],
-  requireLocalEmailVerified: false,
+  requireLocalEmailVerified: true,
   allowDifferentEmails: false,
   disableImplicitLinking: false,
 };
@@ -144,87 +138,32 @@ const normalizedOrigin = (value: string | undefined): string | null => {
   }
 };
 
-const exactVercelOrigin = (): string | null => {
+const vercelOrigin = (variable: string): string | null => {
   if (process.env.VERCEL !== '1') return null;
-  const host = nonEmptyEnvironmentValue('VERCEL_URL');
+  const host = nonEmptyEnvironmentValue(variable);
   if (host === null || host.includes('/') || host.includes('@') || host.includes(':')) return null;
   if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app$/i.test(host)) return null;
   return `https://${host.toLowerCase()}`;
 };
 
+const exactVercelOrigin = (): string | null => vercelOrigin('VERCEL_URL');
+
 const allowedAuthOrigins = (canonicalOrigin: string): readonly string[] => [
   ...new Set(
-    [canonicalOrigin, exactVercelOrigin()].filter((value): value is string => value !== null),
+    [
+      canonicalOrigin,
+      exactVercelOrigin(),
+      exactVercelOrigin() === null ? null : vercelOrigin('VPP_STAGED_AUTH_HOST'),
+    ].filter((value): value is string => value !== null),
   ),
 ];
 
-const deliverAuthEmail = async (
-  email: string,
-  url: string,
-  kind: 'verification' | 'password-reset',
-): Promise<void> => {
-  const apiKey = nonEmptyEnvironmentValue('RESEND_API_KEY');
-  const from = nonEmptyEnvironmentValue('AUTH_EMAIL_FROM');
-  if (apiKey === null || from === null)
-    throw new Error('AUTH_EMAIL_NOT_CONFIGURED: missing RESEND_API_KEY or AUTH_EMAIL_FROM');
-
-  const actionURL = new URL(url);
-  const expectedOrigin = normalizedOrigin(nonEmptyEnvironmentValue('BETTER_AUTH_URL') ?? undefined);
-  if (
-    expectedOrigin === null ||
-    !allowedAuthOrigins(expectedOrigin).includes(actionURL.origin) ||
-    (isProduction() && actionURL.protocol !== 'https:')
-  )
-    throw new Error(
-      kind === 'verification'
-        ? 'AUTH_EMAIL_INVALID_VERIFICATION_URL'
-        : 'AUTH_EMAIL_INVALID_PASSWORD_RESET_URL',
-    );
-
-  const verification = kind === 'verification';
-  const subject = verification
-    ? 'Verify your VibeProductPal account'
-    : 'Reset your VibeProductPal password';
-  const instruction = verification
-    ? 'Verify your email address to finish creating your VibeProductPal account:'
-    : 'Use this link to reset your VibeProductPal password:';
-
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from,
-      to: [email],
-      subject,
-      text: `${instruction}\n\n${actionURL.toString()}\n\nThis link expires in one hour. If you did not request this, you can ignore this email.`,
-    }),
-  });
-  if (!response.ok) throw new Error('AUTH_EMAIL_DELIVERY_FAILED');
-};
-
-export const emailVerificationOptions = {
-  sendVerificationEmail: async ({ user, url }: { user: { email: string }; url: string }) => {
-    await deliverAuthEmail(user.email, url, 'verification');
-  },
-  sendOnSignUp: true,
-  autoSignInAfterVerification: false,
-  expiresIn: 3600,
-} as const;
-
 export const emailAndPasswordOptions = {
   enabled: true,
-  autoSignIn: false,
+  disableSignUp: true,
   requireEmailVerification: true,
   minPasswordLength: 8,
   maxPasswordLength: 128,
-  revokeSessionsOnPasswordReset: true,
-  sendResetPassword: async ({ user, url }: { user: { email: string }; url: string }) => {
-    await deliverAuthEmail(user.email, url, 'password-reset');
-  },
-  resetPasswordTokenExpiresIn: 3600,
 } as const;
 
 type SocialProvider = 'google' | 'github';
@@ -253,7 +192,10 @@ const socialProviderEnvironment = (provider: SocialProvider) => {
   return {
     clientId: clientId as string,
     clientSecret: clientSecret as string,
-    redirectURI: redirectURI as string,
+    // Keep Google's callback on the allowlisted origin that initiated the exchange.
+    ...(provider === 'google' && exactVercelOrigin() !== null
+      ? {}
+      : { redirectURI: redirectURI as string }),
   };
 };
 
@@ -286,7 +228,7 @@ export const createBetterAuth = () => {
   configureNeonWebSocket();
   databasePool = new Pool({ connectionString: environment.databaseUrl });
   const trustedOrigins = [
-    environment.origin,
+    ...allowedAuthOrigins(environment.origin),
     process.env.VERCEL_URL,
     process.env.VERCEL_BRANCH_URL,
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
@@ -307,23 +249,30 @@ export const createBetterAuth = () => {
             protocol: 'https',
           },
     secret: environment.secret,
-    trustedOrigins: [
-      ...new Set([
-        ...trustedOrigins,
-        ...(exactVercelOrigin() ? [exactVercelOrigin() as string] : []),
-      ]),
-    ],
+    trustedOrigins: [...new Set(trustedOrigins)],
     socialProviders: configuredSocialProviders(),
     account: {
       accountLinking: socialAccountLinkingOptions,
     },
-    emailVerification: emailVerificationOptions,
+    disabledPaths: [
+      '/sign-up/email',
+      '/request-password-reset',
+      '/reset-password',
+      '/send-verification-email',
+      '/verify-email',
+      '/change-email',
+      '/set-password',
+    ],
     emailAndPassword: emailAndPasswordOptions,
     databaseHooks: {
       user: {
         create: {
           before: async (user) => {
             rejectDisallowedEmail(user.email);
+            if (!user.emailVerified)
+              throw new APIError('FORBIDDEN', {
+                message: 'A verified provider email is required.',
+              });
           },
         },
       },

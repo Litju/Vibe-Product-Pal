@@ -118,6 +118,11 @@ const TOOL_OUTCOMES: Readonly<Record<string, Readonly<Record<ProductPalToolState
     completed: 'Prepared export',
     failed: 'Could not prepare export',
   },
+  reopen_brainstorm: {
+    running: 'Reopening Product Brief',
+    completed: 'Reopened Product Brief',
+    failed: 'Could not reopen Product Brief',
+  },
   navigate_arena: {
     running: 'Opening next step',
     completed: 'Opened next step',

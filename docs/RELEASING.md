@@ -6,24 +6,24 @@ Vibe Product Pal uses the same Atelier application on Vercel and in the Windows 
 
 Link the existing Vercel project to the release checkout. Its root directory is `apps/web` and its Node.js version is 24. Supply these settings through Vercel environment variables. Keep secret values in the platform's secret store.
 
-| Settings                                                                    | Purpose                                                                                                                                |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                                              | Connection to the existing Neon database used by Better Auth and project storage.                                                      |
-| `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`                                     | Canonical public origin and session signing secret. Keep the secret stable across deployments.                                         |
-| `RESEND_API_KEY`, `AUTH_EMAIL_FROM`                                         | Transactional email credentials and verified sender for registration and account recovery.                                             |
-| `OPENCODE_API_KEY`, `VPP_EVE_PROVIDER`, `VPP_EVE_MODEL`, `VPP_EVE_BASE_URL` | Real Product Pal inference. The hosted provider is `opencode-go`.                                                                      |
-| `VPP_TOOL_CALLBACK_TOKEN`, `VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL`           | Authenticated calls from Eve to the application. Set the latter to `1` on Vercel so staged and live builds call their own application. |
-| `VERCEL_AUTOMATION_BYPASS_SECRET`                                           | The Vercel project’s automation bypass used by Eve when the deployment is protected.                                                   |
+| Settings                                                                    | Purpose                                                                                                                                      |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                                                              | Connection to the existing Neon database used by Better Auth and project storage.                                                            |
+| `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`                                     | Set the origin to `https://vibe-product-pal.vercel.app`. Use the existing session signing secret. Keep the secret stable across deployments. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`           | Existing Google web client and its registered callback, `https://vibe-product-pal.vercel.app/api/auth/callback/google`.                      |
+| `OPENCODE_API_KEY`, `VPP_EVE_PROVIDER`, `VPP_EVE_MODEL`, `VPP_EVE_BASE_URL` | Real Product Pal inference. The hosted provider is `opencode-go`.                                                                            |
+| `VPP_TOOL_CALLBACK_TOKEN`, `VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL`           | Authenticated calls from Eve to the application. Set the latter to `1` on Vercel so staged and live builds call their own application.       |
+| `VERCEL_AUTOMATION_BYPASS_SECRET`                                           | The Vercel project’s automation bypass used by Eve when the deployment is protected.                                                         |
 
 Vercel OIDC supplies identity for hosted prototype execution. See [the environment template](../.env.example) for development options, admission settings, and deployment-specific configuration.
 
 ## Stage, qualify, and promote
 
-Set `VPP_PUBLIC_REGISTRATION=true` to enable verified public accounts. In private mode, the server checks `VPP_ALLOWED_EMAILS`. Hosted accounts can start up to 100 Product Pal turns per UTC day by default. Use `VPP_PRODUCT_PAL_DAILY_TURN_LIMIT` to configure that allowance.
+Set `VPP_PUBLIC_REGISTRATION=true` to enable public Google registration. Legacy password sign-in requires prior email verification. Automatic Google linking requires the same verified email on both accounts and retains the original user and project memberships. Unverified legacy accounts require an ownership review before they can link. In private mode, the server checks `VPP_ALLOWED_EMAILS`. Hosted accounts can start up to 100 Product Pal turns per UTC day by default. Use `VPP_PRODUCT_PAL_DAILY_TURN_LIMIT` to configure that allowance.
 
 1. Check that GitHub CI passed on the exact release commit. Use a clean checkout and verify the linked Vercel project before running `vercel deploy --prod --skip-domain`.
 2. Verify the Vercel deployment's commit metadata and successful build. The production build runs the idempotent Neon migration command before compiling the application. Check the migration history table and confirm that Better Auth and the project schema are ready.
-3. Qualify the staged URL with disposable accounts and a benign project. Exercise account recovery, project ownership, Product Pal in all five arenas, approved changes, source edits, real Sandbox runs, and the exported project's build. Remove test projects and accounts after collecting results.
+3. If Google requires a stable callback, set `VPP_STAGED_AUTH_HOST` on the candidate deployment to the existing registered preview hostname and assign that preview alias to the candidate. Qualify the staged URL with disposable accounts and a benign project. Check that email registration and recovery endpoints return 404. Exercise Google sign-in, session persistence, logout, project isolation, Product Pal in all five arenas, approved changes, source edits, real Sandbox runs, and the exported project's build. Remove test projects and accounts after collecting results.
 4. Record the currently promoted deployment as the rollback target. Use `vercel promote <verified-deployment>` and check that the public URL serves the accepted build. Repeat sign-in, project readback, and a real Product Pal interaction on the public domain.
 5. Monitor Vercel runtime errors and request status, Neon compute and database errors, and the inference provider's usage dashboard. If you roll back with `vercel rollback <previous-deployment>`, verify the public URL again. A deployment rollback leaves applied database migrations in place.
 

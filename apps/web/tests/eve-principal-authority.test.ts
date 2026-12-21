@@ -223,15 +223,22 @@ describe('Product Pal turn lease invariants', () => {
     await expect(activeProductPalTurnForProject(projectId)).resolves.toBeUndefined();
   });
 
-  it('recovers a lease stranded by a completion recorded under another turn id', async () => {
+  it('recovers an expired lease without reclaiming an active same-session turn', async () => {
     const projectId = 'project-stranded';
     const revision = await brainstormRevision(projectId);
     await bindEveSession('session-stranded', bindingFor(projectId, 'u1', 'turn-1', revision));
-    // The client records completion against an id the lease never used.
-    await finishProductPalTurn(projectId, 'turn-mismatched', 'completed');
+    await finishProductPalTurn(projectId, 'turn-mismatched', 'completed', 'u1');
+    await finishProductPalTurn(projectId, 'turn-1', 'completed', 'another-user');
     expect((await activeProductPalTurnForProject(projectId))?.turnId).toBe('turn-1');
+    await expect(
+      bindEveSession('session-stranded', bindingFor(projectId, 'u1', 'turn-2', revision)),
+    ).rejects.toThrow('PRODUCT_PAL_TURN_CONFLICT');
 
-    await bindEveSession('session-stranded', bindingFor(projectId, 'u1', 'turn-2', revision));
+    const replacement = bindingFor(projectId, 'u1', 'turn-2', revision);
+    await bindEveSession('session-fresh', {
+      ...replacement,
+      boundAt: new Date(Date.parse(replacement.boundAt) + 181_000).toISOString(),
+    });
 
     expect((await activeProductPalTurnForProject(projectId))?.turnId).toBe('turn-2');
   });

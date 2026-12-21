@@ -1,3 +1,4 @@
+import { PRODUCT_PAL_TURN_LEASE_MS } from '@vibeproductpal/application';
 import {
   mkdirSync,
   readFileSync,
@@ -256,7 +257,7 @@ export class LocalFileProjectRepository
     update: EveSessionBindingUpdate,
   ): Promise<ProjectRepositoryResult<true>> {
     const existing = this.eveBindings.get(sessionId);
-    if (existing === undefined)
+    if (existing === undefined || existing.messageId !== update.messageId)
       return { ok: false, error: { code: 'NOT_FOUND', message: 'The Eve session is not bound.' } };
     this.eveBindings.set(sessionId, structuredClone({ ...existing, ...update }));
     return { ok: true, value: true };
@@ -303,7 +304,16 @@ export class LocalFileProjectRepository
     const active = [...this.turnLeases.values()].find(
       (candidate) => candidate.projectId === lease.projectId && candidate.status === 'active',
     );
-    if (active !== undefined) return conflict('Another Product Pal turn is already active.');
+    if (active !== undefined) {
+      const age = Date.parse(lease.startedAt) - Date.parse(active.startedAt);
+      if (!(age >= PRODUCT_PAL_TURN_LEASE_MS))
+        return conflict('Another Product Pal turn is already active.');
+      this.turnLeases.set(membershipKey(active.projectId, active.turnId), {
+        ...active,
+        status: 'failed',
+        updatedAt: lease.startedAt,
+      });
+    }
     this.turnLeases.set(key, structuredClone(lease));
     return { ok: true, value: structuredClone(lease) };
   }
@@ -313,6 +323,7 @@ export class LocalFileProjectRepository
     turnId: string,
     status: Exclude<ProductPalTurnLeaseStatus, 'active'>,
     updatedAt: string,
+    principalSubject?: string,
   ): Promise<ProjectRepositoryResult<ProductPalTurnLease | null>> {
     if (
       projectId.trim().length === 0 ||
@@ -323,7 +334,11 @@ export class LocalFileProjectRepository
       return failure('The Product Pal turn completion is invalid.');
     const key = membershipKey(projectId, turnId);
     const existing = this.turnLeases.get(key);
-    if (existing === undefined) return { ok: true, value: null };
+    if (
+      existing === undefined ||
+      (principalSubject !== undefined && existing.principalSubject !== principalSubject)
+    )
+      return { ok: true, value: null };
     if (existing.status !== 'active') {
       if (existing.status === status) return { ok: true, value: structuredClone(existing) };
       return conflict('The Product Pal turn has already finished.');

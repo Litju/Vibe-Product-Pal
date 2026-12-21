@@ -44,6 +44,37 @@ describe('browser Eve session adapter', () => {
     expect(handle.sessionId.startsWith('web-pending-')).toBe(true);
   });
 
+  it('falls back to a fresh logical session when resuming a saved run times out', async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    try {
+      const snapshot = vi.fn(
+        ({ signal }: { signal: AbortSignal }) =>
+          new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }),
+      );
+      const adapter = new BrowserEveProductPalSessionAdapter({
+        sessions: { attach: () => ({ snapshot }) },
+      } as never);
+
+      const opening = adapter.openOrResumeSession({
+        projectId: 'eve-retry-project',
+        requestId: 'eve-retry-request',
+        sessionId: 'wrun-expired',
+      });
+      controller.abort();
+      const handle = await opening;
+
+      expect(timeout).toHaveBeenCalledWith(4_000);
+      expect(snapshot).toHaveBeenCalledWith({ signal: controller.signal });
+      expect(handle.resumed).toBe(false);
+      expect(handle.sessionId).toMatch(/^web-pending-/);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('keeps the logical handle usable after Eve creates the durable session', async () => {
     const order: string[] = [];
     const fetchMock = vi.fn(async () => {

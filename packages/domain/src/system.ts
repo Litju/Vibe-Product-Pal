@@ -1,4 +1,10 @@
-import type { AcceptedSnapshot, JsonValue, WorkingChangeOrigin } from './model';
+import {
+  currentAcceptedSnapshot,
+  type AcceptedSnapshot,
+  type JsonValue,
+  type ProductProject,
+  type WorkingChangeOrigin,
+} from './model';
 // Composition lives in its own module because it is large; the cycle between the
 // two is type-level plus a call inside `applySystemOperation`, never evaluated at
 // module load.
@@ -525,6 +531,9 @@ const isLineage = (value: unknown): value is SystemLineageEntry =>
   (value.targetId === undefined || isSystemIdentifier(value.targetId)) &&
   (value.instructionReference === undefined || text(value.instructionReference)) &&
   (value.suggestionId === undefined || text(value.suggestionId));
+const decisionText = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+
 const isBrainstormAuthority = (value: unknown): value is BrainstormAuthorityTransfer =>
   record(value) &&
   exact(value, [
@@ -542,7 +551,7 @@ const isBrainstormAuthority = (value: unknown): value is BrainstormAuthorityTran
       exact(decision, ['id', 'label', 'value', 'status']) &&
       isSystemIdentifier(decision.id) &&
       text(decision.label) &&
-      text(decision.value) &&
+      decisionText(decision.value) &&
       decision.status === 'Confirmed',
   ) &&
   new Set(value.acceptedDecisions.map((decision) => decision.id)).size ===
@@ -825,30 +834,39 @@ export const createSystemPayloadFromBrainstorm = (
       'BRAINSTORM_AUTHORITY_MISMATCH',
       'System requires the active project accepted Brainstorm Snapshot.',
     );
-  const decisions = Array.isArray(snapshot.payload.decisions)
-    ? snapshot.payload.decisions.filter(
-        (decision) =>
-          record(decision) &&
-          isSystemIdentifier(decision.id) &&
-          text(decision.label) &&
-          text(decision.value) &&
-          decision.status === 'Confirmed',
-      )
-    : [];
+  const decisions = (
+    Array.isArray(snapshot.payload.decisions) ? snapshot.payload.decisions : []
+  ).flatMap((decision) => {
+    if (
+      !record(decision) ||
+      !isSystemIdentifier(decision.id) ||
+      !decisionText(decision.value) ||
+      typeof decision.status !== 'string' ||
+      decision.status.toLowerCase() !== 'confirmed'
+    )
+      return [];
+    return [
+      {
+        id: decision.id,
+        label: text(decision.label)
+          ? decision.label
+          : text(decision.title)
+            ? decision.title
+            : decision.id,
+        value: decision.value,
+        status: 'Confirmed' as const,
+      },
+    ];
+  });
   const unresolved = Array.isArray(snapshot.payload.unresolvedItems)
-    ? snapshot.payload.unresolvedItems.filter(text)
+    ? [...new Set(snapshot.payload.unresolvedItems.filter(text))]
     : [];
   const payload: SystemPayloadV1 = {
     schemaVersion: 1,
     brainstormAuthority: {
       snapshotId: snapshot.id,
       sourceWorkingRevision: snapshot.sourceWorkingRevision,
-      acceptedDecisions: decisions.map((decision) => ({
-        id: String(decision.id),
-        label: String(decision.label),
-        value: String(decision.value),
-        status: 'Confirmed',
-      })),
+      acceptedDecisions: decisions,
       carriedUnresolvedItems: unresolved,
     },
     actors: [],
@@ -872,6 +890,52 @@ export const createSystemPayloadFromBrainstorm = (
     lineage: [],
   };
   return parseSystemPayload(payload, projectId);
+};
+
+// Use the accepted brief even when an existing System canvas predates that checkpoint.
+export const systemPayloadForAcceptedBrief = (
+  project: ProductProject,
+): SystemResult<SystemPayloadV1> => {
+  const snapshot = currentAcceptedSnapshot(project, 'Brainstorm');
+  if (snapshot === null)
+    return fail(
+      'BRAINSTORM_AUTHORITY_MISMATCH',
+      'Accept the Product Brief before designing Structure.',
+    );
+  const fresh = createSystemPayloadFromBrainstorm(project.projectId, snapshot);
+  if (!fresh.ok) return fresh;
+  if (fresh.value.brainstormAuthority.acceptedDecisions.length === 0)
+    return fail(
+      'BRAINSTORM_AUTHORITY_MISMATCH',
+      'The accepted Product Brief has no confirmed decisions.',
+    );
+
+  const working = project.arenas.System.workingState;
+  if (working === null) return fresh;
+  const existing = parseSystemPayload(working.payload, project.projectId);
+  if (!existing.ok) return existing;
+  const unresolvedItems = [...existing.value.unresolvedItems];
+  for (const item of fresh.value.unresolvedItems) {
+    if (
+      unresolvedItems.some(
+        (prior) =>
+          prior.source === 'brainstorm' && prior.carryForward && prior.summary === item.summary,
+      )
+    )
+      continue;
+    let id = item.id;
+    for (let suffix = 2; unresolvedItems.some((prior) => prior.id === id); suffix++)
+      id = `${item.id}-${suffix}`;
+    unresolvedItems.push({ ...item, id });
+  }
+  return parseSystemPayload(
+    {
+      ...existing.value,
+      brainstormAuthority: fresh.value.brainstormAuthority,
+      unresolvedItems,
+    },
+    project.projectId,
+  );
 };
 
 export const systemReadiness = (

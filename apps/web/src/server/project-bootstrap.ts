@@ -10,7 +10,7 @@ import { type Arena, type JsonValue, type ProductProject } from '@vibeproductpal
  * whose value is blank, so an untouched project shows an empty brief and a
  * "Forming" confidence until the conversation actually fills it in.
  */
-const BRAINSTORM_CATEGORY_IDS = [
+export const BRAINSTORM_CATEGORY_IDS = [
   'product-direction',
   'primary-user',
   'problem',
@@ -21,7 +21,7 @@ const BRAINSTORM_CATEGORY_IDS = [
   'open-decisions',
 ] as const;
 
-const brainstormPayload = (): JsonValue => ({
+export const brainstormPayload = () => ({
   decisions: BRAINSTORM_CATEGORY_IDS.map((id, index) => ({
     id,
     label: id
@@ -32,7 +32,7 @@ const brainstormPayload = (): JsonValue => ({
     status: 'Not discussed',
     lineage: [],
     priority: index + 1,
-  })) as JsonValue,
+  })),
   directions: [],
   unresolvedItems: [],
   contradictions: [],

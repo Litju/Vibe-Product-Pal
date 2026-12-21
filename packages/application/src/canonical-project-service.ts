@@ -11,6 +11,7 @@ export interface CanonicalProjectRecord {
   readonly artifacts: Readonly<Record<string, JsonValue>>;
   readonly history: readonly JsonValue[];
   readonly productPal?: ProductPalPersistenceV1;
+  readonly pendingArchitectureProposal?: PendingArchitectureProposal;
   /** Durable command receipts. They are part of the complete record, not workspace UI state. */
   readonly commandReceipts?: readonly CanonicalCommandReceipt[];
   /**
@@ -22,6 +23,15 @@ export interface CanonicalProjectRecord {
    * record so every host stores it the one way it already stores everything.
    */
   readonly library?: ProjectLibraryEntry;
+}
+
+export interface PendingArchitectureProposal {
+  readonly id: string;
+  readonly principalSubject: string;
+  readonly sourceFingerprint: string;
+  readonly draft: JsonValue;
+  readonly prospective: JsonValue;
+  readonly proposedAt: string;
 }
 
 export interface ProjectLibraryEntry {
@@ -104,6 +114,7 @@ export interface CanonicalProjectCommitInput {
   readonly baseFingerprint: string;
   readonly expectedRevision: number;
   readonly commandReceipt?: CanonicalCommandReceipt;
+  readonly consumeArchitectureProposalId?: string;
 }
 
 export interface CanonicalProjectCommit {
@@ -256,6 +267,15 @@ export class CanonicalProjectService {
         'The commit contains a stale project revision.',
       );
 
+    if (
+      input.consumeArchitectureProposalId !== undefined &&
+      current.pendingArchitectureProposal?.id !== input.consumeArchitectureProposalId
+    )
+      return failure(
+        'revision',
+        'STALE_PROJECT_REVISION',
+        'The pending architecture proposal changed.',
+      );
     const existingReceipt =
       input.commandReceipt === undefined
         ? undefined
@@ -281,6 +301,12 @@ export class CanonicalProjectService {
       artifacts: input.artifacts,
       history: input.history,
       productPal: current.productPal ?? this.options.createProductPal(input.projectId),
+      ...(input.consumeArchitectureProposalId !== undefined ||
+      current.pendingArchitectureProposal === undefined
+        ? {}
+        : {
+            pendingArchitectureProposal: current.pendingArchitectureProposal,
+          }),
       ...(current.library === undefined ? {} : { library: current.library }),
       ...(commandReceipts === undefined ? {} : { commandReceipts }),
     };
@@ -339,23 +365,43 @@ export class CanonicalProjectService {
     projectId: string,
     update: (value: ProductPalPersistenceV1) => ProductPalPersistenceV1,
   ): Promise<CanonicalProjectResult<CanonicalProjectRecord>> {
+    return this.updateMetadata(projectId, (current) => ({
+      ...current,
+      productPal: update(current.productPal ?? this.options.createProductPal(projectId)),
+    }));
+  }
+
+  public async updateArchitectureProposal(
+    projectId: string,
+    update: (record: CanonicalProjectRecord) => PendingArchitectureProposal | undefined,
+  ): Promise<CanonicalProjectResult<CanonicalProjectRecord>> {
+    return this.updateMetadata(projectId, (current) => {
+      const proposal = update(current);
+      const { pendingArchitectureProposal: _previous, ...record } = current;
+      return proposal === undefined ? record : { ...record, pendingArchitectureProposal: proposal };
+    });
+  }
+
+  private async updateMetadata(
+    projectId: string,
+    update: (record: CanonicalProjectRecord) => CanonicalProjectRecord,
+  ): Promise<CanonicalProjectResult<CanonicalProjectRecord>> {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const loaded = await this.read(projectId);
       if (!loaded.ok) return loaded;
       if (loaded.value === null)
         return failure('project', 'PROJECT_NOT_FOUND', 'The project does not exist.');
       const current = loaded.value;
-      let productPal: ProductPalPersistenceV1;
+      let next: CanonicalProjectRecord;
       try {
-        productPal = update(current.productPal ?? this.options.createProductPal(projectId));
+        next = update(current);
       } catch {
         return failure(
-          'project',
-          'PROJECT_MISMATCH',
-          'Product Pal memory rejected the requested durable update.',
+          'revision',
+          'STALE_PROJECT_REVISION',
+          'The project changed before the update could be saved.',
         );
       }
-      const next = { ...current, productPal };
       try {
         const persisted = await this.repository.persist(next, {
           expectedRevision: current.project.revision,
