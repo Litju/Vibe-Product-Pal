@@ -9,6 +9,7 @@ import {
   editArenaWorking,
   predecessorArena,
   systemPayloadAsJson,
+  systemPayloadForAcceptedBrief,
   composeSystemArchitecture,
   parseSystemPayload,
   sha256CanonicalJson,
@@ -883,10 +884,12 @@ export class SemanticApplicationService {
       const record = loaded.value;
       if (record === null)
         return failure('TARGET_NOT_FOUND', 'The project could not be opened for preview.');
-      const parsed = parseSystemPayload(
-        record.project.arenas.System.workingState?.payload,
-        command.projectId,
-      );
+      if (record.project.activeArena !== 'System')
+        return failure(
+          'INVALID_OPERATION',
+          'Open the active Structure arena before proposing architecture.',
+        );
+      const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return failure('INVALID_OPERATION', parsed.error.message);
       const composed = composeSystemArchitecture(parsed.value, command.draft, command.projectId);
       if (!composed.ok) return failure('INVALID_OPERATION', composed.error.message);
@@ -905,10 +908,7 @@ export class SemanticApplicationService {
       };
     }
     return this.commitSemanticCommand(command, command.arena, command, (record) => {
-      const parsed = parseSystemPayload(
-        record.project.arenas.System.workingState?.payload,
-        command.projectId,
-      );
+      const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return candidateFailure('INVALID_OPERATION', parsed.error.message);
       return this.commitSystemOperation(record, command, parsed.value, {
         type: 'compose-system-architecture',

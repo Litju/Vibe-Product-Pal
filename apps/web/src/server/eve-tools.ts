@@ -1,6 +1,12 @@
 import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
-import { ARENAS, successorArena, type Arena, type JsonValue } from '@vibeproductpal/domain';
+import {
+  ARENAS,
+  successorArena,
+  systemPayloadForAcceptedBrief,
+  type Arena,
+  type JsonValue,
+} from '@vibeproductpal/domain';
 import { isRecord, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
 import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
@@ -221,13 +227,15 @@ const runTool = async (
 
   if (toolName === 'inspect_workspace') {
     const area = record.project.arenas[arena];
+    const system = arena === 'System' ? systemPayloadForAcceptedBrief(record.project) : null;
     return ok(arena, record.project.revision, [], {
       projectId: binding.projectId,
       viewedArena: arena,
       activeArena: record.project.activeArena,
       canonicalRevision: record.project.revision,
       workingRevision: area.workingRevision,
-      artifact: area.workingState?.payload ?? null,
+      artifact: system?.ok === true ? system.value : (area.workingState?.payload ?? null),
+      ...(system?.ok === false ? { briefAuthorityError: system.error.message } : {}),
     });
   }
   if (toolName === 'inspect_selection') {

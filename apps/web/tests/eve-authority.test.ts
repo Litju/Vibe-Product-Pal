@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { parseSystemPayload, systemPayloadAsJson } from '@vibeproductpal/domain';
 import { POST as reopenCheckpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import {
   bindEveSession,
@@ -420,7 +421,7 @@ describe('Eve user-principal authority', () => {
     expect(repaired.arenas.System.downstreamStatus).toBe('requires-review');
   });
 
-  it('lets Product Pal apply the pending System proposal after conversational approval', async () => {
+  it('composes and applies System from the current brief despite a stale canvas', async () => {
     Reflect.set(process.env, 'NODE_ENV', 'test');
     process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
     resetWebDevelopmentState();
@@ -481,6 +482,61 @@ describe('Eve user-principal authority', () => {
       }),
     );
     expect(navigation.status).toBe(200);
+    const advanced = await openWebProject(projectId);
+    const system = advanced.project.arenas.System;
+    const parsed = parseSystemPayload(system.workingState?.payload, projectId);
+    if (!parsed.ok || system.workingState === null)
+      throw new Error('Expected an initialized System canvas.');
+    const outdated = systemPayloadAsJson({
+      ...parsed.value,
+      brainstormAuthority: {
+        ...parsed.value.brainstormAuthority,
+        snapshotId: 'old-empty-checkpoint',
+        acceptedDecisions: [],
+      },
+    });
+    const legacy = await canonicalProjectService.commit({
+      projectId,
+      project: {
+        ...advanced.project,
+        revision: advanced.project.revision + 1,
+        arenas: {
+          ...advanced.project.arenas,
+          System: { ...system, workingState: { ...system.workingState, payload: outdated } },
+        },
+      },
+      artifacts: advanced.artifacts,
+      history: advanced.history,
+      baseRevision: advanced.project.revision,
+      baseFingerprint: projectFingerprintFor(advanced),
+      expectedRevision: advanced.project.revision + 1,
+    });
+    if (!legacy.ok) throw new Error(legacy.error.message);
+    const inspection = await executeBoundTool(
+      new NextRequest('http://localhost/api/eve/tools', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer callback-test-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          eveSessionId: sessionId,
+          callId: 'inspect-stale',
+          toolName: 'inspect_workspace',
+          input: {},
+        }),
+      }),
+    );
+    expect(await inspection.json()).toMatchObject({
+      data: {
+        artifact: {
+          brainstormAuthority: {
+            snapshotId: parsed.value.brainstormAuthority.snapshotId,
+            acceptedDecisions: expect.arrayContaining([expect.objectContaining({ id: 'problem' })]),
+          },
+        },
+      },
+    });
     const proposal = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -500,6 +556,8 @@ describe('Eve user-principal authority', () => {
     );
 
     const withProposal = await openWebProject(projectId);
+    expect(withProposal.project.arenas.System.workingState?.payload).toEqual(outdated);
+
     expect(withProposal.pendingArchitectureProposal).toMatchObject({
       draft,
       principalSubject: 'gate3-local',
@@ -549,6 +607,12 @@ describe('Eve user-principal authority', () => {
           System: {
             workingState: {
               payload: {
+                brainstormAuthority: {
+                  snapshotId: parsed.value.brainstormAuthority.snapshotId,
+                  acceptedDecisions: expect.arrayContaining([
+                    expect.objectContaining({ id: 'problem' }),
+                  ]),
+                },
                 components: [expect.objectContaining({ name: 'Product workspace' })],
               },
             },

@@ -2,9 +2,12 @@ import type { CanonicalProjectRecord } from '@vibeproductpal/application';
 import {
   acceptArenaSnapshot,
   advanceArena,
+  canonicalize,
   currentAcceptedSnapshot,
   editArenaWorking,
   reopenArena,
+  systemPayloadAsJson,
+  systemPayloadForAcceptedBrief,
   type Arena,
   type JsonValue,
 } from '@vibeproductpal/domain';
@@ -103,6 +106,24 @@ export const checkpointArena = async (
       const started = semanticApplicationService.prepareArenaStart(project, target, now);
       if (!started.ok) return started;
       project = started.project;
+    }
+    const systemWork = project.arenas.System.workingState;
+    if (target === 'System' && systemWork !== null) {
+      const refreshed = systemPayloadForAcceptedBrief(project);
+      // Keep imported or obsolete work visible for repair if its old references cannot be reconciled.
+      if (refreshed.ok && canonicalize(refreshed.value) !== canonicalize(systemWork.payload)) {
+        const edited = editArenaWorking(
+          project,
+          prior.projectId,
+          'System',
+          systemPayloadAsJson(refreshed.value),
+          project.arenas.System.workingRevision,
+          systemWork.origin,
+          now,
+        );
+        if (!edited.ok) return edited;
+        project = edited.value.project;
+      }
     }
     history.push({ type: 'arena-advanced', from: arena, to: target, at: now });
   }
