@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { parseSystemPayload, systemPayloadAsJson } from '@vibeproductpal/domain';
+import { ARENAS, parseSystemPayload, systemPayloadAsJson } from '@vibeproductpal/domain';
 import { POST as reopenCheckpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import {
   bindEveSession,
@@ -421,7 +421,7 @@ describe('Eve user-principal authority', () => {
     expect(repaired.arenas.System.downstreamStatus).toBe('requires-review');
   });
 
-  it('composes and applies System from the current brief despite a stale canvas', async () => {
+  it('inspects every arena and applies the exact System proposal while Design is active', async () => {
     Reflect.set(process.env, 'NODE_ENV', 'test');
     process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
     resetWebDevelopmentState();
@@ -499,6 +499,7 @@ describe('Eve user-principal authority', () => {
       projectId,
       project: {
         ...advanced.project,
+        activeArena: 'Design',
         revision: advanced.project.revision + 1,
         arenas: {
           ...advanced.project.arenas,
@@ -512,6 +513,26 @@ describe('Eve user-principal authority', () => {
       expectedRevision: advanced.project.revision + 1,
     });
     if (!legacy.ok) throw new Error(legacy.error.message);
+    for (const arena of ARENAS) {
+      const inspection = await executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: { authorization: 'Bearer callback-test-token' },
+          body: JSON.stringify({
+            eveSessionId: sessionId,
+            callId: `inspect-${arena}`,
+            toolName: 'inspect_workspace',
+            input: { arena },
+          }),
+        }),
+      );
+      expect(await inspection.json()).toMatchObject({
+        ok: true,
+        arena,
+        data: { viewedArena: arena, activeArena: 'Design' },
+      });
+    }
+    expect(await openWebProject(projectId)).toEqual(legacy.value.record);
     const inspection = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -556,7 +577,7 @@ describe('Eve user-principal authority', () => {
     );
 
     const withProposal = await openWebProject(projectId);
-    expect(withProposal.project.arenas.System.workingState?.payload).toEqual(outdated);
+    expect(withProposal.project).toEqual(legacy.value.record.project);
 
     expect(withProposal.pendingArchitectureProposal).toMatchObject({
       draft,
@@ -578,31 +599,42 @@ describe('Eve user-principal authority', () => {
       body: { ok: true, arena: 'System' },
     });
 
-    const response = await executeBoundTool(
-      new NextRequest('http://localhost/api/eve/tools', {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer callback-test-token',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          eveSessionId: sessionId,
-          callId: 'system-apply-call',
-          toolName: 'system_apply',
-          principalType: 'user',
-          principalId: 'gate3-local',
-          input: {},
+    const approve = (proposalId: string) =>
+      executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer callback-test-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            eveSessionId: sessionId,
+            callId: 'system-apply-call',
+            toolName: 'system_apply',
+            principalType: 'user',
+            principalId: 'gate3-local',
+            input: { proposalId },
+          }),
         }),
-      }),
-    );
+      );
 
+    const rejected = await approve('older-proposal-id');
+    expect(await rejected.json()).toMatchObject({ ok: false, code: 'NO_PENDING_SYSTEM_PROPOSAL' });
+    expect(await openWebProject(projectId)).toEqual(withProposal);
+    const response = await approve(proposed.id);
     const responseBody = await response.json();
     expect({ status: response.status, body: responseBody }).toMatchObject({
       status: 200,
       body: { ok: true, arena: 'System' },
     });
+    const committed = await openWebProject(projectId);
+    const duplicate = await approve(proposed.id);
+    expect(await duplicate.json()).toMatchObject({ ok: false, code: 'NO_PENDING_SYSTEM_PROPOSAL' });
+    expect(await openWebProject(projectId)).toEqual(committed);
     await expect(openWebProject(projectId)).resolves.toMatchObject({
       project: {
+        activeArena: 'System',
+        revision: withProposal.project.revision + 1,
         arenas: {
           System: {
             workingState: {

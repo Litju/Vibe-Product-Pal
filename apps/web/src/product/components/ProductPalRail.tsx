@@ -900,7 +900,9 @@ export const ProductPalRail = ({
   const actionRevisionRef = useRef(new Map<string, number>());
   const actionCommitRef = useRef(new Map<string, Promise<boolean>>());
   const actionFailureRef = useRef(new Map<string, string>());
-  const authoritativeResultRef = useRef(new Set<string>());
+  const authoritativeResultRef = useRef(
+    new Map<string, { arena: PresentationArena; payload: unknown }>(),
+  );
   const sendPromptRef = useRef<(prompt: string, retry: boolean) => Promise<void>>(
     async () => undefined,
   );
@@ -1049,7 +1051,6 @@ export const ProductPalRail = ({
             finishAnnouncement(message);
             return acknowledged;
           }
-          authoritativeResultRef.current.add(event.turnId);
           if (operationStatus !== 'completed' || outputRecord?.ok !== true) {
             const fatal = isFatalToolError(outputRecord);
             const message = fatal
@@ -1062,15 +1063,20 @@ export const ProductPalRail = ({
             // left behind: the next tool call is judged on its own result.
             return !fatal;
           }
+          const resultArena = presentationArenaFor(outputRecord.arena) ?? event.arena;
+          const refreshPayload = {
+            ...outputRecord,
+            ...(resultArena === event.arena ? { expectedWorkingRevision: expectedRevision } : {}),
+          };
+          authoritativeResultRef.current.set(event.turnId, {
+            arena: resultArena,
+            payload: refreshPayload,
+          });
           const refreshed =
             refreshFromCanonicalAuthority === undefined
               ? true
               : ((await boundedUiOperation(
-                  () =>
-                    refreshFromCanonicalAuthority(event.arena, {
-                      ...(outputRecord === null ? {} : outputRecord),
-                      expectedWorkingRevision: expectedRevision,
-                    }),
+                  () => refreshFromCanonicalAuthority(resultArena, refreshPayload),
                   PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
                 )) ?? false);
           if (!refreshed) {
@@ -1831,11 +1837,12 @@ export const ProductPalRail = ({
           () => actionCommitRef.current.get(event.turnId) ?? Promise.resolve(true),
           PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
         )) ?? false;
+      const authoritativeResult = authoritativeResultRef.current.get(event.turnId);
       if (
         serverAuthoritative &&
         event.type === 'turn.completed' &&
         actionCommitted &&
-        authoritativeResultRef.current.has(event.turnId) &&
+        authoritativeResult !== undefined &&
         refreshFromCanonicalAuthority !== undefined
       ) {
         // A provider can publish the action result at the session boundary. The
@@ -1844,9 +1851,7 @@ export const ProductPalRail = ({
         const refreshed =
           (await boundedUiOperation(
             () =>
-              refreshFromCanonicalAuthority(activeTurn.arena, {
-                expectedWorkingRevision: activeTurn.expectedWorkingRevision,
-              }),
+              refreshFromCanonicalAuthority(authoritativeResult.arena, authoritativeResult.payload),
             PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS,
           )) ?? false;
         if (!refreshed) {

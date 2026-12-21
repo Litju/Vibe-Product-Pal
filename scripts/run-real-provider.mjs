@@ -859,7 +859,7 @@ const proveHost = async (label, host, page) => {
   try {
     await sendTurn(
       page,
-      'Yes. Apply the pending System proposal now with system_apply. Do not navigate yet.',
+      `Yes. Apply System proposal ${proposalValue?.id ?? 'from the previous turn'} now with system_apply. If you need its ID, inspect System. Do not navigate yet.`,
     );
   } catch (error) {
     fail(

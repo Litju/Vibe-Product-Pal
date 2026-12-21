@@ -47,6 +47,15 @@ export const checkpointArena = async (
     ok: false as const,
     error: { code, message },
   });
+  if (
+    target !== null &&
+    arena === 'System' &&
+    record.pendingArchitectureProposal?.sourceFingerprint === projectFingerprintFor(record)
+  )
+    return reject(
+      'PENDING_SYSTEM_PROPOSAL',
+      'Apply or dismiss the pending proposal before moving on.',
+    );
   if (target !== null && arena === 'Brainstorm') {
     const payload = prior.arenas.Brainstorm.workingState?.payload;
     const decisions =

@@ -2,12 +2,13 @@ import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
 import {
   ARENAS,
+  sha256CanonicalJson,
   successorArena,
   systemPayloadForAcceptedBrief,
   type Arena,
   type JsonValue,
 } from '@vibeproductpal/domain';
-import { isRecord, requiredString, serviceFailure } from './api-helpers';
+import { isArena, isRecord, requiredNumber, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
 import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
 import {
@@ -111,10 +112,8 @@ const asMutationResult = async (promise: Promise<unknown>, arena: Arena) => {
   return failed(result);
 };
 
-const inputArena = (bindingArena: Arena, input: Readonly<Record<string, unknown>>): Arena => {
-  const requested = input.arena;
-  return requested === 'Product' || requested === 'Prototype' ? 'Product' : bindingArena;
-};
+const requestedArena = (value: unknown): Arena | null =>
+  value === 'Prototype' ? 'Product' : typeof value === 'string' && isArena(value) ? value : null;
 
 const runTool = async (
   toolName: string,
@@ -172,7 +171,6 @@ const runTool = async (
     'inspect_workspace',
     'inspect_selection',
     'prototype_inspect',
-    'prototype_preview',
     'prototype_runtime',
   ]);
   if (!readOnlyTool.has(toolName) && role === 'viewer')
@@ -186,31 +184,47 @@ const runTool = async (
   const input = asInputRecord(rawInput);
   const record = await openWebProject(binding.projectId);
   const commandId = `eve-${sessionId}-${callId}`;
+  const selectedArena = requestedArena(input.arena);
+  if ('arena' in input && selectedArena === null)
+    return failed({
+      success: false,
+      error: { code: 'MALFORMED_TOOL', message: 'Choose a valid arena.' },
+    });
+  const arena = selectedArena ?? binding.arena;
+  const mutationArena = toolName.startsWith('brainstorm_')
+    ? 'Brainstorm'
+    : toolName.startsWith('system_')
+      ? 'System'
+      : toolName.startsWith('design_')
+        ? 'Design'
+        : toolName.startsWith('prototype_')
+          ? 'Product'
+          : toolName.startsWith('export_')
+            ? 'Export'
+            : binding.arena;
+  const suppliedRevision = requiredNumber(input, 'expectedWorkingRevision');
   const context = {
     projectId: binding.projectId,
     commandId,
     idempotencyKey: `${binding.projectId}:${lease.turnId}:${callId}`,
-    expectedWorkingRevision: binding.expectedWorkingRevision,
+    expectedWorkingRevision:
+      suppliedRevision ?? (mutationArena === binding.arena ? binding.expectedWorkingRevision : -1),
     workspaceFingerprint: canonicalProjectFingerprint(record),
     authority: {
       classification: 'user-directed' as const,
       sourceUserInstructionId: binding.messageId,
     },
   };
-  const requestedArena = input.arena ?? input.target;
-  const arena = requestedArena === 'Brainstorm' || requestedArena === 'System' || requestedArena === 'Design' || requestedArena === 'Export' || requestedArena === 'Product' || requestedArena === 'Prototype'
-    ? inputArena(requestedArena, input)
-    : inputArena(binding.arena, input);
   const applyMutation = async (promise: Promise<unknown>, targetArena: Arena) => {
     const result = await asMutationResult(promise, targetArena);
-    if (result.ok) {
+    if (result.ok && !readOnlyTool.has(toolName)) {
       const current = await openWebProject(binding.projectId);
       if (current.project.revision !== result.revision) return result;
       await updateEveSessionBinding(sessionId, {
         messageId: binding.messageId,
         arena: targetArena,
         expectedWorkingRevision: current.project.arenas[targetArena].workingRevision,
-      });
+      }).catch(() => undefined);
     }
     return result;
   };
@@ -224,6 +238,9 @@ const runTool = async (
       activeArena: record.project.activeArena,
       canonicalRevision: record.project.revision,
       workingRevision: area.workingRevision,
+      ...(arena === 'System' && record.pendingArchitectureProposal !== undefined
+        ? { pendingProposalId: record.pendingArchitectureProposal.id }
+        : {}),
       artifact: system?.ok === true ? system.value : (area.workingState?.payload ?? null),
       ...(system?.ok === false ? { briefAuthorityError: system.error.message } : {}),
     });
@@ -322,8 +339,18 @@ const runTool = async (
     });
     if (!result.success) return failed(result);
     const prospective = result.data?.prospective ?? null;
+    const proposalFingerprint = sha256CanonicalJson({
+      commandId,
+      source: context.workspaceFingerprint,
+      draft: input,
+    });
+    if (!proposalFingerprint.ok)
+      return failed({
+        success: false,
+        error: { code: 'MALFORMED_TOOL', message: 'Invalid proposal.' },
+      });
     const proposal = {
-      id: commandId,
+      id: proposalFingerprint.value,
       principalSubject: binding.principalSubject,
       sourceFingerprint: context.workspaceFingerprint,
       draft: input as JsonValue,
@@ -343,12 +370,16 @@ const runTool = async (
   }
   if (toolName === 'system_apply') {
     const proposal = record.pendingArchitectureProposal;
-    if (proposal === undefined || proposal.principalSubject !== binding.principalSubject)
+    if (
+      proposal === undefined ||
+      proposal.id !== input.proposalId ||
+      proposal.principalSubject !== binding.principalSubject
+    )
       return failed({
         success: false,
         error: {
           code: 'NO_PENDING_SYSTEM_PROPOSAL',
-          message: 'There is no pending System proposal from this account to apply.',
+          message: 'The specified System proposal is no longer pending for this account.',
         },
       });
     const result = await applyMutation(
@@ -556,22 +587,43 @@ const runTool = async (
   }
   if (toolName === 'navigate_arena') {
     const requestedTarget = input.target;
-    const targetArena =
-      requestedTarget === 'Prototype'
-        ? ('Product' as const)
-        : requestedTarget === 'Brainstorm' ||
-            requestedTarget === 'System' ||
-            requestedTarget === 'Design' ||
-            requestedTarget === 'Product' ||
-            requestedTarget === 'Export'
-          ? requestedTarget
-          : null;
+    const targetArena = requestedArena(requestedTarget);
     if (targetArena === null)
       return failed({
         success: false,
         error: { code: 'MALFORMED_TOOL', message: 'Navigation target is malformed.' },
       });
     const currentArena = record.project.activeArena;
+    if (input.action === 'reopen') {
+      if (
+        ARENAS.indexOf(targetArena) >= ARENAS.indexOf(currentArena) ||
+        requiredNumber(input, 'expectedCanonicalRevision') !== record.project.revision
+      )
+        return failed({
+          success: false,
+          error: {
+            code: 'STALE_PROJECT_REVISION',
+            message: 'Inspect the project again before reopening an earlier arena.',
+          },
+        });
+      const saved = await reopenArenaForEditing(record, targetArena);
+      if (!saved.ok) return failed({ success: false, error: saved.error });
+      const updated = await updateEveSessionBinding(sessionId, {
+        messageId: binding.messageId,
+        arena: targetArena,
+        expectedWorkingRevision: saved.value.record.project.arenas[targetArena].workingRevision,
+      }).then(
+        () => true,
+        () => false,
+      );
+      return ok(targetArena, saved.value.canonicalRevision, [], {
+        navigated: true,
+        actualArena: targetArena,
+        canonicalArena: targetArena,
+        checkpointed: false,
+        ...(updated ? {} : { nextTurnRequired: true }),
+      });
+    }
     if (ARENAS.indexOf(targetArena) <= ARENAS.indexOf(currentArena))
       return ok(targetArena, record.project.revision, [], {
         navigated: true,
@@ -591,7 +643,7 @@ const runTool = async (
     const saved = await checkpointArena(
       record,
       currentArena,
-      binding.expectedWorkingRevision,
+      suppliedRevision ?? (currentArena === binding.arena ? binding.expectedWorkingRevision : -1),
       targetArena,
       true,
     );

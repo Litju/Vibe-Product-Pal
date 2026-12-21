@@ -519,7 +519,7 @@ describe('Product Pal canonical synchronization', () => {
     }
   });
 
-  it('ignores Eve housekeeping results before applying the later canonical mutation', async () => {
+  it('ignores Eve housekeeping and refreshes the actual mutated arena', async () => {
     const runtime = runtimeHarness();
     {
       const refresh = vi.fn(async () => true);
@@ -528,7 +528,7 @@ describe('Product Pal canonical synchronization', () => {
         refreshFromCanonicalAuthority: refresh,
       });
 
-      await send('Change the primary user through the trusted gateway.');
+      await send('Apply the reviewed System proposal.');
       await waitFor(() => expect(runtime.startTurn).toHaveBeenCalledTimes(1));
       const started = runtime.startTurn.mock.calls[0]![0];
       act(() => {
@@ -576,9 +576,9 @@ describe('Product Pal canonical synchronization', () => {
             toolName: 'server-canonical-mutation',
             payload: {
               kind: 'eve-action-result',
-              toolName: 'brainstorm_update',
+              toolName: 'system_apply',
               status: 'completed',
-              output: { ok: true, arena: 'Brainstorm', revision: 2, changed: [] },
+              output: { ok: true, arena: 'System', revision: 2, changed: [] },
             },
             authority: {
               classification: 'user-directed',
@@ -607,7 +607,10 @@ describe('Product Pal canonical synchronization', () => {
           }),
         ),
       );
-      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(refresh.mock.calls).toEqual([
+        ['System', { ok: true, arena: 'System', revision: 2, changed: [] }],
+        ['System', { ok: true, arena: 'System', revision: 2, changed: [] }],
+      ]);
     }
   });
 

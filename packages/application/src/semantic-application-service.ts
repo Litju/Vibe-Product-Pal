@@ -11,6 +11,7 @@ import {
   systemPayloadAsJson,
   systemPayloadForAcceptedBrief,
   composeSystemArchitecture,
+  reopenArena,
   parseSystemPayload,
   sha256CanonicalJson,
   validateDesignScene,
@@ -884,11 +885,11 @@ export class SemanticApplicationService {
       const record = loaded.value;
       if (record === null)
         return failure('TARGET_NOT_FOUND', 'The project could not be opened for preview.');
-      if (record.project.activeArena !== 'System')
-        return failure(
-          'INVALID_OPERATION',
-          'Open the active Structure arena before proposing architecture.',
-        );
+      if (
+        command.workspaceFingerprint !== undefined &&
+        command.workspaceFingerprint !== canonicalProjectFingerprint(record)
+      )
+        return failure('FINGERPRINT_MISMATCH', 'The proposal workspace changed.');
       const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return failure('INVALID_OPERATION', parsed.error.message);
       const composed = composeSystemArchitecture(parsed.value, command.draft, command.projectId);
@@ -910,7 +911,27 @@ export class SemanticApplicationService {
     return this.commitSemanticCommand(command, command.arena, command, (record) => {
       const parsed = systemPayloadForAcceptedBrief(record.project);
       if (!parsed.ok) return candidateFailure('INVALID_OPERATION', parsed.error.message);
-      return this.commitSystemOperation(record, command, parsed.value, {
+      let editingRecord = record;
+      if (
+        record.project.activeArena !== 'System' &&
+        command.consumeArchitectureProposalId !== undefined
+      ) {
+        const reopened = reopenArena(
+          record.project,
+          command.projectId,
+          record.project.activeArena,
+          'System',
+          this.options.now(),
+        );
+        if (!reopened.ok)
+          return candidateDomainFailure(reopened.error.code, reopened.error.message);
+        // Reopen and compose are recorded as one canonical change.
+        editingRecord = {
+          ...record,
+          project: { ...reopened.value.project, revision: record.project.revision },
+        };
+      }
+      return this.commitSystemOperation(editingRecord, command, parsed.value, {
         type: 'compose-system-architecture',
         draft: command.draft,
       });
@@ -1443,7 +1464,12 @@ export class SemanticApplicationService {
       if (currentFingerprint !== command.workspaceFingerprint)
         return failure('FINGERPRINT_MISMATCH', 'The command workspace fingerprint is stale.');
     }
-    if (current.project.activeArena !== arena)
+    const pendingApproval =
+      command.consumeArchitectureProposalId !== undefined &&
+      current.pendingArchitectureProposal?.id === command.consumeArchitectureProposalId;
+    if (command.consumeArchitectureProposalId !== undefined && !pendingApproval)
+      return failure('CONFLICT', 'The architecture proposal is no longer pending.');
+    if (current.project.activeArena !== arena && !(arena === 'System' && pendingApproval))
       return failure('CONFLICT', `The ${arena} arena is not currently editable.`);
     if (current.project.arenas[arena].workingRevision !== command.expectedWorkingRevision)
       return failure('STALE_REVISION', 'The semantic command targets a stale working revision.');

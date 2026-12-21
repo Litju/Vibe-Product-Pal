@@ -362,15 +362,15 @@ export const WebVppShell = ({
                     : sessions.exportSession;
           facade.refreshFromAuthority();
           const current = controller.get(arena);
-          if (
-            expectedCanonicalRevision !== undefined &&
-            current !== null &&
-            current.canonicalRevision >= expectedCanonicalRevision
-          )
+          if (expectedCanonicalRevision !== undefined) {
+            if (current !== null && current.canonicalRevision >= expectedCanonicalRevision)
+              return true;
+          } else if (
+            expectedRevision === undefined ||
+            (current !== null && current.workingRevision >= expectedRevision)
+          ) {
             return true;
-          const currentRevision = current?.workingRevision;
-          if (expectedRevision === undefined) return expectedCanonicalRevision === undefined;
-          if (currentRevision !== undefined && currentRevision >= expectedRevision) return true;
+          }
           if (attempt === retryDelays.length) return false;
           await new Promise<void>((resolve) =>
             globalThis.setTimeout(resolve, retryDelays[attempt] ?? retryDelays.at(-1)),
