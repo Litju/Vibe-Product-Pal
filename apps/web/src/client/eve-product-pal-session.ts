@@ -255,7 +255,8 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
       // durable tail first, then attach at the current cursor.
       try {
         const attached = this.client.sessions.attach(requested);
-        const snapshot = await attached.snapshot();
+        // A saved run may disappear across deployments; Eve retries its 404s for about 35 seconds.
+        const snapshot = await attached.snapshot({ signal: AbortSignal.timeout(4_000) });
         const eve = this.client.sessions.attach(requested, {
           streamIndex: snapshot.session.streamIndex,
         });
