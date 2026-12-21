@@ -145,6 +145,26 @@ describe('auth configuration', () => {
     });
   });
 
+  it('uses the allowlisted request origin for Google OAuth on Vercel', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://test:test@localhost/test');
+    vi.stubEnv('BETTER_AUTH_URL', 'https://product.vercel.app');
+    vi.stubEnv('BETTER_AUTH_SECRET', 'fake-secret-for-testing-only-with-sufficient-length');
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'google-test-client');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'google-test-secret');
+    vi.stubEnv('GOOGLE_REDIRECT_URI', 'https://product.vercel.app/api/auth/callback/google');
+    vi.stubEnv('VERCEL', '1');
+    vi.stubEnv('VERCEL_URL', 'product-candidate.vercel.app');
+    const auth = createBetterAuth();
+    try {
+      expect(auth.options.baseURL).toMatchObject({
+        allowedHosts: ['product.vercel.app', 'product-candidate.vercel.app'],
+      });
+      expect(auth.options.socialProviders.google).not.toHaveProperty('redirectURI');
+    } finally {
+      await closeAuthDatabase();
+    }
+  });
+
   it('allows only verified legacy password sign-in and disables signup and recovery routes', async () => {
     expect(emailAndPasswordOptions).toMatchObject({
       enabled: true,

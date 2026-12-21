@@ -186,7 +186,10 @@ const socialProviderEnvironment = (provider: SocialProvider) => {
   return {
     clientId: clientId as string,
     clientSecret: clientSecret as string,
-    redirectURI: redirectURI as string,
+    // Keep Google's callback on the allowlisted origin that initiated the exchange.
+    ...(provider === 'google' && exactVercelOrigin() !== null
+      ? {}
+      : { redirectURI: redirectURI as string }),
   };
 };
 
