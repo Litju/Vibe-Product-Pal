@@ -271,25 +271,6 @@ export const bindEveSession = async (
     if (existing.value.principalSubject !== binding.principalSubject)
       throw new Error('EVE_SESSION_PRINCIPAL_CONFLICT: The Eve session is bound to another user.');
   }
-  // A single Eve session cannot run two turns at once, so an active lease still
-  // held by this session and project belongs to a turn that has already ended —
-  // its completion was never recorded, or was recorded under a different turn id.
-  // Reclaiming it here keeps a conversation alive instead of deadlocking every
-  // turn after the first. A lease held by a *different* session still conflicts.
-  const stranded = await webRepository.activeProductPalTurnForProject(binding.projectId);
-  if (
-    stranded.ok &&
-    stranded.value !== null &&
-    stranded.value.turnId !== binding.messageId &&
-    stranded.value.eveSessionId === sessionId &&
-    stranded.value.principalSubject === binding.principalSubject
-  )
-    await webRepository.finishProductPalTurn(
-      binding.projectId,
-      stranded.value.turnId,
-      'completed',
-      fixedNow(),
-    );
   const lease = await webRepository.acquireProductPalTurn({
     turnId: binding.messageId,
     projectId: binding.projectId,
@@ -325,7 +306,7 @@ export const bindEveSession = async (
 
 export const updateEveSessionBinding = async (
   sessionId: string,
-  update: Pick<EveSessionBinding, 'arena' | 'expectedWorkingRevision'>,
+  update: Pick<EveSessionBinding, 'arena' | 'expectedWorkingRevision' | 'messageId'>,
 ): Promise<void> => {
   const result = await webRepository.updateEveSessionBinding(sessionId, {
     ...update,
@@ -360,8 +341,15 @@ export const finishProductPalTurn = async (
   projectId: string,
   turnId: string,
   status: Exclude<ProductPalTurnLeaseStatus, 'active'>,
+  principalSubject?: string,
 ): Promise<ProductPalTurnLease | undefined> => {
-  const result = await webRepository.finishProductPalTurn(projectId, turnId, status, fixedNow());
+  const result = await webRepository.finishProductPalTurn(
+    projectId,
+    turnId,
+    status,
+    fixedNow(),
+    principalSubject,
+  );
   if (!result.ok) {
     const code =
       result.error.code === 'CONFLICT'
@@ -383,36 +371,3 @@ export const repositoryResultFailure = <T>(message: string): ProjectRepositoryRe
   ok: false,
   error: { code: 'STORAGE_FAILURE', message },
 });
-
-/**
- * The pending architecture proposal for a project.
- *
- * `system_compose` deliberately does not mutate: it returns the draft it
- * proposed plus the prospective System payload VPP composed from it. That pair
- * is held here rather than pushed through the Eve event stream, because VPP tool
- * results come back over the trusted callback and never appear on that stream.
- * Holding it server-side also means the proposal survives a page reload, and
- * applying it re-composes from the draft so identifiers stay server-minted.
- */
-export interface PendingArchitectureProposal {
-  readonly draft: JsonValue;
-  readonly prospective: JsonValue;
-  readonly proposedAt: string;
-}
-
-const pendingArchitectureProposals = new Map<string, PendingArchitectureProposal>();
-
-export const setPendingArchitectureProposal = (
-  projectId: string,
-  proposal: PendingArchitectureProposal,
-): void => {
-  pendingArchitectureProposals.set(projectId, proposal);
-};
-
-export const pendingArchitectureProposalFor = (
-  projectId: string,
-): PendingArchitectureProposal | undefined => pendingArchitectureProposals.get(projectId);
-
-export const clearPendingArchitectureProposal = (projectId: string): void => {
-  pendingArchitectureProposals.delete(projectId);
-};

@@ -11,6 +11,7 @@ import type { JsonValue } from '@vibeproductpal/domain';
  */
 export interface SystemArchitectureProposal {
   readonly projectId: string;
+  readonly id: string;
   readonly draft: JsonValue;
   readonly prospective: JsonValue;
 }
@@ -52,9 +53,14 @@ export const architectureProposalFrom = (
   if (toolName !== 'system_compose' || !isRecord(output)) return null;
   const data = isRecord(output.data) ? output.data : null;
   const proposal = data !== null && isRecord(data.proposal) ? data.proposal : null;
-  if (proposal === null || proposal.kind !== 'system-architecture') return null;
+  if (
+    proposal === null ||
+    proposal.kind !== 'system-architecture' ||
+    typeof proposal.id !== 'string'
+  )
+    return null;
   const draft = proposal.draft;
   const prospective = proposal.prospective;
   if (!isRecord(draft) || !isRecord(prospective)) return null;
-  return { projectId, draft, prospective };
+  return { projectId, id: proposal.id, draft, prospective };
 };

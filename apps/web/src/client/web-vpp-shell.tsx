@@ -130,7 +130,7 @@ export const WebVppShell = ({
       .load()
       .then(() => controller.loadConversation())
       .then((conversation) => {
-        const project = controller.get('Brainstorm')?.project;
+        const project = controller.currentProject();
         if (project !== undefined) {
           setActiveArena(project.activeArena as PresentationArena);
           setAvailableArena(project.activeArena as PresentationArena);
@@ -162,7 +162,7 @@ export const WebVppShell = ({
 
   useEffect(() => {
     const refreshAvailability = () => {
-      const project = controller.get('Brainstorm')?.project;
+      const project = controller.currentProject();
       if (project !== undefined) setAvailableArena(project.activeArena as PresentationArena);
     };
     const unsubscribe = controller.subscribe(refreshAvailability);
@@ -285,11 +285,8 @@ export const WebVppShell = ({
       // Advancing to an arena does not necessarily leave its workspace loaded,
       // so the first turn there would otherwise be refused for lack of a record.
       // Load it on demand and only give up if it genuinely cannot be read.
-      let record = controller.get(arena);
-      if (record === null) {
-        await controller.loadArena(arena as unknown as Parameters<typeof controller.loadArena>[0]);
-        record = controller.get(arena);
-      }
+      await controller.loadArena(arena);
+      const record = controller.get(arena);
       if (record === null) return null;
       if (arena === 'Brainstorm') {
         runtime.setVisualContext(undefined);
@@ -404,12 +401,11 @@ export const WebVppShell = ({
 
   const onNavigateCommand = useCallback(
     async (target: PresentationArena): Promise<boolean> => {
-      const current = controller.get('Brainstorm')?.project.activeArena as
-        | PresentationArena
-        | undefined;
-      if (current === undefined || ARENAS.indexOf(target) > ARENAS.indexOf(current)) return false;
       try {
         await controller.loadArena(target);
+        const current = controller.get(target)?.project.activeArena;
+        if (current === undefined || ARENAS.indexOf(target) > ARENAS.indexOf(current)) return false;
+        setAvailableArena(current as PresentationArena);
         setActiveArena(target);
         return true;
       } catch {
@@ -418,6 +414,30 @@ export const WebVppShell = ({
     },
     [controller],
   );
+
+  const reopenBrainstorm = useCallback(async () => {
+    try {
+      await controller.loadArena('Brainstorm');
+      const project = controller.currentProject();
+      if (project === undefined) throw new Error('Workspace unavailable.');
+      const current = project.activeArena;
+      if (
+        current !== 'Brainstorm' &&
+        !(await controller.checkpoint(
+          current,
+          false,
+          'reopen',
+          'Brainstorm',
+          project.arenas[current].workingRevision,
+        ))
+      )
+        throw new Error('The plan could not be reopened.');
+      setActiveArena('Brainstorm');
+      setAvailableArena('Brainstorm');
+    } catch {
+      toast.error('The Product Brief could not be reopened. Please try again.');
+    }
+  }, [controller]);
 
   /* One runtime path for both hosts. Product Pal resolves through the canonical
      application server the window is already served from -- there is no second,
@@ -509,6 +529,15 @@ export const WebVppShell = ({
       animate={reducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
     >
+      {activeArena === 'Brainstorm' && availableArena !== 'Brainstorm' ? (
+        <button
+          type="button"
+          className="button button-quiet"
+          onClick={() => void reopenBrainstorm()}
+        >
+          Reopen Product Brief
+        </button>
+      ) : null}
       <ArenaWorkspace
         arena={activeArena}
         onNavigateNext={navigateNext}
@@ -523,15 +552,7 @@ export const WebVppShell = ({
         onPlanEditingChange={setPlanEditing}
         onPreviewFocusChange={setPreviewFocus}
         onSelectionChange={setSelection}
-        onReopenBrainstorm={() => {
-          const current = controller.get('System');
-          if (current === null) return;
-          void controller
-            .checkpoint('System', false, 'reopen', 'Brainstorm', current.workingRevision)
-            .then((ok) => {
-              if (ok) setActiveArena('Brainstorm');
-            });
-        }}
+        onReopenBrainstorm={() => void reopenBrainstorm()}
       />
     </motion.section>
   );

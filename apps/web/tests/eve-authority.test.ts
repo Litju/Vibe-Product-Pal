@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { POST as reopenCheckpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import {
   bindEveSession,
+  canonicalProjectService,
+  projectFingerprintFor,
+  semanticApplicationService,
+  finishProductPalTurn,
   eveBindingFor,
   projectAuthorityService,
   openWebProject,
@@ -10,6 +15,18 @@ import {
   resetEveBindings,
 } from '../src/server/services';
 import { executeBoundTool } from '../src/server/eve-tools';
+import { applyArchitectureProposal } from '../src/server/system-proposals';
+
+const completeBrief = {
+  productDirection: 'Product planning workspace',
+  audience: 'Product teams',
+  problem: 'Plans fragment across tools',
+  valueProposition: 'One authoritative brief',
+  coreUseCases: ['Review the plan', 'Approve the brief'],
+  constraints: 'Use existing infrastructure',
+  successCriteria: 'The brief reaches Structure intact',
+  notes: 'No open decisions',
+};
 
 const originalEnvironment = { ...process.env };
 
@@ -93,7 +110,18 @@ describe('Eve user-principal authority', () => {
     resetWebDevelopmentState();
     const projectId = 'project-prototype-execute-test';
     const sessionId = 'eve-prototype-execute-session';
-    const record = await openWebProject(projectId);
+    const opened = await openWebProject(projectId);
+    const advanced = await canonicalProjectService.commit({
+      projectId,
+      project: { ...opened.project, activeArena: 'Product', revision: opened.project.revision + 1 },
+      artifacts: opened.artifacts,
+      history: opened.history,
+      baseRevision: opened.project.revision,
+      baseFingerprint: projectFingerprintFor(opened),
+      expectedRevision: opened.project.revision + 1,
+    });
+    if (!advanced.ok) throw new Error(advanced.error.message);
+    const record = advanced.value.record;
     const executePrototype = vi
       .spyOn(prototypeApplicationServiceForRequest(), 'executePrototype')
       .mockResolvedValue({
@@ -189,6 +217,30 @@ describe('Eve user-principal authority', () => {
       boundAt: '2026-08-12T00:00:00.000Z',
     });
 
+    const navigate = (callId: string) =>
+      executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer callback-test-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            eveSessionId: sessionId,
+            callId,
+            toolName: 'navigate_arena',
+            principalType: 'user',
+            principalId: 'gate3-local',
+            input: { target: 'System' },
+          }),
+        }),
+      );
+
+    const incomplete = await navigate('call-incomplete-navigation');
+    expect(incomplete.status).toBe(409);
+    expect(await incomplete.json()).toMatchObject({ code: 'INCOMPLETE_PRODUCT_BRIEF' });
+    expect((await openWebProject(projectId)).project.activeArena).toBe('Brainstorm');
+
     const mutation = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -202,7 +254,7 @@ describe('Eve user-principal authority', () => {
           toolName: 'brainstorm_update',
           principalType: 'user',
           principalId: 'gate3-local',
-          input: { changes: { field: 'audience', value: 'forensic QA teams' } },
+          input: { changes: completeBrief },
         }),
       }),
     );
@@ -210,24 +262,20 @@ describe('Eve user-principal authority', () => {
     const mutationPayload = await mutation.json();
     expect(mutationPayload).toMatchObject({ ok: true });
 
-    const response = await executeBoundTool(
-      new NextRequest('http://localhost/api/eve/tools', {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer callback-test-token',
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          eveSessionId: sessionId,
-          callId: 'call-navigation',
-          toolName: 'navigate_arena',
-          principalType: 'user',
-          principalId: 'gate3-local',
-          input: { target: 'System' },
-        }),
-      }),
-    );
+    const start = vi.spyOn(semanticApplicationService, 'prepareArenaStart').mockReturnValueOnce({
+      ok: false,
+      error: { code: 'INVALID_OPERATION', message: 'Cannot initialize the next arena' },
+    });
+    try {
+      expect((await navigate('call-failed-initialization')).status).toBe(422);
+      const unchanged = await openWebProject(projectId);
+      expect(unchanged.project.activeArena).toBe('Brainstorm');
+      expect(unchanged.project.arenas.Brainstorm.acceptedSnapshots).toHaveLength(0);
+    } finally {
+      start.mockRestore();
+    }
 
+    const response = await navigate('call-navigation');
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
       ok: true,
@@ -240,6 +288,46 @@ describe('Eve user-principal authority', () => {
     await expect(eveBindingFor(sessionId)).resolves.toMatchObject({
       arena: 'System',
     });
+    const advanced = await openWebProject(projectId);
+    expect(advanced.project.revision).toBe(mutationPayload.revision + 1);
+    expect(advanced.project.arenas.System.workingState).not.toBeNull();
+
+    await finishProductPalTurn(projectId, 'navigation-message', 'completed');
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Brainstorm',
+      expectedWorkingRevision: advanced.project.arenas.Brainstorm.workingRevision,
+      messageId: 'view-older-step',
+      boundAt: '2026-08-12T00:00:01.000Z',
+    });
+    const viewOnly = await navigate('view-current-system');
+    expect(viewOnly.status).toBe(200);
+    expect(await viewOnly.json()).toMatchObject({
+      data: { actualArena: 'System', checkpointed: false },
+    });
+    expect((await openWebProject(projectId)).project.revision).toBe(advanced.project.revision);
+    const reopened = await reopenCheckpoint(
+      new NextRequest(`http://localhost/api/projects/${projectId}/checkpoints`, {
+        method: 'POST',
+        headers: { 'x-vpp-dev-identity': 'gate3-local', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reopen',
+          arena: 'System',
+          targetArena: 'Brainstorm',
+          expectedWorkingRevision: advanced.project.arenas.System.workingRevision,
+        }),
+      }),
+      { params: Promise.resolve({ projectId }) },
+    );
+    expect(reopened.status).toBe(200);
+    expect((await openWebProject(projectId)).project.activeArena).toBe('Brainstorm');
+    expect((await navigate('advance-after-reopen')).status).toBe(200);
+    const restored = (await openWebProject(projectId)).project;
+    expect(restored.activeArena).toBe('System');
+    expect(restored.arenas.System.workingState).toEqual(
+      advanced.project.arenas.System.workingState,
+    );
   });
 
   it('lets Product Pal apply the pending System proposal after conversational approval', async () => {
@@ -280,7 +368,7 @@ describe('Eve user-principal authority', () => {
           toolName: 'brainstorm_update',
           principalType: 'user',
           principalId: 'gate3-local',
-          input: { changes: { problem: 'The product workflow is fragmented.' } },
+          input: { changes: completeBrief },
         }),
       }),
     );
@@ -320,6 +408,22 @@ describe('Eve user-principal authority', () => {
         }),
       }),
     );
+
+    const withProposal = await openWebProject(projectId);
+    expect(withProposal.pendingArchitectureProposal).toMatchObject({
+      draft,
+      principalSubject: 'gate3-local',
+    });
+    const proposed = withProposal.pendingArchitectureProposal!;
+    const stale = await applyArchitectureProposal(
+      {
+        ...withProposal,
+        project: { ...withProposal.project, revision: withProposal.project.revision + 1 },
+      },
+      proposed,
+      { classification: 'user-directed', sourceUserInstructionId: 'confirm-fixture' },
+    );
+    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_SYSTEM_PROPOSAL' } });
     const proposalBody = await proposal.json();
     expect({ status: proposal.status, body: proposalBody }).toMatchObject({
       status: 200,

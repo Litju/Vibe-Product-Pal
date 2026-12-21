@@ -1,25 +1,16 @@
 import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
-import {
-  acceptArenaSnapshot,
-  advanceArena,
-  successorArena,
-  type Arena,
-  type JsonValue,
-} from '@vibeproductpal/domain';
+import { ARENAS, successorArena, type Arena, type JsonValue } from '@vibeproductpal/domain';
 import { isRecord, requiredString, serviceFailure } from './api-helpers';
+import { checkpointArena } from './arena-transitions';
+import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
 import {
   activeProductPalTurnForSession,
   eveBindingFor,
-  canonicalProjectService,
-  clearPendingArchitectureProposal,
   openWebProject,
-  pendingArchitectureProposalFor,
   projectAuthorityService,
-  projectFingerprintFor,
   prototypeApplicationServiceForRequest,
   semanticApplicationService,
-  setPendingArchitectureProposal,
   updateEveSessionBinding,
 } from './services';
 import { canonicalProjectFingerprint, type SandboxTask } from '@vibeproductpal/application';
@@ -47,16 +38,17 @@ const BRAINSTORM_FIELDS: Readonly<Record<string, string>> = {
   notes: 'open-decisions',
 };
 
-const brainstormValue = (value: unknown): string | readonly string[] | null => {
+const brainstormValue = (value: unknown): string | null => {
   if (typeof value === 'string') return value;
   if (Array.isArray(value) && value.every((item) => typeof item === 'string'))
-    return value as readonly string[];
+    return (value as string[])
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join('\n');
   return null;
 };
 
-const brainstormChanges = (
-  input: unknown,
-): Readonly<Record<string, string | readonly string[]>> | null => {
+const brainstormChanges = (input: unknown): Readonly<Record<string, string>> | null => {
   const record = asInputRecord(input);
   const entries =
     typeof record.field === 'string' && 'value' in record
@@ -65,7 +57,9 @@ const brainstormChanges = (
   const mapped = entries.flatMap(([key, raw]) => {
     const field = BRAINSTORM_FIELDS[key];
     const value = brainstormValue(raw);
-    return field === undefined || value === null ? [] : [[field, value] as const];
+    return field === undefined || value === null || value.trim() === ''
+      ? []
+      : [[field, value] as const];
   });
   return mapped.length === 0 ? null : Object.fromEntries(mapped);
 };
@@ -110,21 +104,6 @@ const asMutationResult = async (promise: Promise<unknown>, arena: Arena) => {
     );
   return failed(result);
 };
-
-const commitCanonicalProject = async (
-  prior: Awaited<ReturnType<typeof openWebProject>>,
-  nextProject: typeof prior.project,
-  history: readonly JsonValue[],
-) =>
-  canonicalProjectService.commit({
-    projectId: prior.project.projectId,
-    project: nextProject,
-    artifacts: prior.artifacts,
-    history,
-    baseRevision: prior.project.revision,
-    baseFingerprint: projectFingerprintFor(prior),
-    expectedRevision: nextProject.revision,
-  });
 
 const inputArena = (bindingArena: Arena, input: Readonly<Record<string, unknown>>): Arena => {
   const requested = input.arena;
@@ -200,6 +179,18 @@ const runTool = async (
     });
   const input = asInputRecord(rawInput);
   const record = await openWebProject(binding.projectId);
+  if (
+    !readOnlyTool.has(toolName) &&
+    toolName !== 'navigate_arena' &&
+    record.project.activeArena !== binding.arena
+  )
+    return failed({
+      success: false,
+      error: {
+        code: 'STALE_ARENA_BINDING',
+        message: `Open ${record.project.activeArena} to edit it, or explicitly reopen ${binding.arena} before saving there.`,
+      },
+    });
   const commandId = `eve-${sessionId}-${callId}`;
   const context = {
     projectId: binding.projectId,
@@ -217,7 +208,9 @@ const runTool = async (
     const result = await asMutationResult(promise, targetArena);
     if (result.ok) {
       const current = await openWebProject(binding.projectId);
+      if (current.project.revision !== result.revision) return result;
       await updateEveSessionBinding(sessionId, {
+        messageId: binding.messageId,
         arena: targetArena,
         expectedWorkingRevision: current.project.arenas[targetArena].workingRevision,
       });
@@ -229,6 +222,7 @@ const runTool = async (
     const area = record.project.arenas[arena];
     return ok(arena, record.project.revision, [], {
       projectId: binding.projectId,
+      viewedArena: arena,
       activeArena: record.project.activeArena,
       canonicalRevision: record.project.revision,
       workingRevision: area.workingRevision,
@@ -292,37 +286,39 @@ const runTool = async (
     });
     if (!result.success) return failed(result);
     const prospective = result.data?.prospective ?? null;
-    // Held server-side so the workspace can show it and a reload keeps it. Only
-    // an explicit apply turns it into canonical System state.
-    setPendingArchitectureProposal(binding.projectId, {
+    const proposal = {
+      id: commandId,
+      principalSubject: binding.principalSubject,
+      sourceFingerprint: context.workspaceFingerprint,
       draft: input as JsonValue,
       prospective,
       proposedAt: new Date().toISOString(),
-    });
+    };
+    const saved = await saveArchitectureProposal(binding.projectId, proposal);
+    if (!saved.ok) return failed({ success: false, error: saved.error });
     return ok('System', result.canonicalRevision, [], {
-      proposal: { kind: 'system-architecture', draft: input, prospective },
+      proposal: {
+        kind: 'system-architecture',
+        id: proposal.id,
+        draft: proposal.draft,
+        prospective,
+      },
     });
   }
   if (toolName === 'system_apply') {
-    const proposal = pendingArchitectureProposalFor(binding.projectId);
-    if (proposal === undefined)
+    const proposal = record.pendingArchitectureProposal;
+    if (proposal === undefined || proposal.principalSubject !== binding.principalSubject)
       return failed({
         success: false,
         error: {
           code: 'NO_PENDING_SYSTEM_PROPOSAL',
-          message: 'There is no pending System proposal to apply.',
+          message: 'There is no pending System proposal from this account to apply.',
         },
       });
     const result = await applyMutation(
-      semanticApplicationService.composeSystemArchitecture({
-        ...context,
-        arena: 'System',
-        mode: 'apply',
-        draft: proposal.draft as never,
-      }),
+      applyArchitectureProposal(record, proposal, context.authority),
       'System',
     );
-    if (result.ok) clearPendingArchitectureProposal(binding.projectId);
     return result;
   }
   if (toolName === 'system_connect') {
@@ -539,22 +535,24 @@ const runTool = async (
         success: false,
         error: { code: 'MALFORMED_TOOL', message: 'Navigation target is malformed.' },
       });
-    if (record.project.activeArena !== binding.arena)
-      return failed({
-        success: false,
-        error: {
-          code: 'STALE_ARENA_BINDING',
-          message: 'The Product Pal arena binding is stale. Nothing changed.',
-        },
-      });
-    if (targetArena === binding.arena)
+    const currentArena = record.project.activeArena;
+    if (ARENAS.indexOf(targetArena) <= ARENAS.indexOf(currentArena))
       return ok(targetArena, record.project.revision, [], {
         navigated: true,
         target: requestedTarget,
         actualArena: targetArena,
+        canonicalArena: currentArena,
         checkpointed: false,
       });
-    if (successorArena(binding.arena) !== targetArena)
+    if (currentArena !== binding.arena)
+      return failed({
+        success: false,
+        error: {
+          code: 'STALE_ARENA_BINDING',
+          message: `Open ${currentArena} before advancing, or explicitly reopen ${binding.arena} to edit it.`,
+        },
+      });
+    if (successorArena(currentArena) !== targetArena)
       return failed({
         success: false,
         error: {
@@ -562,99 +560,29 @@ const runTool = async (
           message: 'Arena progression is forward by exactly one step.',
         },
       });
-    const expectedWorkingRevision = binding.expectedWorkingRevision;
-    if (record.project.arenas[binding.arena].workingRevision !== expectedWorkingRevision)
-      return failed({
-        success: false,
-        error: {
-          code: 'STALE_WORKING_REVISION',
-          message: 'The navigation targets a stale working revision.',
-        },
-      });
-    const now = new Date().toISOString();
-    const snapshotId = `eve-${binding.arena.toLowerCase()}-${record.project.revision + 1}`;
-    const accepted = acceptArenaSnapshot(
-      record.project,
-      binding.projectId,
-      binding.arena,
-      expectedWorkingRevision,
-      snapshotId,
-      now,
-    );
-    if (!accepted.ok) return failed({ success: false, error: accepted.error });
-    const acceptedSnapshotId = accepted.value.snapshot.id;
-    const acceptedHistory: readonly JsonValue[] = [
-      ...record.history,
-      {
-        type: 'arena-checkpoint',
-        arena: binding.arena,
-        snapshotId: acceptedSnapshotId,
-        at: now,
-      },
-    ];
-    let finalProject = record.project;
-    let finalRevision = record.project.revision;
-    let finalHistory: readonly JsonValue[] = record.history;
-    if (accepted.value.changed) {
-      const firstCommit = await commitCanonicalProject(
-        record,
-        accepted.value.project,
-        acceptedHistory,
-      );
-      if (!firstCommit.ok) return failed({ success: false, error: firstCommit.error });
-      finalProject = firstCommit.value.record.project;
-      finalRevision = firstCommit.value.canonicalRevision;
-      finalHistory = acceptedHistory;
-    }
-    const advanced = advanceArena(
-      finalProject,
-      binding.projectId,
-      binding.arena,
+    const saved = await checkpointArena(
+      record,
+      currentArena,
+      binding.expectedWorkingRevision,
       targetArena,
-      acceptedSnapshotId,
-      now,
+      true,
     );
-    if (!advanced.ok) return failed({ success: false, error: advanced.error });
-    const after = await openWebProject(binding.projectId);
-    const finalAdvancedHistory: readonly JsonValue[] = [
-      ...finalHistory,
-      { type: 'arena-advanced', from: binding.arena, to: targetArena, at: now },
-    ];
-    const secondCommit = await commitCanonicalProject(
-      after,
-      advanced.value.project,
-      finalAdvancedHistory,
-    );
-    if (!secondCommit.ok) return failed({ success: false, error: secondCommit.error });
-    finalProject = secondCommit.value.record.project;
-    finalRevision = secondCommit.value.canonicalRevision;
-    if (targetArena === 'System' || targetArena === 'Design' || targetArena === 'Product') {
-      const advancedRecord = secondCommit.value.record;
-      const started = await asMutationResult(
-        semanticApplicationService.startArena({
-          ...context,
-          commandId: `${commandId}-start`,
-          idempotencyKey: `${context.idempotencyKey}:start`,
-          expectedWorkingRevision: advancedRecord.project.arenas[targetArena].workingRevision,
-          workspaceFingerprint: canonicalProjectFingerprint(advancedRecord),
-          arena: targetArena,
-        }),
-        targetArena,
-      );
-      if (!started.ok) return started;
-      const startedRecord = await openWebProject(binding.projectId);
-      finalProject = startedRecord.project;
-      finalRevision = started.revision;
-    }
-    await updateEveSessionBinding(sessionId, {
+    if (!saved.ok) return failed({ success: false, error: saved.error });
+    const updated = await updateEveSessionBinding(sessionId, {
+      messageId: binding.messageId,
       arena: targetArena,
-      expectedWorkingRevision: finalProject.arenas[targetArena].workingRevision,
-    });
-    return ok(targetArena, finalRevision, [], {
+      expectedWorkingRevision: saved.value.record.project.arenas[targetArena].workingRevision,
+    }).then(
+      () => true,
+      () => false,
+    );
+    return ok(targetArena, saved.value.canonicalRevision, [], {
       navigated: true,
       target: requestedTarget,
       actualArena: targetArena,
-      checkpointed: accepted.value.changed,
+      canonicalArena: targetArena,
+      checkpointed: saved.value.checkpointed,
+      ...(updated ? {} : { nextTurnRequired: true }),
     });
   }
   return failed({
@@ -761,6 +689,7 @@ export async function executeBoundTool(request: NextRequest): Promise<Response> 
           ? 403
           : resultCode === 'SESSION_STALE' ||
               resultCode.includes('STALE') ||
+              resultCode === 'INCOMPLETE_PRODUCT_BRIEF' ||
               resultCode === 'CONFLICT' ||
               resultCode === 'IDEMPOTENCY_CONFLICT'
             ? 409

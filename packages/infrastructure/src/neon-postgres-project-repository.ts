@@ -1,3 +1,4 @@
+import { PRODUCT_PAL_TURN_LEASE_MS } from '@vibeproductpal/application';
 import { neonConfig, Pool as NeonPool } from '@neondatabase/serverless';
 import WebSocket from 'ws';
 import type {
@@ -560,7 +561,7 @@ export class NeonPostgresProjectRepository
                 expected_working_revision = $3,
                 bound_at = $4,
                 updated_at = $5
-          WHERE eve_session_id = $1
+          WHERE eve_session_id = $1 AND message_id = $6
         RETURNING eve_session_id`,
         [
           normalizedSessionId,
@@ -568,6 +569,7 @@ export class NeonPostgresProjectRepository
           update.expectedWorkingRevision,
           update.boundAt,
           this.now(),
+          update.messageId,
         ],
       );
       return result.rows.length === 0
@@ -721,9 +723,18 @@ export class NeonPostgresProjectRepository
           FOR UPDATE`,
         [lease.projectId],
       );
-      if (activeResult.rows.length > 0) {
-        await client.query('ROLLBACK');
-        return conflictFailure('Another Product Pal turn is already active.');
+      const active = activeResult.rows[0];
+      if (active !== undefined) {
+        const age = Date.parse(lease.startedAt) - Date.parse(active.started_at);
+        if (!(age >= PRODUCT_PAL_TURN_LEASE_MS)) {
+          await client.query('ROLLBACK');
+          return conflictFailure('Another Product Pal turn is already active.');
+        }
+        await client.query(
+          `UPDATE vpp_product_pal_turn_leases SET status = 'failed', updated_at = $3
+            WHERE project_id = $1 AND turn_id = $2 AND status = 'active'`,
+          [lease.projectId, active.turn_id, lease.startedAt],
+        );
       }
       const inserted = await client.query<{ readonly turn_id: string }>(
         `INSERT INTO vpp_product_pal_turn_leases
@@ -770,6 +781,7 @@ export class NeonPostgresProjectRepository
     turnId: string,
     status: Exclude<ProductPalTurnLeaseStatus, 'active'>,
     updatedAt: string,
+    principalSubject?: string,
   ): Promise<ProjectRepositoryResult<ProductPalTurnLease | null>> {
     if (
       projectId.trim().length === 0 ||
@@ -783,10 +795,11 @@ export class NeonPostgresProjectRepository
         `UPDATE vpp_product_pal_turn_leases
             SET status = $3, updated_at = $4
           WHERE project_id = $1 AND turn_id = $2 AND status = 'active'
+            AND ($5::text IS NULL OR principal_subject = $5)
         RETURNING turn_id, project_id, principal_subject, arena,
                   expected_working_revision, eve_session_id, status,
                   started_at::text, updated_at::text`,
-        [projectId.trim(), turnId.trim(), status, updatedAt],
+        [projectId.trim(), turnId.trim(), status, updatedAt, principalSubject ?? null],
       );
       const row = result.rows[0];
       if (row !== undefined) {
@@ -800,8 +813,9 @@ export class NeonPostgresProjectRepository
                 expected_working_revision, eve_session_id, status,
                 started_at::text, updated_at::text
            FROM vpp_product_pal_turn_leases
-          WHERE project_id = $1 AND turn_id = $2`,
-        [projectId.trim(), turnId.trim()],
+          WHERE project_id = $1 AND turn_id = $2
+            AND ($3::text IS NULL OR principal_subject = $3)`,
+        [projectId.trim(), turnId.trim(), principalSubject ?? null],
       );
       const existingRow = existingResult.rows[0];
       if (existingRow === undefined) return { ok: true, value: null };

@@ -4,7 +4,7 @@ import { executeSemanticTool } from '../lib/vpp-tool-client.js';
 
 export default defineTool({
   description:
-    'Checkpoint through VPP authority and navigate to the requested arena in the same Product Pal session.',
+    'View the current or an earlier arena without editing it. To advance from the active arena, save the work first. Brainstorm requires eight confirmed Product Brief fields before advancing to System.',
   inputSchema: z.object({
     target: z.enum(['Brainstorm', 'System', 'Design', 'Prototype', 'Export']),
   }),

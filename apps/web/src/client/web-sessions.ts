@@ -107,6 +107,15 @@ export class WebWorkspaceController {
 
   public get = (arena: Arena): WebWorkspaceRecord | null => this.records.get(arena) ?? null;
 
+  public currentProject = (): WebWorkspaceRecord['project'] | undefined =>
+    [...this.records.values()].reduce<WebWorkspaceRecord | undefined>(
+      (latest, record) =>
+        latest === undefined || record.canonicalRevision > latest.canonicalRevision
+          ? record
+          : latest,
+      undefined,
+    )?.project;
+
   public load = async (): Promise<void> => {
     // Keep the first authority handshake deterministic during cold Next route compilation.
     for (const arena of ['Brainstorm', 'System', 'Design', 'Product', 'Export'] as const)

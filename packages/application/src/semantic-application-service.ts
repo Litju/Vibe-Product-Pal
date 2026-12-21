@@ -100,6 +100,7 @@ export interface SemanticCommandContext {
   readonly expectedWorkingRevision: number;
   readonly workspaceFingerprint?: string;
   readonly authority: SemanticAuthority;
+  readonly consumeArchitectureProposalId?: string;
 }
 
 export type BrainstormField =
@@ -1037,38 +1038,45 @@ export class SemanticApplicationService {
    * upstream mark this work stale rather than silently replace it.
    */
   public async startArena(command: StartArenaCommand): Promise<SemanticMutationResult> {
-    return this.commitSemanticCommand(command, command.arena, command, (record) => {
-      const arena = command.arena;
-      const predecessor = predecessorArena(arena);
-      if (predecessor === null)
-        return candidateFailure('INVALID_OPERATION', `${arena} has no predecessor arena.`);
-      const area = record.project.arenas[arena];
-      if (area.workingState !== null)
-        return candidateFailure('CONFLICT', `${arena} has already been started.`);
-      const accepted = currentAcceptedSnapshot(record.project, predecessor);
-      if (accepted === null)
-        return candidateFailure(
-          'INVALID_OPERATION',
-          `Accept ${predecessor} before starting ${arena}.`,
-        );
-      const derived = this.derivedWorkingPayload(command.projectId, arena, accepted);
-      if (!derived.ok) return candidateFailure(derived.error.code, derived.error.message);
-      const edited = editArenaWorking(
-        record.project,
-        command.projectId,
-        arena,
-        derived.value,
-        command.expectedWorkingRevision,
-        workingOrigin,
-        this.options.now(),
+    return this.commitSemanticCommand(command, command.arena, command, (record) =>
+      this.prepareArenaStart(record.project, command.arena, this.options.now()),
+    );
+  }
+
+  public prepareArenaStart(
+    project: ProductProject,
+    arena: StartableArena,
+    now: string,
+  ): Candidate<never> {
+    const predecessor = predecessorArena(arena);
+    if (predecessor === null)
+      return candidateFailure('INVALID_OPERATION', `${arena} has no predecessor arena.`);
+    const area = project.arenas[arena];
+    if (area.workingState !== null)
+      return candidateFailure('CONFLICT', `${arena} has already been started.`);
+    const accepted = currentAcceptedSnapshot(project, predecessor);
+    if (accepted === null)
+      return candidateFailure(
+        'INVALID_OPERATION',
+        `Accept ${predecessor} before starting ${arena}.`,
       );
-      if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
-      return {
-        ok: true,
-        project: edited.value.project,
-        changed: [{ id: accepted.id, summary: `${arena} started from ${accepted.id}.` }],
-      };
-    });
+    const derived = this.derivedWorkingPayload(project.projectId, arena, accepted);
+    if (!derived.ok) return candidateFailure(derived.error.code, derived.error.message);
+    const edited = editArenaWorking(
+      project,
+      project.projectId,
+      arena,
+      derived.value,
+      area.workingRevision,
+      workingOrigin,
+      now,
+    );
+    if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
+    return {
+      ok: true,
+      project: edited.value.project,
+      changed: [{ id: accepted.id, summary: `${arena} started from ${accepted.id}.` }],
+    };
   }
 
   /** Derives one arena's opening working payload from its accepted upstream. */
@@ -1486,6 +1494,11 @@ export class SemanticApplicationService {
       baseFingerprint: canonicalProjectFingerprint(current),
       expectedRevision: candidate.project.revision,
       commandReceipt,
+      ...(command.consumeArchitectureProposalId === undefined
+        ? {}
+        : {
+            consumeArchitectureProposalId: command.consumeArchitectureProposalId,
+          }),
     });
     if (!committed.ok) {
       if (committed.error.code === 'STALE_PROJECT_REVISION') {

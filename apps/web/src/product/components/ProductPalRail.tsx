@@ -964,15 +964,39 @@ export const ProductPalRail = ({
     }
     if (event.type === 'tool.requested') {
       const toolId = `${event.turnId}:${event.request.toolCallId}`;
+      const payload = event.request.payload;
+      const receipt =
+        payload !== null &&
+        typeof payload === 'object' &&
+        !Array.isArray(payload) &&
+        'kind' in payload &&
+        payload.kind === 'eve-action-result' &&
+        typeof payload.toolName === 'string'
+          ? payload
+          : null;
+      const toolName =
+        typeof receipt?.toolName === 'string' ? receipt.toolName : event.request.toolName;
+      const output = receipt?.output;
+      const state: ProductPalToolActivityModel['state'] =
+        receipt === null
+          ? 'running'
+          : receipt.status === 'completed' &&
+              output !== null &&
+              typeof output === 'object' &&
+              !Array.isArray(output) &&
+              'ok' in output &&
+              output.ok === true
+            ? 'completed'
+            : 'failed';
       setToolActivities((current) =>
         [
           ...current.filter((tool) => tool.id !== toolId),
           {
             id: toolId,
-            label: productPalToolLabel(event.request.toolName, 'running'),
-            technicalName: event.request.toolName,
-            state: 'running' as const,
-            detail: toolDetailFor(event.request.toolName, event.request.payload),
+            label: productPalToolLabel(toolName, state),
+            technicalName: toolName,
+            state,
+            detail: toolDetailFor(toolName, payload),
           },
         ].slice(-12),
       );
@@ -1075,7 +1099,8 @@ export const ProductPalRail = ({
                 false);
           }
           if (!navigated) {
-            const message = 'The workspace navigation could not be reflected. Nothing changed.';
+            const message =
+              'The workspace changed on the server. Its new location could not be shown.';
             actionFailureRef.current.set(event.turnId, message);
             await acknowledgeTool(false, message);
             finishAnnouncement(message);

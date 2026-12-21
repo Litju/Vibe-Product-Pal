@@ -282,7 +282,9 @@ class FakeDatabase implements PostgresPool {
       const sessionId = String(values[0]);
       const existing = this.bindings.get(sessionId);
       if (existing === undefined) return result([]) as PostgresQueryResult<T>;
-      if (normalized.includes('MESSAGE_ID')) {
+      if (normalized.includes('AND MESSAGE_ID = $6') && existing.message_id !== values[5])
+        return result([]) as PostgresQueryResult<T>;
+      if (normalized.includes('MESSAGE_ID = $4')) {
         const updated: BindingRow = {
           ...existing,
           arena: String(values[1]),
@@ -358,6 +360,7 @@ describe('NeonPostgresProjectRepository', () => {
     });
     await expect(
       repository.updateEveSessionBinding('eve-session-1', {
+        messageId: 'message-1',
         arena: 'System',
         expectedWorkingRevision: 2,
         boundAt: '2026-08-12T00:00:02.000Z',

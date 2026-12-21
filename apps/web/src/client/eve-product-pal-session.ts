@@ -505,7 +505,6 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
   private bindServerSession = async (
     input: WebRuntimeTurnInput,
     eveSessionId: string,
-    retried = false,
   ): Promise<WebRuntimeTurnInput> => {
     const response = await fetch('/api/eve/session/bind', {
       method: 'POST',
@@ -528,26 +527,6 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
       typeof body?.error?.message === 'string'
         ? body.error.message
         : 'The assistant could not connect to this workspace.';
-    if (code === 'STALE_WORKING_REVISION' && !retried) {
-      const workspace = await fetch(
-        `/api/projects/${encodeURIComponent(input.projectId)}/workspace/${input.arena}`,
-        { headers: bindHeaders(), cache: 'no-store' },
-      );
-      const current = (await workspace.json().catch(() => null)) as {
-        readonly workingRevision?: unknown;
-      } | null;
-      if (
-        workspace.ok &&
-        typeof current?.workingRevision === 'number' &&
-        Number.isSafeInteger(current.workingRevision) &&
-        current.workingRevision >= 0
-      )
-        return this.bindServerSession(
-          { ...input, expectedWorkingRevision: current.workingRevision },
-          eveSessionId,
-          true,
-        );
-    }
     throw new EveSessionBindingError(code, message);
   };
 

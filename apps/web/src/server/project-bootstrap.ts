@@ -10,7 +10,7 @@ import { type Arena, type JsonValue, type ProductProject } from '@vibeproductpal
  * whose value is blank, so an untouched project shows an empty brief and a
  * "Forming" confidence until the conversation actually fills it in.
  */
-const BRAINSTORM_CATEGORY_IDS = [
+export const BRAINSTORM_CATEGORY_IDS = [
   'product-direction',
   'primary-user',
   'problem',
