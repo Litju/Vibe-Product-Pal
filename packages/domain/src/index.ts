@@ -12,3 +12,6 @@ export * from './design-scene';
 export * from './product-prototype';
 export * from './export-package';
 export * from './product-pal';
+export * from './workspace-tree';
+export * from './system-data-model';
+export * from './implementation-spec';
