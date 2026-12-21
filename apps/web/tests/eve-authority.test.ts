@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { ARENAS, parseSystemPayload, systemPayloadAsJson } from '@vibeproductpal/domain';
+import {
+  ARENAS,
+  createDesignSceneArtifact,
+  parseSystemPayload,
+  systemPayloadAsJson,
+  type JsonValue,
+} from '@vibeproductpal/domain';
 import { POST as reopenCheckpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import {
   bindEveSession,
@@ -419,6 +425,92 @@ describe('Eve user-principal authority', () => {
     expect(repaired.arenas.Brainstorm.acceptedSnapshots).toHaveLength(1);
     expect(repaired.arenas.System.workingState).toEqual(preserved);
     expect(repaired.arenas.System.downstreamStatus).toBe('requires-review');
+  });
+
+  it('applies a Design style change from a Design turn while Export is active', async () => {
+    process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+    resetWebDevelopmentState();
+    const projectId = 'project-design-from-export';
+    const sessionId = 'eve-design-from-export';
+    const opened = await openWebProject(projectId);
+    const revision = opened.project.revision + 1;
+    const saved = await canonicalProjectService.commit({
+      projectId,
+      baseRevision: opened.project.revision,
+      baseFingerprint: projectFingerprintFor(opened),
+      expectedRevision: revision,
+      artifacts: opened.artifacts,
+      history: opened.history,
+      project: {
+        ...opened.project,
+        revision,
+        activeArena: 'Export',
+        arenas: {
+          ...opened.project.arenas,
+          Design: {
+            ...opened.project.arenas.Design,
+            workingRevision: 1,
+            workingState: {
+              revision: 1,
+              origin: 'user-manual',
+              updatedAt: opened.project.updatedAt,
+              payload: createDesignSceneArtifact(
+                projectId,
+                'snapshot-system',
+              ) as unknown as JsonValue,
+            },
+          },
+        },
+      },
+    });
+    if (!saved.ok) throw new Error(saved.error.message);
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Design',
+      expectedWorkingRevision: 1,
+      messageId: 'restyle-design',
+      boundAt: opened.project.updatedAt,
+    });
+    const patch = async (callId: string, targetId: string) =>
+      executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: { authorization: 'Bearer callback-test-token' },
+          body: JSON.stringify({
+            eveSessionId: sessionId,
+            callId,
+            toolName: 'design_patch',
+            input: { targetId, changes: { style: { backgroundColor: '#141027' } } },
+          }),
+        }),
+      );
+    await expect((await patch('missing', 'unknown-node')).json()).resolves.toMatchObject({
+      ok: false,
+      code: 'TARGET_NOT_FOUND',
+    });
+    expect((await openWebProject(projectId)).project.activeArena).toBe('Export');
+    await expect((await patch('restyle', 'node-home-root')).json()).resolves.toMatchObject({
+      ok: true,
+      arena: 'Design',
+      revision: revision + 1,
+    });
+    expect((await openWebProject(projectId)).project).toMatchObject({
+      activeArena: 'Design',
+      revision: revision + 1,
+      arenas: {
+        Design: {
+          workingRevision: 2,
+          workingState: {
+            payload: {
+              nodes: expect.arrayContaining([
+                expect.objectContaining({ id: 'node-home-root', backgroundColor: '#141027' }),
+              ]),
+            },
+          },
+        },
+      },
+    });
   });
 
   it('inspects every arena and applies the exact System proposal while Design is active', async () => {

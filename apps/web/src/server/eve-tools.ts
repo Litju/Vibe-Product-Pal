@@ -421,6 +421,7 @@ const runTool = async (
       'System',
     );
   }
+  const designEditContext = { ...context, reopenDesignForEdit: binding.arena === 'Design' };
   if (toolName === 'design_screen_create') {
     const name = requiredString(input, 'name');
     const route = requiredString(input, 'route');
@@ -430,14 +431,19 @@ const runTool = async (
         error: { code: 'MALFORMED_TOOL', message: 'A Design screen needs a name and a route.' },
       };
     return applyMutation(
-      semanticApplicationService.createDesignScreen({ ...context, arena: 'Design', name, route }),
+      semanticApplicationService.createDesignScreen({
+        ...designEditContext,
+        arena: 'Design',
+        name,
+        route,
+      }),
       'Design',
     );
   }
   if (toolName === 'design_create')
     return applyMutation(
       semanticApplicationService.createDesignElement({
-        ...context,
+        ...designEditContext,
         arena: 'Design',
         kind: input.kind as never,
         ...(typeof input.parentId === 'string' ? { parentId: input.parentId } : {}),
@@ -457,7 +463,7 @@ const runTool = async (
       });
     return applyMutation(
       semanticApplicationService.patchDesignElement({
-        ...context,
+        ...designEditContext,
         arena: 'Design',
         targetId,
         changes: input.changes as never,
@@ -473,7 +479,11 @@ const runTool = async (
         error: { code: 'MALFORMED_TOOL', message: 'Design removal input is malformed.' },
       });
     return applyMutation(
-      semanticApplicationService.removeDesignElement({ ...context, arena: 'Design', targetId }),
+      semanticApplicationService.removeDesignElement({
+        ...designEditContext,
+        arena: 'Design',
+        targetId,
+      }),
       'Design',
     );
   }

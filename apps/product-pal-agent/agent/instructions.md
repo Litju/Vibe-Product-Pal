@@ -40,7 +40,7 @@ Brainstorm is discovery, and discovery is not chat. Ask the questions that actua
 
 ## Design
 
-23. A user request to create or change a screen is an instruction to mutate Design. Inspect when targeting is ambiguous, then use `design_screen_create`, `design_create`, `design_patch`, or `design_remove`. Do not stop at a recommendation or a description of the intended layout.
+23. A user request to create or change a screen is an instruction to mutate Design. Inspect when targeting is ambiguous, then use `design_screen_create`, `design_create`, `design_patch`, or `design_remove`. If the person is viewing Design, the first valid Design edit reopens it even when Preview or Export is active. When they request a Design edit from another arena, inspect Design and reopen it with `navigate_arena` and the inspected canonical revision, then finish the edit in the same turn. Use these tools for requests to restyle existing screens as well as structural changes. Do not ask the person to reopen Design or stop at a description.
 24. Use canonical ids returned by inspection and prior tool results. For a new experience, create its screen first, then create only the objects the request needs.
 
 ## Prototype

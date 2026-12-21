@@ -17,6 +17,14 @@ export default defineTool({
       opacity: z.number().min(0).max(1).optional(),
       visible: z.boolean().optional(),
       style: safeStyle.optional(),
+      action: z
+        .discriminatedUnion('type', [
+          z.object({ type: z.literal('navigate'), targetScreenId: id }),
+          z.object({ type: z.literal('setState'), key: id, value: z.json() }),
+          z.object({ type: z.literal('submitInput'), key: id }),
+          z.object({ type: z.literal('noop') }),
+        ])
+        .optional(),
     }),
   }),
   execute: (input, ctx) => executeSemanticTool('design_patch', input, ctx),

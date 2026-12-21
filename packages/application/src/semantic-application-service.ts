@@ -103,6 +103,7 @@ export interface SemanticCommandContext {
   readonly workspaceFingerprint?: string;
   readonly authority: SemanticAuthority;
   readonly consumeArchitectureProposalId?: string;
+  readonly reopenDesignForEdit?: boolean;
 }
 
 export type BrainstormField =
@@ -1469,11 +1470,38 @@ export class SemanticApplicationService {
       current.pendingArchitectureProposal?.id === command.consumeArchitectureProposalId;
     if (command.consumeArchitectureProposalId !== undefined && !pendingApproval)
       return failure('CONFLICT', 'The architecture proposal is no longer pending.');
-    if (current.project.activeArena !== arena && !(arena === 'System' && pendingApproval))
+    const reopenDesign =
+      arena === 'Design' &&
+      command.reopenDesignForEdit === true &&
+      command.authority.classification === 'user-directed' &&
+      !!command.authority.sourceUserInstructionId &&
+      command.workspaceFingerprint !== undefined &&
+      ARENAS.indexOf(current.project.activeArena) > ARENAS.indexOf(arena);
+    if (
+      current.project.activeArena !== arena &&
+      !(arena === 'System' && pendingApproval) &&
+      !reopenDesign
+    )
       return failure('CONFLICT', `The ${arena} arena is not currently editable.`);
     if (current.project.arenas[arena].workingRevision !== command.expectedWorkingRevision)
       return failure('STALE_REVISION', 'The semantic command targets a stale working revision.');
-    const candidate = build(current);
+    let editing = current;
+    if (reopenDesign) {
+      const reopened = reopenArena(
+        current.project,
+        command.projectId,
+        current.project.activeArena,
+        arena,
+        this.options.now(),
+      );
+      if (!reopened.ok) return failure('CONFLICT', reopened.error.message);
+      // A rejected edit must leave both the active arena and downstream review untouched.
+      editing = {
+        ...current,
+        project: { ...reopened.value.project, revision: current.project.revision },
+      };
+    }
+    const candidate = build(editing);
     if (!candidate.ok) return failure(candidate.error.code, candidate.error.message);
     if (candidate.project.revision !== current.project.revision + 1)
       return failure('CONFLICT', 'A semantic command must advance the canonical revision once.');
@@ -1486,6 +1514,7 @@ export class SemanticApplicationService {
       canonicalRevision: candidate.project.revision,
       workingRevision: candidate.project.arenas[arena].workingRevision,
       authority: command.authority.classification,
+      ...(reopenDesign ? { reopenedFrom: current.project.activeArena } : {}),
     };
     const projectedRecord: CanonicalProjectRecord = {
       project: candidate.project,

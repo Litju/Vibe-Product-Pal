@@ -356,6 +356,49 @@ describe('SemanticApplicationService', () => {
     expect(repository.record?.project.revision).toBe(2);
   });
 
+  it('reopens Design and applies requested visual edits atomically after Export', async () => {
+    const { repository, semantic, opened } = await createServices();
+    const current = exportRecord(opened.value);
+    repository.record = current;
+    const patch = {
+      ...contextFor(current, 'Design', 'restyle-design', {
+        workspaceFingerprint: canonicalProjectFingerprint(current),
+        reopenDesignForEdit: true,
+      }),
+      arena: 'Design' as const,
+      targetId: 'node-home-root',
+      changes: { style: { backgroundColor: '#15102e' } },
+    };
+    await expect(
+      semantic.patchDesignElement({ ...patch, targetId: 'missing' }),
+    ).resolves.toMatchObject({ success: false, error: { code: 'TARGET_NOT_FOUND' } });
+    expect(repository.record).toEqual(current);
+    await expect(
+      semantic.patchDesignElement({ ...patch, expectedWorkingRevision: 0 }),
+    ).resolves.toMatchObject({ success: false, error: { code: 'STALE_REVISION' } });
+    expect(repository.record).toEqual(current);
+    await expect(semantic.patchDesignElement(patch)).resolves.toMatchObject({
+      success: true,
+      canonicalRevision: current.project.revision + 1,
+      changedArena: 'Design',
+      downstreamInvalidations: expect.arrayContaining(['Product']),
+    });
+    expect(repository.record?.project).toMatchObject({
+      activeArena: 'Design',
+      arenas: {
+        Design: {
+          workingState: {
+            payload: {
+              nodes: expect.arrayContaining([
+                expect.objectContaining({ id: 'node-home-root', backgroundColor: '#15102e' }),
+              ]),
+            },
+          },
+        },
+      },
+    });
+  });
+
   it('reuses Design domain mutations and rejects stale commands before persistence', async () => {
     const { repository, semantic, opened } = await createServices();
     repository.record = installWorkingRecord(
