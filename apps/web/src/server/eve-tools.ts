@@ -378,7 +378,7 @@ const runTool = async (
       return failed({
         success: false,
         error: {
-          code: 'NO_PENDING_SYSTEM_PROPOSAL',
+          code: 'STALE_SYSTEM_PROPOSAL',
           message: 'The specified System proposal is no longer pending for this account.',
         },
       });

@@ -619,7 +619,7 @@ describe('Eve user-principal authority', () => {
       );
 
     const rejected = await approve('older-proposal-id');
-    expect(await rejected.json()).toMatchObject({ ok: false, code: 'NO_PENDING_SYSTEM_PROPOSAL' });
+    expect(await rejected.json()).toMatchObject({ ok: false, code: 'STALE_SYSTEM_PROPOSAL' });
     expect(await openWebProject(projectId)).toEqual(withProposal);
     const response = await approve(proposed.id);
     const responseBody = await response.json();
@@ -629,7 +629,7 @@ describe('Eve user-principal authority', () => {
     });
     const committed = await openWebProject(projectId);
     const duplicate = await approve(proposed.id);
-    expect(await duplicate.json()).toMatchObject({ ok: false, code: 'NO_PENDING_SYSTEM_PROPOSAL' });
+    expect(await duplicate.json()).toMatchObject({ ok: false, code: 'STALE_SYSTEM_PROPOSAL' });
     expect(await openWebProject(projectId)).toEqual(committed);
     await expect(openWebProject(projectId)).resolves.toMatchObject({
       project: {

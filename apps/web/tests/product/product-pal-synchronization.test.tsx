@@ -519,7 +519,7 @@ describe('Product Pal canonical synchronization', () => {
     }
   });
 
-  it('ignores Eve housekeeping and refreshes the actual mutated arena', async () => {
+  it('recovers from a stale approval and refreshes the actual mutated arena', async () => {
     const runtime = runtimeHarness();
     {
       const refresh = vi.fn(async () => true);
@@ -534,7 +534,7 @@ describe('Product Pal canonical synchronization', () => {
       act(() => {
         runtime.emit({
           type: 'tool.requested',
-          eventId: 'event-housekeeping',
+          eventId: 'event-stale-approval',
           sequence: 1,
           projectId: PROJECT_ID,
           sessionId: SESSION_ID,
@@ -542,16 +542,16 @@ describe('Product Pal canonical synchronization', () => {
           requestId: started.requestId,
           arena: 'Brainstorm',
           request: {
-            toolCallId: 'tool-housekeeping',
+            toolCallId: 'tool-stale-approval',
             projectId: PROJECT_ID,
             arena: 'Brainstorm',
             expectedWorkingRevision: started.expectedWorkingRevision,
             toolName: 'server-canonical-mutation',
             payload: {
               kind: 'eve-action-result',
-              toolName: 'load_skill',
-              status: 'completed',
-              output: null,
+              toolName: 'system_apply',
+              status: 'failed',
+              output: { ok: false, code: 'STALE_SYSTEM_PROPOSAL', recoverable: false },
             },
             authority: {
               classification: 'user-directed',
