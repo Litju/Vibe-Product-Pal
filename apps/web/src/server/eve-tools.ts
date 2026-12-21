@@ -185,19 +185,6 @@ const runTool = async (
     });
   const input = asInputRecord(rawInput);
   const record = await openWebProject(binding.projectId);
-  if (
-    !readOnlyTool.has(toolName) &&
-    toolName !== 'navigate_arena' &&
-    toolName !== 'reopen_brainstorm' &&
-    record.project.activeArena !== binding.arena
-  )
-    return failed({
-      success: false,
-      error: {
-        code: 'STALE_ARENA_BINDING',
-        message: `Open ${record.project.activeArena} to edit it, or use reopen_brainstorm before editing the Product Brief if the user asked to reopen it.`,
-      },
-    });
   const commandId = `eve-${sessionId}-${callId}`;
   const context = {
     projectId: binding.projectId,
@@ -210,7 +197,10 @@ const runTool = async (
       sourceUserInstructionId: binding.messageId,
     },
   };
-  const arena = inputArena(binding.arena, input);
+  const requestedArena = input.arena ?? input.target;
+  const arena = requestedArena === 'Brainstorm' || requestedArena === 'System' || requestedArena === 'Design' || requestedArena === 'Export' || requestedArena === 'Product' || requestedArena === 'Prototype'
+    ? inputArena(requestedArena, input)
+    : inputArena(binding.arena, input);
   const applyMutation = async (promise: Promise<unknown>, targetArena: Arena) => {
     const result = await asMutationResult(promise, targetArena);
     if (result.ok) {
@@ -589,14 +579,6 @@ const runTool = async (
         actualArena: targetArena,
         canonicalArena: currentArena,
         checkpointed: false,
-      });
-    if (currentArena !== binding.arena)
-      return failed({
-        success: false,
-        error: {
-          code: 'STALE_ARENA_BINDING',
-          message: `Open ${currentArena} before advancing, or explicitly reopen ${binding.arena} to edit it.`,
-        },
       });
     if (successorArena(currentArena) !== targetArena)
       return failed({

@@ -4,8 +4,9 @@ import { id } from '../lib/schemas.js';
 import { executeSemanticTool } from '../lib/vpp-tool-client.js';
 
 export default defineTool({
-  description: 'Inspect a bounded canonical projection of the active VPP workspace.',
+  description: 'Inspect a bounded canonical projection of any VPP workspace arena without changing project state.',
   inputSchema: z.object({
+    arena: z.enum(['Brainstorm', 'System', 'Design', 'Product', 'Prototype', 'Export']).optional(),
     scope: z.enum(['active-arena', 'project-summary']).optional(),
     targetId: id.optional(),
   }),
