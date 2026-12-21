@@ -12,7 +12,7 @@ the browser does.
 
 ## Getting started
 
-Open the hosted application from the [latest release](https://github.com/Litju/Vibe-Product-Pal/releases/latest). Create an account, verify your email, and create a project from the Projects screen.
+Open the [hosted application](https://vibe-product-pal.vercel.app), continue with Google, and create a project from the Projects screen. Verified legacy accounts can still sign in with their existing password. Use a Google account with the same verified email to keep access to your existing projects. The Windows desktop app opens directly to your local workspace.
 
 For Windows x64, download the desktop ZIP and its `SHA256SUMS.txt` from the same release. Verify the download with `Get-FileHash -Algorithm SHA256`, compare it with the published checksum, and extract the entire archive. Open `VibeProductPal.exe` from the extracted folder. Keep the bundled resources with the application. Projects are stored in your Windows user profile.
 

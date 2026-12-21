@@ -28,16 +28,10 @@ export interface ProductionAuthConfiguration {
   readonly missing: readonly string[];
 }
 
-/**
- * Social accounts may join the same canonical VPP user only through the
- * explicitly trusted providers and only when their email matches exactly.
- * Existing email/password users were created without local email verification,
- * so the trusted-provider boundary intentionally permits that legacy state.
- */
+// Implicit linking requires a verified email on both accounts.
 export const socialAccountLinkingOptions = {
   enabled: true,
-  trustedProviders: ['google', 'github'],
-  requireLocalEmailVerified: false,
+  requireLocalEmailVerified: true,
   allowDifferentEmails: false,
   disableImplicitLinking: false,
 };
@@ -158,73 +152,12 @@ const allowedAuthOrigins = (canonicalOrigin: string): readonly string[] => [
   ),
 ];
 
-const deliverAuthEmail = async (
-  email: string,
-  url: string,
-  kind: 'verification' | 'password-reset',
-): Promise<void> => {
-  const apiKey = nonEmptyEnvironmentValue('RESEND_API_KEY');
-  const from = nonEmptyEnvironmentValue('AUTH_EMAIL_FROM');
-  if (apiKey === null || from === null)
-    throw new Error('AUTH_EMAIL_NOT_CONFIGURED: missing RESEND_API_KEY or AUTH_EMAIL_FROM');
-
-  const actionURL = new URL(url);
-  const expectedOrigin = normalizedOrigin(nonEmptyEnvironmentValue('BETTER_AUTH_URL') ?? undefined);
-  if (
-    expectedOrigin === null ||
-    !allowedAuthOrigins(expectedOrigin).includes(actionURL.origin) ||
-    (isProduction() && actionURL.protocol !== 'https:')
-  )
-    throw new Error(
-      kind === 'verification'
-        ? 'AUTH_EMAIL_INVALID_VERIFICATION_URL'
-        : 'AUTH_EMAIL_INVALID_PASSWORD_RESET_URL',
-    );
-
-  const verification = kind === 'verification';
-  const subject = verification
-    ? 'Verify your VibeProductPal account'
-    : 'Reset your VibeProductPal password';
-  const instruction = verification
-    ? 'Verify your email address to finish creating your VibeProductPal account:'
-    : 'Use this link to reset your VibeProductPal password:';
-
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from,
-      to: [email],
-      subject,
-      text: `${instruction}\n\n${actionURL.toString()}\n\nThis link expires in one hour. If you did not request this, you can ignore this email.`,
-    }),
-  });
-  if (!response.ok) throw new Error('AUTH_EMAIL_DELIVERY_FAILED');
-};
-
-export const emailVerificationOptions = {
-  sendVerificationEmail: async ({ user, url }: { user: { email: string }; url: string }) => {
-    await deliverAuthEmail(user.email, url, 'verification');
-  },
-  sendOnSignUp: true,
-  autoSignInAfterVerification: false,
-  expiresIn: 3600,
-} as const;
-
 export const emailAndPasswordOptions = {
   enabled: true,
-  autoSignIn: false,
+  disableSignUp: true,
   requireEmailVerification: true,
   minPasswordLength: 8,
   maxPasswordLength: 128,
-  revokeSessionsOnPasswordReset: true,
-  sendResetPassword: async ({ user, url }: { user: { email: string }; url: string }) => {
-    await deliverAuthEmail(user.email, url, 'password-reset');
-  },
-  resetPasswordTokenExpiresIn: 3600,
 } as const;
 
 type SocialProvider = 'google' | 'github';
@@ -317,13 +250,25 @@ export const createBetterAuth = () => {
     account: {
       accountLinking: socialAccountLinkingOptions,
     },
-    emailVerification: emailVerificationOptions,
+    disabledPaths: [
+      '/sign-up/email',
+      '/request-password-reset',
+      '/reset-password',
+      '/send-verification-email',
+      '/verify-email',
+      '/change-email',
+      '/set-password',
+    ],
     emailAndPassword: emailAndPasswordOptions,
     databaseHooks: {
       user: {
         create: {
           before: async (user) => {
             rejectDisallowedEmail(user.email);
+            if (!user.emailVerified)
+              throw new APIError('FORBIDDEN', {
+                message: 'A verified provider email is required.',
+              });
           },
         },
       },

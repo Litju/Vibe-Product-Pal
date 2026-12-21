@@ -7,8 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const authMocks = vi.hoisted(() => ({
   email: vi.fn(),
-  signUpEmail: vi.fn(),
-  requestPasswordReset: vi.fn(),
   social: vi.fn(),
   addPasskey: vi.fn(),
   signOut: vi.fn(),
@@ -21,10 +19,6 @@ vi.mock('../src/client/auth-client', () => ({
       email: authMocks.email,
       social: authMocks.social,
     },
-    signUp: {
-      email: authMocks.signUpEmail,
-    },
-    requestPasswordReset: authMocks.requestPasswordReset,
     passkey: {
       addPasskey: authMocks.addPasskey,
     },
@@ -49,8 +43,6 @@ const user = userEvent.setup;
 
 beforeEach(() => {
   authMocks.email.mockReset().mockResolvedValue({ error: null });
-  authMocks.signUpEmail.mockReset().mockResolvedValue({ error: null });
-  authMocks.requestPasswordReset.mockReset().mockResolvedValue({ error: null });
   authMocks.social.mockReset().mockResolvedValue({ error: null });
   authMocks.addPasskey.mockReset().mockResolvedValue({ error: null, data: {} });
   authMocks.signOut.mockReset().mockResolvedValue({ error: null });
@@ -82,19 +74,12 @@ describe('auth UX', () => {
     expect(screen.getByRole('button', { name: 'Sign in with email' })).toBeTruthy();
   });
 
-  it('requests account recovery with the reset page and a generic receipt', async () => {
+  it('offers Google and legacy sign-in when an old recovery link is opened', () => {
+    window.history.replaceState({}, '', '/?reset=complete');
     render(<AuthScreen publicRegistration />);
-    expect(screen.queryByText('Private alpha')).toBeNull();
-    await user().click(screen.getByRole('button', { name: 'Forgot password?' }));
-    await user().type(screen.getByLabelText('Email'), 'founder@example.com');
-    await user().click(screen.getByRole('button', { name: 'Send reset link' }));
-    expect(authMocks.requestPasswordReset).toHaveBeenCalledWith({
-      email: 'founder@example.com',
-      redirectTo: '/reset-password',
-    });
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'If an account exists for that email',
-    );
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /create account|forgot password/i })).toBeNull();
+    expect(screen.queryByLabelText('Confirm password')).toBeNull();
   });
 
   it('SOCIAL_SIGNIN_REQUEST calls Better Auth with the selected provider', async () => {
@@ -143,39 +128,6 @@ describe('auth UX', () => {
       email: 'founder@example.com',
       password: 'correct horse battery staple',
     });
-  });
-
-  it('VERIFIED_EMAIL_SIGNUP creates an account without starting a session', async () => {
-    render(<AuthScreen />);
-    await user().click(screen.getByRole('button', { name: 'Create account' }));
-    await user().type(screen.getByLabelText('Name'), 'Demo Founder');
-    await user().type(screen.getByLabelText('Email'), 'founder@example.com');
-    await user().type(screen.getByLabelText('Password'), 'correct horse battery staple');
-    await user().type(screen.getByLabelText('Confirm password'), 'correct horse battery staple');
-    await user().click(screen.getByRole('button', { name: 'Create account with email' }));
-
-    expect(authMocks.signUpEmail).toHaveBeenCalledWith({
-      name: 'Demo Founder',
-      email: 'founder@example.com',
-      password: 'correct horse battery staple',
-      callbackURL: '/',
-    });
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'Check your email to verify your account',
-    );
-  });
-
-  it('SIGNUP_PASSWORD_CONFIRMATION blocks mismatched credentials', async () => {
-    render(<AuthScreen />);
-    await user().click(screen.getByRole('button', { name: 'Create account' }));
-    await user().type(screen.getByLabelText('Name'), 'Demo Founder');
-    await user().type(screen.getByLabelText('Email'), 'founder@example.com');
-    await user().type(screen.getByLabelText('Password'), 'correct horse battery staple');
-    await user().type(screen.getByLabelText('Confirm password'), 'different password');
-    await user().click(screen.getByRole('button', { name: 'Create account with email' }));
-
-    expect(authMocks.signUpEmail).not.toHaveBeenCalled();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Passwords do not match');
   });
 
   it('PASSKEY_ENROLLMENT_UI exposes passkey enrollment from Account → Security', async () => {

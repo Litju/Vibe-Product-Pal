@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   authenticatedPrincipalFromSession,
   emailAndPasswordOptions,
-  emailVerificationOptions,
+  createBetterAuth,
+  closeAuthDatabase,
   isPrivateAlphaEmailAllowed,
   productionAuthConfiguration,
   socialAccountLinkingOptions,
@@ -14,6 +15,7 @@ const originalEnvironment = { ...process.env };
 afterEach(() => {
   process.env = { ...originalEnvironment };
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('private-alpha admission', () => {
@@ -47,8 +49,7 @@ describe('social account boundary', () => {
   it('ACCOUNT_LINKING_BOUNDARY trusts only configured providers and keeps email matching mandatory', () => {
     expect(socialAccountLinkingOptions).toMatchObject({
       enabled: true,
-      trustedProviders: ['google', 'github'],
-      requireLocalEmailVerified: false,
+      requireLocalEmailVerified: true,
       allowDifferentEmails: false,
       disableImplicitLinking: false,
     });
@@ -68,67 +69,34 @@ describe('auth configuration', () => {
     });
   });
 
-  it('EMAIL_VERIFICATION_REQUIRED prevents password sessions before confirmation', () => {
+  it('allows only verified legacy password sign-in and disables signup and recovery routes', async () => {
     expect(emailAndPasswordOptions).toMatchObject({
       enabled: true,
-      autoSignIn: false,
+      disableSignUp: true,
       requireEmailVerification: true,
     });
-    expect(emailVerificationOptions).toMatchObject({
-      sendOnSignUp: true,
-      autoSignInAfterVerification: false,
-      expiresIn: 3600,
-    });
-    expect(emailVerificationOptions.sendVerificationEmail).toBeTypeOf('function');
-  });
-
-  it('PASSWORD_RESET_SENDS_WITH_RESEND_AND_REVOKES_SESSIONS', async () => {
-    expect(emailAndPasswordOptions).toMatchObject({
-      revokeSessionsOnPasswordReset: true,
-      resetPasswordTokenExpiresIn: 3600,
-    });
-    process.env.NODE_ENV = 'production';
-    process.env.BETTER_AUTH_URL = 'https://preview.example.com';
-    process.env.RESEND_API_KEY = 'test-api-key';
-    process.env.AUTH_EMAIL_FROM = 'VibeProductPal <accounts@example.com>';
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal('fetch', fetchMock);
-    await emailAndPasswordOptions.sendResetPassword({
-      user: { email: 'founder@example.com' },
-      url: 'https://preview.example.com/api/auth/reset-password/opaque-token',
-    });
-    expect(fetchMock).toHaveBeenCalledOnce();
-    await expect(
-      emailAndPasswordOptions.sendResetPassword({
-        user: { email: 'founder@example.com' },
-        url: 'https://attacker.example/api/auth/reset-password/opaque-token',
-      }),
-    ).rejects.toThrow('AUTH_EMAIL_INVALID_PASSWORD_RESET_URL');
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it('VERIFICATION_EMAIL_DELIVERY sends only same-origin HTTPS confirmation links', async () => {
-    process.env.NODE_ENV = 'production';
-    process.env.BETTER_AUTH_URL = 'https://preview.example.com';
-    process.env.RESEND_API_KEY = 'test-api-key';
-    process.env.AUTH_EMAIL_FROM = 'VibeProductPal <accounts@example.com>';
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await emailVerificationOptions.sendVerificationEmail({
-      user: { email: 'founder@example.com' },
-      url: 'https://preview.example.com/api/auth/verify-email?token=opaque-token',
-    });
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.resend.com/emails');
-    await expect(
-      emailVerificationOptions.sendVerificationEmail({
-        user: { email: 'founder@example.com' },
-        url: 'https://attacker.example/api/auth/verify-email?token=opaque-token',
-      }),
-    ).rejects.toThrow('AUTH_EMAIL_INVALID_VERIFICATION_URL');
-    expect(fetchMock).toHaveBeenCalledOnce();
+    const origin = 'https://example.test';
+    vi.stubEnv('DATABASE_URL', 'postgresql://test:test@localhost/test');
+    vi.stubEnv('BETTER_AUTH_URL', origin);
+    vi.stubEnv('BETTER_AUTH_SECRET', 'fake-secret-for-testing-only-with-sufficient-length');
+    const auth = createBetterAuth();
+    try {
+      for (const [method, path] of [
+        ['POST', '/sign-up/email'],
+        ['POST', '/request-password-reset'],
+        ['POST', '/reset-password'],
+        ['POST', '/send-verification-email'],
+        ['POST', '/change-email'],
+        ['GET', '/verify-email'],
+      ]) {
+        const response = await auth.handler(
+          new Request(origin + '/api/auth' + path, { method, headers: { origin } }),
+        );
+        expect(response.status, path).toBe(404);
+      }
+    } finally {
+      await closeAuthDatabase();
+    }
   });
 });
 
