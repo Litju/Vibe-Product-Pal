@@ -742,6 +742,13 @@ const recordToolDispatch = (
   if (target === undefined || target.trim() === '') return;
   const arena = isRecord(result) && typeof result.arena === 'string' ? result.arena : 'none';
   const outcome = isRecord(result) && result.ok === false ? 'error' : 'ok';
+  // A refused call without its reason cannot be diagnosed after the run.
+  const reason =
+    isRecord(result) && result.ok === false
+      ? ` code=${String(result.code)} message=${JSON.stringify(
+          String(result.message).replace(/\s+/gu, ' ').slice(0, 240),
+        )}`
+      : '';
   try {
     appendFileSync(
       target,
@@ -756,6 +763,7 @@ const recordToolDispatch = (
         arena +
         ' outcome=' +
         outcome +
+        reason +
         '\n',
       'utf8',
     );

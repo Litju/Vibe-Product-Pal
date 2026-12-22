@@ -1,0 +1,52 @@
+import { ChevronRight } from 'lucide-react';
+import type { SystemDataModel } from '@vibeproductpal/domain';
+import { dataModelRows } from './app-status';
+
+/**
+ * The data model a person approves, read-only: each entity, its fields in plain
+ * words, and each rule with the message its author wrote. Nothing here edits.
+ */
+export const DataModelView = ({
+  model,
+  heading = 'Data model',
+}: {
+  readonly model: SystemDataModel;
+  readonly heading?: string;
+}) => {
+  const rows = dataModelRows(model);
+  return (
+    <section className="data-model-view" aria-label={heading}>
+      <header className="data-model-heading">
+        <h3 className="overline">{heading}</h3>
+        <span className="chip">
+          {rows.length} {rows.length === 1 ? 'entity' : 'entities'}
+        </span>
+      </header>
+      {rows.map((row) => (
+        <details key={row.entity} className="data-model-entity" open={rows.length <= 2}>
+          <summary>
+            <ChevronRight aria-hidden="true" />
+            <strong>{row.entity}</strong>
+          </summary>
+          {row.description.trim() === '' ? null : <p className="data-model-description">{row.description}</p>}
+          <p className="data-model-label">Fields</p>
+          <ul className="data-model-list">
+            {row.fields.map((text, index) => (
+              <li key={`field-${index}`}>{text}</li>
+            ))}
+          </ul>
+          {row.rules.length === 0 ? null : (
+            <>
+              <p className="data-model-label">Rules</p>
+              <ul className="data-model-list">
+                {row.rules.map((text, index) => (
+                  <li key={`rule-${index}`}>{text}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </details>
+      ))}
+    </section>
+  );
+};

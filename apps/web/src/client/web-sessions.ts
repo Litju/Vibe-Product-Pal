@@ -16,11 +16,38 @@ import type {
   BrainstormSessionSnapshot,
   DesignSessionSnapshot,
   ExportSessionSnapshot,
+  AppPreviewStatus,
   ProductSessionSnapshot,
   PrototypeVerification,
+  RegenerationOutcome,
   SourceDiagnostic,
   SystemSessionSnapshot,
 } from '../product/studio/arena-sessions';
+import {
+  appPreviewUrl,
+  checkPlanFor,
+  isFullStackProduct,
+  type CheckProfile,
+  type CheckStep,
+  type CheckStepStatus,
+  type CheckTask,
+} from '../product/studio/app-status';
+
+/** What a failed check step says when its own output is empty. */
+const CHECK_FALLBACKS: Readonly<Record<CheckTask, string>> = {
+  lock_dependencies: 'The app dependencies could not be resolved.',
+  install_dependencies: 'The app dependencies could not be prepared.',
+  typecheck: 'The app checks did not finish.',
+  test: 'The app tests did not finish.',
+  build: 'The app could not be built.',
+};
+
+const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null => {
+  const error = body.error;
+  if (error === null || typeof error !== 'object') return null;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === 'string' ? message : null;
+};
 
 export interface WebWorkspaceRecord {
   readonly project: ProductProject;
@@ -312,6 +339,14 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   private checkedSource: { readonly generation: number; readonly fingerprint: string } | null =
     null;
   private accepting = false;
+  private checkProfile: CheckProfile = 'types';
+  private checkSteps: readonly CheckStep[] = [];
+  private previewRequest = 0;
+  private appPreviewStatus: AppPreviewStatus = 'idle';
+  private previewAddress: string | null = null;
+  private previewError: string | null = null;
+  private previewFingerprint: string | null = null;
+  private regenerationValue: RegenerationOutcome | null = null;
 
   public constructor(
     public readonly arena: Arena,
@@ -739,6 +774,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       return this.reject('Save the app files before running checks.');
     this.verification = 'running';
     this.diagnosticsValue = [];
+    const plan = this.planChecks(this.controller.get('Product'));
+    this.checkProfile = plan.checkProfile;
+    this.checkSteps = plan.steps;
     this.pending('Running app checks…');
     void this.runProductChecks();
     return success();
@@ -771,7 +809,98 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     };
     return { ok: await this.track(work()) };
   };
+  /**
+   * Starts, restarts or stops the running app. The server installs, builds and
+   * waits for the app to answer, so a start can take minutes. A stop supersedes
+   * a start that is still waiting: the start's late answer is then ignored.
+   */
+  public startAppPreview = (action: 'start' | 'restart' | 'stop'): { ok: boolean } => {
+    const busy = this.appPreviewStatus === 'starting' || this.appPreviewStatus === 'stopping';
+    if (action !== 'stop' && busy) return this.reject('The app is already starting.');
+    if (action === 'stop' && this.appPreviewStatus === 'idle')
+      return this.reject('The app is not running.');
+    if (action !== 'stop' && this.hasUnsavedSource())
+      return this.reject('Save the app files before starting the app.');
+    const request = ++this.previewRequest;
+    this.appPreviewStatus = action === 'stop' ? 'stopping' : 'starting';
+    this.previewError = null;
+    this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
+    this.refreshFromAuthority();
+    void this.controller
+      .mutateResult('Product', '/commands/prototype', { action: 'preview', previewAction: action })
+      .then((result) => {
+        if (request !== this.previewRequest) return;
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        if (action === 'stop') {
+          this.appPreviewStatus = result.ok ? 'idle' : 'failed';
+          this.previewAddress = null;
+          this.previewError = result.ok
+            ? null
+            : (errorMessageOf(result.body) ?? 'The app did not stop. Try again.');
+          this.outcome = result.ok ? 'App stopped.' : 'The app did not stop.';
+          return;
+        }
+        const address = result.ok ? appPreviewUrl(data.url) : null;
+        if (address === null || data.ready === false) {
+          this.appPreviewStatus = 'failed';
+          this.previewAddress = null;
+          this.previewError =
+            (result.ok ? null : errorMessageOf(result.body)) ??
+            'The app started but did not answer. Check the app source and try again.';
+          this.outcome = 'The app did not start.';
+          return;
+        }
+        this.appPreviewStatus = 'running';
+        this.previewAddress = address;
+        this.outcome = 'App running.';
+      })
+      .catch(() => {
+        if (request !== this.previewRequest) return;
+        this.appPreviewStatus = 'failed';
+        this.previewError = 'The app could not be reached. Try again.';
+        this.outcome = 'The app did not start.';
+      })
+      .finally(() => this.refreshFromAuthority());
+    return success();
+  };
+
+  /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
+  public regenerateProduct = async (): Promise<{ ok: boolean }> => {
+    if (!this.canCheckpoint()) return this.reject('Wait for the current preview save.');
+    this.pending('Rebuilding the app from the approved plan…');
+    const work = async (): Promise<boolean> => {
+      try {
+        const result = await this.controller.mutateResult('Product', '/commands/prototype', {
+          action: 'regenerate',
+        });
+        if (!result.ok) {
+          this.error =
+            errorMessageOf(result.body) ?? 'The app could not be rebuilt from the approved plan.';
+          this.outcome = 'Nothing changed.';
+          this.refreshFromAuthority();
+          return false;
+        }
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        const conflicts = Array.isArray(data.conflicts)
+          ? data.conflicts.filter((item): item is string => typeof item === 'string')
+          : [];
+        const entries = Array.isArray(data.entries) ? data.entries.length : 0;
+        this.regenerationValue = { conflicts, entries };
+        await this.controller.loadArena('Product');
+        this.error = null;
+        this.outcome = 'App rebuilt from the approved plan.';
+        this.refreshFromAuthority();
+        return true;
+      } catch (error) {
+        this.captureError(error);
+        return false;
+      }
+    };
+    return { ok: await this.track(work()) };
+  };
+
   public noop = (): void => undefined;
+
 
   public prepare = (
     _expectedRevision?: number,
@@ -949,6 +1078,18 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     }
   };
 
+  /** The checks for this product: a full-stack app gets its tests and build too. */
+  private planChecks = (record: WebWorkspaceRecord | null) => {
+    const artifact = (record?.artifact ?? null) as unknown as ProductSessionSnapshot['artifact'];
+    const paths = (artifact?.source?.files ?? []).map((file) => file.path);
+    return checkPlanFor(isFullStackProduct(artifact) ? 'app' : 'v1', paths);
+  };
+
+  private setCheckStatus = (task: CheckTask, status: CheckStepStatus): void => {
+    this.checkSteps = this.checkSteps.map((step) => (step.task === task ? { ...step, status } : step));
+    this.refreshFromAuthority();
+  };
+
   private runProductChecks = async (): Promise<void> => {
     let generation = this.sourceGeneration;
     let record: WebWorkspaceRecord | null = null;
@@ -961,23 +1102,25 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       record = this.controller.get('Product');
       if (record?.sourceFingerprint === undefined)
         throw new Error('The app source is unavailable.');
-      for (const [task, fallback] of [
-        ['lock_dependencies', 'The app dependencies could not be resolved.'],
-        ['install_dependencies', 'The app dependencies could not be prepared.'],
-        ['typecheck', 'The app checks did not finish.'],
-      ] as const) {
+      // The plan is read again after the save, so it names the files that will be checked.
+      const plan = this.planChecks(record);
+      this.checkProfile = plan.checkProfile;
+      this.checkSteps = plan.steps;
+      for (const step of plan.steps) {
+        this.setCheckStatus(step.task, 'running');
         const result = await this.controller.mutateResult('Product', '/commands/prototype', {
           action: 'execute',
-          task,
+          task: step.task,
           requireCanonicalSource: true,
           expectedWorkingRevision: record.workingRevision,
           expectedSourceFingerprint: record.sourceFingerprint,
         });
-        if (task === 'typecheck' && result.ok) await this.controller.loadArena('Product');
+        if (step.task === 'typecheck' && result.ok) await this.controller.loadArena('Product');
         if (
           generation !== this.sourceGeneration ||
           this.controller.get('Product')?.sourceFingerprint !== record.sourceFingerprint
         ) {
+          this.setCheckStatus(step.task, 'not-run');
           this.verification = 'stale';
           this.outcome = 'Source changed. Run checks again.';
           return;
@@ -988,15 +1131,17 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           const message =
             [data.output, error.message]
               .find((value): value is string => typeof value === 'string' && value.trim() !== '')
-              ?.trim() ?? fallback;
+              ?.trim() ?? CHECK_FALLBACKS[step.task];
+          this.setCheckStatus(step.task, 'failed');
           this.diagnosticsValue =
-            task === 'typecheck'
+            step.task === 'typecheck'
               ? typecheckDiagnostics(message)
               : [{ severity: 'error', file: 'Project', message }];
           this.verification = 'failed';
           this.outcome = 'App checks found issues.';
           return;
         }
+        this.setCheckStatus(step.task, 'passed');
       }
       this.verification = 'passed';
       this.error = null;
@@ -1195,6 +1340,17 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         accepting: this.accepting,
         sourceDrafts: new Map([...this.sourceDrafts].map(([path, draft]) => [path, draft.content])),
         sourceSaveError: this.sourceSaveError,
+        checkProfile: this.checkProfile,
+        checkSteps: this.checkSteps,
+        appPreview: {
+          status: this.appPreviewStatus,
+          url: this.previewAddress,
+          error: this.previewError,
+          outOfDate:
+            this.appPreviewStatus === 'running' &&
+            this.previewFingerprint !== (record?.sourceFingerprint ?? null),
+        },
+        regeneration: this.regenerationValue,
         lastOutcome:
           verification === 'stale' && this.outcome.startsWith('App checks')
             ? 'Source changed. Run checks again.'

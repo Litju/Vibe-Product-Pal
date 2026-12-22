@@ -6,6 +6,7 @@ import type {
   DesignSceneArtifactV1,
   ProductPrototypeArtifactV1,
 } from '@vibeproductpal/contracts';
+import type { CheckProfile, CheckStep } from './app-status';
 import type {
   AcceptedSnapshot,
   Arena,
@@ -121,6 +122,22 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
+export type AppPreviewStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'failed';
+
+/** The running app, as the server reported it. `outOfDate` once the source changed under it. */
+export interface AppPreviewState {
+  readonly status: AppPreviewStatus;
+  readonly url: string | null;
+  readonly error: string | null;
+  readonly outOfDate: boolean;
+}
+
+/** What the last rebuild from the approved plan did, and which hand edits it kept. */
+export interface RegenerationOutcome {
+  readonly conflicts: readonly string[];
+  readonly entries: number;
+}
+
 export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   readonly artifact: ProductPrototypeArtifactV1 | null;
   readonly runtime: ProductRuntimeView | null;
@@ -131,6 +148,11 @@ export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   readonly accepting: boolean;
   readonly sourceDrafts: ReadonlyMap<string, string>;
   readonly sourceSaveError: string | null;
+  /** Which checks ran, and each one's result. Full-stack apps run more of them. */
+  readonly checkProfile: CheckProfile;
+  readonly checkSteps: readonly CheckStep[];
+  readonly appPreview: AppPreviewState;
+  readonly regeneration: RegenerationOutcome | null;
 }
 
 export interface ExportSessionSnapshot extends ArenaSnapshotBase {
@@ -180,6 +202,10 @@ export interface DesignArenaSession extends ArenaSessionBase<DesignSessionSnapsh
 export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnapshot> {
   readonly continueToExport: () => boolean;
   readonly runChecks: () => SessionOutcome;
+  /** Starts, restarts or stops the running app. Starting can take minutes. */
+  readonly startAppPreview: (action: 'start' | 'restart' | 'stop') => SessionOutcome;
+  /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
+  readonly regenerateProduct: () => Promise<SessionOutcome>;
   readonly stageSourceEdit: (path: string, content: string) => void;
   readonly flushSourceEdits: () => Promise<boolean>;
   /**

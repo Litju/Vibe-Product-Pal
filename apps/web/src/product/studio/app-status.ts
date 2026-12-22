@@ -1,0 +1,222 @@
+import type {
+  EntityField,
+  EntityInvariant,
+  ImplementationSpecV1,
+  SystemDataModel,
+} from '@vibeproductpal/domain';
+
+/**
+ * Pure rules the Product and System screens use to describe an app honestly:
+ * what kind of app it is, whether it can be previewed, whether it is behind the
+ * approved plan, what checks actually ran, and what the data model means in
+ * plain words. No React here, so each rule can be tested on its own.
+ */
+
+export const FULLSTACK_PROFILE = 'fullstack-hono-pglite.v1';
+
+export type CheckTask =
+  | 'lock_dependencies'
+  | 'install_dependencies'
+  | 'typecheck'
+  | 'test'
+  | 'build';
+
+export type CheckStepStatus = 'not-run' | 'running' | 'passed' | 'failed';
+
+export interface CheckStep {
+  readonly task: CheckTask;
+  readonly label: string;
+  readonly status: CheckStepStatus;
+}
+
+/** `app` means the whole app was checked; `types` means only the type check ran. */
+export type CheckProfile = 'app' | 'types';
+
+const CHECK_LABELS: Readonly<Record<CheckTask, string>> = {
+  lock_dependencies: 'Dependencies locked',
+  install_dependencies: 'Dependencies installed',
+  typecheck: 'Types checked',
+  test: 'Tests run',
+  build: 'Built',
+};
+
+/** The checks a product runs, in order. Full-stack apps also run tests and a build. */
+export const checkPlanFor = (
+  profile: 'app' | 'v1',
+  sourcePaths: readonly string[],
+): { readonly checkProfile: CheckProfile; readonly steps: readonly CheckStep[] } => {
+  const hasLockfile = sourcePaths.includes('pnpm-lock.yaml');
+  const tasks: CheckTask[] =
+    profile === 'app'
+      ? [
+          ...(hasLockfile ? [] : (['lock_dependencies'] as const)),
+          'install_dependencies',
+          'typecheck',
+          'test',
+          'build',
+        ]
+      : ['lock_dependencies', 'install_dependencies', 'typecheck'];
+  return {
+    checkProfile: profile === 'app' ? 'app' : 'types',
+    steps: tasks.map((task) => ({ task, label: CHECK_LABELS[task], status: 'not-run' })),
+  };
+};
+
+/** Full-stack when the spec says so, or when package.json declares the profile. */
+export const isFullStackProduct = (
+  artifact: {
+    readonly implementation?: { readonly profile?: unknown } | null;
+    readonly source?: { readonly files?: readonly { readonly path: string; readonly content: string }[] } | null;
+  } | null,
+): boolean => {
+  if (artifact === null) return false;
+  if (artifact.implementation?.profile === FULLSTACK_PROFILE) return true;
+  const manifest = artifact.source?.files?.find((file) => file.path === 'package.json');
+  if (manifest === undefined) return false;
+  try {
+    const parsed = JSON.parse(manifest.content) as { vpp?: { profile?: unknown } };
+    return parsed.vpp?.profile === FULLSTACK_PROFILE;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The address the server returned for a running app, or null. Only the local
+ * loopback address the sandbox binds, or an https address, is ever shown in a frame.
+ */
+export const appPreviewUrl = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  if (/^http:\/\/127\.0\.0\.1:\d{2,5}(\/|$)/u.test(value)) return new URL(value).href;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+};
+
+export interface PlanStatus {
+  readonly behind: boolean;
+  /** The approved arenas whose accepted snapshot is no longer the one the app was built from. */
+  readonly arenas: readonly ('System' | 'Design')[];
+}
+
+/** Whether the app was built from an older System or Design than the one now accepted. */
+export const planStatusFor = (
+  implementation: Pick<ImplementationSpecV1, 'upstream'> | undefined,
+  project: {
+    readonly arenas: {
+      readonly System?: { readonly currentAcceptedSnapshotId?: string | null };
+      readonly Design?: { readonly currentAcceptedSnapshotId?: string | null };
+    };
+  },
+): PlanStatus => {
+  if (implementation === undefined) return { behind: false, arenas: [] };
+  const arenas: ('System' | 'Design')[] = [];
+  const system = project.arenas.System?.currentAcceptedSnapshotId;
+  const design = project.arenas.Design?.currentAcceptedSnapshotId;
+  if (system !== undefined && system !== null && system !== implementation.upstream.systemSnapshotId)
+    arenas.push('System');
+  if (design !== undefined && design !== null && design !== implementation.upstream.designSnapshotId)
+    arenas.push('Design');
+  return { behind: arenas.length > 0, arenas };
+};
+
+/** The headline for the check state, in words that say what was checked. */
+export const verificationHeadline = (
+  verification: 'not-checked' | 'running' | 'passed' | 'failed' | 'stale',
+  checkProfile: CheckProfile,
+  problems: number,
+): string => {
+  switch (verification) {
+    case 'not-checked':
+      return 'Not checked';
+    case 'running':
+      return 'Running checks…';
+    case 'passed':
+      return checkProfile === 'app' ? 'All checks passed' : 'Types checked';
+    case 'failed':
+      return problems > 0 ? `${problems} problem${problems === 1 ? '' : 's'}` : 'Checks failed';
+    case 'stale':
+      return 'Checks stale';
+  }
+};
+
+const TYPE_WORDS: Readonly<Record<EntityField['type'], string>> = {
+  text: 'text',
+  integer: 'whole number',
+  number: 'number',
+  boolean: 'yes or no',
+  date: 'date',
+  datetime: 'date and time',
+  enum: 'one of a list',
+  reference: 'an item from another list',
+};
+
+/** One field in plain words, for example "Title: text, required, up to 120 characters." */
+export const describeField = (field: EntityField, model: SystemDataModel): string => {
+  const parts: string[] = [];
+  if (field.type === 'enum' && field.values !== undefined && field.values.length > 0)
+    parts.push('one of ' + field.values.join(', '));
+  else if (field.type === 'reference') {
+    const target = model.entities.find((entity) => entity.name === field.references);
+    parts.push('an item from ' + (target?.label ?? field.references ?? 'another list'));
+  } else parts.push(TYPE_WORDS[field.type]);
+  parts.push(field.required ? 'required' : 'optional');
+  if (field.min !== undefined && field.max !== undefined)
+    parts.push('from ' + field.min + ' to ' + field.max);
+  else if (field.min !== undefined) parts.push('at least ' + field.min);
+  else if (field.max !== undefined) parts.push('at most ' + field.max);
+  if (field.maxLength !== undefined) parts.push('up to ' + field.maxLength + ' characters');
+  if (field.defaultValue !== undefined) parts.push('starts as ' + String(field.defaultValue));
+  return field.label + ': ' + parts.join(', ') + '.';
+};
+
+/** A rule in plain words, followed by the message its author wrote. */
+export const describeRule = (
+  invariant: EntityInvariant,
+  entityLabel: string,
+  fieldLabel: (name: string) => string,
+): string => {
+  const summary =
+    invariant.kind === 'unique-together'
+      ? 'No two ' + entityLabel + ' rows may share the same ' + invariant.fields.map(fieldLabel).join(' and ') + '.'
+      : invariant.kind === 'ordered'
+        ? fieldLabel(invariant.left) + ' must come before ' + fieldLabel(invariant.right) + '.'
+        : invariant.kind === 'no-overlap'
+          ? 'Time ranges from ' + fieldLabel(invariant.start) + ' to ' + fieldLabel(invariant.end) + ' may not overlap.'
+          : fieldLabel(invariant.field) +
+            ' moves only along these steps: ' +
+            invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
+            '. A new one starts as ' +
+            invariant.initial +
+            '.';
+  return summary + ' Rule message: "' + invariant.message + '"';
+};
+
+/** The data model as rows a person can read before they approve it. */
+export interface DataModelRow {
+  readonly entity: string;
+  readonly description: string;
+  readonly fields: readonly string[];
+  readonly rules: readonly string[];
+}
+
+export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =>
+  model.entities.map((entity) => {
+    const fieldLabel = (name: string) =>
+      entity.fields.find((field) => field.name === name)?.label ?? name;
+    return {
+      entity: entity.label,
+      description: entity.description,
+      fields: entity.fields.map((field) => describeField(field, model)),
+      rules: entity.invariants.map((invariant) => describeRule(invariant, entity.label, fieldLabel)),
+    };
+  });
+
+/** The gaps as "Not built" lines, in the order the spec gives them. */
+export const notBuiltLines = (
+  gaps: readonly { readonly reason: string }[] | undefined,
+): readonly string[] => (gaps ?? []).map((gap) => gap.reason);

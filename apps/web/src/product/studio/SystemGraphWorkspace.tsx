@@ -69,6 +69,7 @@ import {
 
 const SEALED = Array.from({ length: 8 }, () => 'confirmed' as const);
 import { useSystemProposal, type SystemProposalView } from './system-proposal-context';
+import { DataModelView } from './DataModelView';
 
 const componentKind = (component: SystemComponent): SystemComponentKind =>
   component.kind ?? 'Service';
@@ -389,6 +390,7 @@ const ProposalSheet = ({ proposal }: { readonly proposal: SystemProposalView }) 
           </ul>
         </details>
       ))}
+      {proposal.dataModel ? <DataModelView model={proposal.dataModel} heading="Data model" /> : null}
     </div>
     <footer className="proposal-sheet-actions">
       <button
@@ -912,6 +914,10 @@ const SystemGraphCanvas = ({
           ) : null}
         </div>
       </section>
+
+      {proposal === null && payload?.dataModel !== undefined ? (
+        <DataModelView model={payload.dataModel} heading="Data model" />
+      ) : null}
 
       <StageStatus>
         {proposal !== null ? (

@@ -10,6 +10,7 @@ import { CSS } from '@dnd-kit/utilities';
 import {
   AppWindow,
   Check,
+  ExternalLink,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -28,6 +29,7 @@ import {
   Play,
   RotateCw,
   Search,
+  Square,
   Trash2,
   TriangleAlert,
   X,
@@ -50,6 +52,7 @@ import {
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import type { ProductArenaSession, ProductSessionSnapshot } from './arena-sessions';
+import { isFullStackProduct, notBuiltLines, planStatusFor, verificationHeadline } from './app-status';
 import { CodeMirrorSourceEditor } from './CodeMirrorSourceEditor';
 import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
@@ -225,6 +228,206 @@ const SortableSourceTab = ({
   );
 };
 
+const CHECK_STATUS_WORDS = {
+  'not-run': 'Not run',
+  running: 'Running',
+  passed: 'Passed',
+  failed: 'Failed',
+} as const;
+
+/**
+ * The full-stack app's own preview. It is the running app, served by the
+ * sandbox on its own origin, never the mock drawn from the source. Starting
+ * can take minutes, so progress is said out loud and stop stays available.
+ */
+export const FullStackPreview = ({
+  preview,
+  outOfDateWithPlan,
+  planArenas,
+  gaps,
+  regeneration,
+  regenerating,
+  onStart,
+  onStop,
+  onRegenerate,
+}: {
+  readonly preview: ProductSessionSnapshot['appPreview'];
+  readonly outOfDateWithPlan: boolean;
+  readonly planArenas: readonly ('System' | 'Design')[];
+  readonly gaps: readonly string[];
+  readonly regeneration: ProductSessionSnapshot['regeneration'];
+  readonly regenerating: boolean;
+  readonly onStart: (action: 'start' | 'restart') => void;
+  readonly onStop: () => void;
+  readonly onRegenerate: () => void;
+}) => {
+  const running = preview.status === 'running' && preview.url !== null;
+  const starting = preview.status === 'starting';
+  const stopping = preview.status === 'stopping';
+  const busy = starting || stopping;
+  const planWords = planArenas.map((arena) => (arena === 'System' ? 'System' : 'Design')).join(' and ');
+  return (
+    <section className="canvas-well-shell product-dominant-preview app-preview-shell" aria-label="Working app preview">
+      <div className="well preview-well">
+        <div className="preview-browser-bar">
+          <span className="preview-address">
+            <Lock aria-hidden="true" />
+            <span className="mono">{running ? preview.url : 'The app is not running'}</span>
+          </span>
+          <span className="runtime-live-state" role="status">
+            <span className="live-dot" aria-hidden="true" />
+            {starting
+              ? 'Starting'
+              : stopping
+                ? 'Stopping'
+                : running
+                  ? 'Running'
+                  : preview.status === 'failed'
+                    ? 'Not running'
+                    : 'Stopped'}
+          </span>
+          {running || starting ? (
+            <button
+              type="button"
+              className="button button-sm"
+              disabled={stopping}
+              onClick={onStop}
+            >
+              <Square aria-hidden="true" />
+              Stop the app
+            </button>
+          ) : null}
+          {running ? (
+            <>
+              <button
+                type="button"
+                className="button button-sm"
+                disabled={busy}
+                onClick={() => onStart('restart')}
+              >
+                <RotateCw aria-hidden="true" />
+                Restart the app
+              </button>
+              <a
+                className="button button-sm"
+                href={preview.url ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink aria-hidden="true" />
+                Open in new tab
+              </a>
+            </>
+          ) : null}
+        </div>
+
+        {preview.outOfDate && running ? (
+          <div className="alert canvas-alert" role="status">
+            <TriangleAlert aria-hidden="true" />
+            <div>
+              <strong>The running app is out of date</strong>
+              <span>The source changed after this app started. Restart it to see the change.</span>
+            </div>
+          </div>
+        ) : null}
+
+        {outOfDateWithPlan ? (
+          <div className="alert canvas-alert" role="alert">
+            <TriangleAlert aria-hidden="true" />
+            <div>
+              <strong>This app is behind the approved plan</strong>
+              <span>
+                The {planWords} changed after this app was built. Rebuilding keeps any hand edits
+                that do not conflict and names the files it could not merge.
+              </span>
+            </div>
+            <button type="button" className="button button-sm" disabled={regenerating} onClick={onRegenerate}>
+              <RotateCw aria-hidden="true" />
+              {regenerating ? 'Rebuilding…' : 'Rebuild from the new plan'}
+            </button>
+          </div>
+        ) : null}
+
+        {regeneration !== null && regeneration.conflicts.length > 0 ? (
+          <div className="alert canvas-alert" role="status">
+            <CircleAlert aria-hidden="true" />
+            <div>
+              <strong>Your edits were kept in {regeneration.conflicts.length} file{regeneration.conflicts.length === 1 ? '' : 's'}</strong>
+              <span>
+                The plan also changed these files, so your version stays. Check them against the new plan:
+              </span>
+              <ul className="regen-conflicts">
+                {regeneration.conflicts.map((path) => (
+                  <li key={path} className="mono">
+                    {path}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="product-preview-viewport app-preview-viewport">
+          {running ? (
+            <iframe
+              key={preview.url ?? 'app'}
+              className="product-source-preview-frame"
+              title="Running app"
+              src={preview.url ?? undefined}
+              sandbox="allow-scripts allow-forms allow-same-origin"
+            />
+          ) : starting ? (
+            <div className="app-preview-empty" role="status">
+              <progress aria-label="Starting the app" />
+              <p>
+                Installing, building and starting the app. This can take a few minutes. You can stop
+                it at any time.
+              </p>
+            </div>
+          ) : preview.status === 'failed' ? (
+            <div className="app-preview-empty">
+              <div className="alert" role="alert">
+                <CircleX aria-hidden="true" />
+                <div>
+                  <strong>The app did not start</strong>
+                  <span>{preview.error ?? 'Try again.'}</span>
+                </div>
+              </div>
+              <button type="button" className="button" onClick={() => onStart('start')}>
+                <Play aria-hidden="true" />
+                Try again
+              </button>
+            </div>
+          ) : (
+            <div className="app-preview-empty">
+              <p>Start the app to try it in a browser. It runs from your current source.</p>
+              <button type="button" className="button button-accent" onClick={() => onStart('start')}>
+                <Play aria-hidden="true" />
+                Start the app
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {gaps.length === 0 ? null : (
+        <details className="app-gaps" open={gaps.length <= 3}>
+          <summary>
+            <ChevronRight aria-hidden="true" />
+            <span>Not built</span>
+            <span className="chip">{gaps.length}</span>
+          </summary>
+          <ul>
+            {gaps.map((gap, index) => (
+              <li key={`${index}-${gap}`}>{gap}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+};
+
 export const ProductWorkspace = ({
   session,
   onFocusChange,
@@ -248,6 +451,7 @@ export const ProductWorkspace = ({
   const [renameTo, setRenameTo] = useState('');
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
   const [view, setView] = useState<'preview' | 'source'>('preview');
   useEffect(() => {
     onFocusChange?.({ view, file: activePath });
@@ -272,14 +476,7 @@ export const ProductWorkspace = ({
   const errorText =
     state.sourceSaveError ?? state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
   const problems = state.diagnostics.length;
-  const problemLabel = `${problems} problem${problems === 1 ? '' : 's'}`;
-  const verificationLabel = {
-    'not-checked': 'Not checked',
-    running: 'Running checks…',
-    passed: 'Ready · no issues',
-    failed: problems > 0 ? problemLabel : 'Checks failed',
-    stale: 'Checks stale',
-  }[state.verification];
+  const verificationLabel = verificationHeadline(state.verification, state.checkProfile, problems);
   const saveStatus =
     state.sourceSaveError ??
     (state.verification === 'running'
@@ -289,6 +486,9 @@ export const ProductWorkspace = ({
         : (state.lastError ?? state.lastOutcome));
   const workingRevision = state.project.arenas?.Product?.workingRevision;
   const status = stageStatusFrom(state.lastOutcome, state.lastError);
+  const fullStack = isFullStackProduct(state.artifact);
+  const planStatus = planStatusFor(state.artifact?.implementation, state.project);
+  const gapLines = notBuiltLines(state.artifact?.implementation?.gaps);
 
   if (state.artifact === null || source === undefined)
     return (
@@ -546,7 +746,26 @@ export const ProductWorkspace = ({
           </div>
         </div>
       )}
-      {view === 'preview' ? (
+      {view === 'preview' && fullStack ? (
+        <FullStackPreview
+          preview={state.appPreview}
+          outOfDateWithPlan={planStatus.behind}
+          planArenas={planStatus.arenas}
+          gaps={gapLines}
+          regeneration={state.regeneration}
+          regenerating={regenerating}
+          onStart={(action) => {
+            session.startAppPreview(action);
+          }}
+          onStop={() => {
+            session.startAppPreview('stop');
+          }}
+          onRegenerate={() => {
+            setRegenerating(true);
+            void session.regenerateProduct().finally(() => setRegenerating(false));
+          }}
+        />
+      ) : view === 'preview' ? (
         <section
           className="canvas-well-shell product-dominant-preview"
           aria-label="Working app preview"
@@ -768,13 +987,32 @@ export const ProductWorkspace = ({
                 <h2 className="overline">Problems · {problems}</h2>
                 <span>{problems > 0 ? 'from the last check' : verificationLabel}</span>
               </header>
+              {state.checkSteps.length === 0 ? null : (
+                <ol className="check-steps" aria-label="Checks that ran">
+                  {state.checkSteps.map((step) => (
+                    <li key={step.task} data-status={step.status}>
+                      {step.status === 'passed' ? (
+                        <CircleCheck aria-hidden="true" />
+                      ) : step.status === 'failed' ? (
+                        <CircleX aria-hidden="true" />
+                      ) : (
+                        <Mark kind="open" r={4.5} />
+                      )}
+                      <span>{step.label}</span>
+                      <span className="check-step-status">{CHECK_STATUS_WORDS[step.status]}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
               <ol>
                 {problems === 0 ? (
                   <li className={state.verification === 'passed' ? 'success-text' : undefined}>
                     {state.verification === 'passed' ? (
                       <>
                         <CircleCheck aria-hidden="true" />
-                        No issues found.
+                        {state.checkProfile === 'app'
+                          ? 'All checks passed. No problems found.'
+                          : 'Types checked. No type problems found. The app was not built or run.'}
                       </>
                     ) : state.verification === 'stale' ? (
                       'Source changed. Run checks again.'

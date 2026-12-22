@@ -67,6 +67,12 @@ import {
   type BrainstormArenaSession,
 } from '../studio/arena-sessions';
 import { arenaLabel, type PresentationArena } from './JourneyRail';
+import { verificationHeadline } from '../studio/app-status';
+import type { ProductSessionSnapshot } from '../studio/arena-sessions';
+import {
+  describeWorkspaceChanges,
+  type ProposedFileChange,
+} from '../studio/workspace-tree';
 import type { SystemArenaSession } from '../studio/arena-sessions';
 import type { DesignArenaSession } from '../studio/arena-sessions';
 import type { ProductArenaSession } from '../studio/arena-sessions';
@@ -674,7 +680,13 @@ const boundedUiOperation = async <T,>(
 };
 
 const problemsLabel = (count: number): string =>
-  count === 0 ? 'no issues' : `${String(count)} problem${count === 1 ? '' : 's'}`;
+  `${String(count)} problem${count === 1 ? '' : 's'}`;
+
+/** What the last check actually established; never "no issues" when nothing was checked. */
+const checkLabelFor = (snapshot: ProductSessionSnapshot): string =>
+  snapshot.diagnostics.length > 0
+    ? problemsLabel(snapshot.diagnostics.length)
+    : verificationHeadline(snapshot.verification, snapshot.checkProfile, 0);
 
 const COMPOSER_PLACEHOLDERS: Readonly<Record<PresentationArena, string>> = {
   Brainstorm: 'Describe what you want to make…',
@@ -684,12 +696,27 @@ const COMPOSER_PLACEHOLDERS: Readonly<Record<PresentationArena, string>> = {
   Export: 'Ask about saving the app…',
 };
 
-/** A change waiting in the working sandbox for the person's decision. */
-interface PreparedSourceChange {
-  readonly promotion: unknown;
+const PREPARED_KIND_WORDS = {
+  added: 'Added',
+  modified: 'Changed',
+  deleted: 'Deleted',
+  renamed: 'Renamed',
+} as const;
+
+/** One file a prepared change touches, with what it was and what it becomes. */
+interface PreparedFileChange {
+  readonly kind: 'added' | 'modified' | 'deleted' | 'renamed';
   readonly path: string;
+  readonly from?: string;
   readonly before: string;
   readonly after: string;
+}
+
+/** A change waiting in the working sandbox for the person's decision. */
+interface PreparedSourceChange {
+  /** Passed back untouched when the person approves, so the server decides what is applied. */
+  readonly promotion: unknown;
+  readonly files: readonly PreparedFileChange[];
   readonly summary: string;
 }
 
@@ -699,31 +726,58 @@ const asRecord = (value: unknown): Readonly<Record<string, unknown>> | null =>
     : null;
 
 /**
- * Reads a prepared change out of what the canonical server returned.
+ * Reads a prepared change out of what the canonical server returned. Every file
+ * in the promotion is listed, with its kind, so a multi-file change is shown in
+ * full before the person decides.
  *
  * The promotion is passed back untouched when the person approves it, so which
  * change is applied is decided entirely by the server that prepared it.
  */
-const preparedSourceChangeFrom = (
+export const preparedSourceChangeFrom = (
   output: unknown,
   currentSource: readonly { readonly path: string; readonly content: string }[],
 ): PreparedSourceChange | null => {
   const data = asRecord(asRecord(output)?.data);
   const promotion = asRecord(data?.promotion);
   const diff = asRecord(promotion?.diff);
-  const files = Array.isArray(diff?.files) ? diff.files : [];
-  const changed = files.map(asRecord).find((file) => typeof file?.path === 'string');
-  if (promotion === null || changed === undefined || changed === null) return null;
-  const path = changed.path as string;
-  const after = typeof changed.content === 'string' ? changed.content : '';
-  const before = currentSource.find((file) => file.path === path)?.content ?? '';
-  if (before === after) return null;
+  const rawFiles = Array.isArray(diff?.files) ? diff.files : [];
+  if (promotion === null) return null;
+  const proposed: ProposedFileChange[] = rawFiles.flatMap((item): ProposedFileChange[] => {
+    const file = asRecord(item);
+    if (file === null || typeof file.path !== 'string') return [];
+    return [
+      {
+        path: file.path,
+        baseSha256: typeof file.baseSha256 === 'string' ? file.baseSha256 : null,
+        currentSha256: typeof file.currentSha256 === 'string' ? file.currentSha256 : null,
+        content: typeof file.content === 'string' ? file.content : null,
+      },
+    ];
+  });
+  const sourceText = (path: string) => currentSource.find((file) => file.path === path)?.content ?? '';
+  const files = describeWorkspaceChanges(proposed).flatMap((change): PreparedFileChange[] => {
+    const before = sourceText(change.from ?? change.path);
+    const after = proposed.find((item) => item.path === change.path)?.content ?? '';
+    // A change that leaves the bytes as they were is not a change to show.
+    if (change.kind === 'modified' && before === after) return [];
+    return [
+      {
+        kind: change.kind,
+        path: change.path,
+        ...(change.from === undefined ? {} : { from: change.from }),
+        before: change.kind === 'added' ? '' : before,
+        after: change.kind === 'deleted' ? '' : after,
+      },
+    ];
+  });
+  if (files.length === 0) return null;
   return {
     promotion,
-    path,
-    before,
-    after,
-    summary: `Product Pal prepared a change to ${path}.`,
+    files,
+    summary:
+      files.length === 1
+        ? `Product Pal prepared a change to ${files[0]!.path}.`
+        : `Product Pal prepared changes to ${files.length} files.`,
   };
 };
 
@@ -2450,7 +2504,7 @@ export const ProductPalRail = ({
                             label: previewActivity.file,
                             strong: true,
                           },
-                          { label: problemsLabel(productSnapshot.diagnostics.length) },
+                          { label: checkLabelFor(productSnapshot) },
                           ...(revisionOf('Product') === undefined
                             ? []
                             : [{ label: `r${String(revisionOf('Product'))}` }]),
@@ -2464,7 +2518,7 @@ export const ProductPalRail = ({
                           {
                             label: `${String(productSnapshot.artifact.source.files.length)} files`,
                           },
-                          { label: problemsLabel(productSnapshot.diagnostics.length) },
+                          { label: checkLabelFor(productSnapshot) },
                         ]
                   : exportSnapshot.lastOutcome === 'Export saved.' && exportSnapshot.package != null
                     ? [
@@ -2692,11 +2746,29 @@ export const ProductPalRail = ({
                     summary={preparedChange.summary}
                     busy={promoting}
                     preview={
-                      <ProductPalChangePreview
-                        path={preparedChange.path}
-                        before={preparedChange.before}
-                        after={preparedChange.after}
-                      />
+                      <ol className="pal-change-files" aria-label="Files in this change">
+                        {preparedChange.files.map((file, index) => (
+                          <li key={`${file.kind}:${file.path}`} className="pal-change-file" data-kind={file.kind}>
+                            <details open={index === 0 && preparedChange.files.length <= 2}>
+                              <summary>
+                                <strong>{PREPARED_KIND_WORDS[file.kind]}</strong>
+                                <code className="pal-diff-path">
+                                  {file.kind === 'renamed' ? `${file.from ?? ''} → ${file.path}` : file.path}
+                                </code>
+                              </summary>
+                              {file.kind === 'renamed' && file.before === file.after ? (
+                                <p className="pal-proposal-note">The contents stay the same.</p>
+                              ) : (
+                                <ProductPalChangePreview
+                                  path={file.path}
+                                  before={file.before}
+                                  after={file.after}
+                                />
+                              )}
+                            </details>
+                          </li>
+                        ))}
+                      </ol>
                     }
                     onApprove={() => {
                       if (promoting) return;

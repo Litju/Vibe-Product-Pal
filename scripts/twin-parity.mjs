@@ -266,6 +266,7 @@ export const startWebHost = async (repositoryRoot, hostToken, options = {}) => {
   const eveStateRoot = join(tmpdir(), `vpp-web-eve-${runTag}`);
   const webRuntimeRoot = join(tmpdir(), `vpp-web-runtime-${runTag}`);
   const eveDiagnosticsPath = join(artifactRoot, `web-eve-provider-${runTag}.log`);
+  mkdirSync(artifactRoot, { recursive: true });
   // Which tools Product Pal actually dispatched, recorded by the gateway.
   const toolDispatchLog = realProvider
     ? join(artifactRoot, `web-tool-dispatch-${Date.now().toString(36)}.log`)

@@ -1,0 +1,210 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebArenaSessionFacade, WebWorkspaceController, type WebWorkspaceRecord } from '../../src/client/web-sessions';
+import type { ProductSessionSnapshot } from '../../src/product/studio/arena-sessions';
+
+afterEach(() => vi.restoreAllMocks());
+
+const FULLSTACK = 'fullstack-hono-pglite.v1';
+
+const fullStackRecord = (
+  options: { lockfile?: boolean; fingerprint?: string } = {},
+): WebWorkspaceRecord => {
+  const files = [
+    { path: 'package.json', content: JSON.stringify({ vpp: { profile: FULLSTACK } }) },
+    { path: 'src/App.tsx', content: 'app' },
+    ...(options.lockfile === true ? [{ path: 'pnpm-lock.yaml', content: 'lock' }] : []),
+  ];
+  return {
+    project: { activeArena: 'Product', arenas: { Product: { acceptedSnapshots: [] } } },
+    arena: 'Product',
+    canonicalRevision: 1,
+    workingRevision: 1,
+    workspaceFingerprint: 'workspace-1',
+    sourceFingerprint: options.fingerprint ?? 'source-1',
+    artifact: {
+      implementation: {
+        profile: FULLSTACK,
+        upstream: { brainstormSnapshotId: 'b', systemSnapshotId: 's', designSnapshotId: 'd' },
+        gaps: [{ id: 'gap-1', source: 'requirement', sourceId: 'auth', reason: 'Sign-in is not built.' }],
+      },
+      source: { files },
+    },
+  } as unknown as WebWorkspaceRecord;
+};
+
+const setup = (record: WebWorkspaceRecord = fullStackRecord()) => {
+  let current = record;
+  const controller = new WebWorkspaceController('project-test');
+  vi.spyOn(controller, 'get').mockImplementation(() => current);
+  vi.spyOn(controller, 'loadArena').mockResolvedValue(undefined);
+  const mutateResult = vi.spyOn(controller, 'mutateResult');
+  const session = new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller);
+  return {
+    session,
+    mutateResult,
+    setRecord: (next: WebWorkspaceRecord) => {
+      current = next;
+    },
+  };
+};
+
+const ok = (data: Record<string, unknown>) => ({ ok: true, body: { success: true, data } });
+const refused = (message: string) => ({ ok: false, body: { success: false, error: { message } } });
+
+describe('full-stack checks', () => {
+  it('runs install, typecheck, test and build in order, skipping the lock when a lockfile exists', async () => {
+    const { session, mutateResult } = setup(fullStackRecord({ lockfile: true }));
+    mutateResult.mockResolvedValue(ok({ exitCode: 0 }));
+    expect(session.runChecks().ok).toBe(true);
+    await vi.waitFor(() => expect(session.getSnapshot().verification).toBe('passed'));
+    const tasks = mutateResult.mock.calls
+      .filter(([, path, body]) => path === '/commands/prototype' && body.action === 'execute')
+      .map(([, , body]) => (body as { task: string }).task);
+    expect(tasks).toEqual(['install_dependencies', 'typecheck', 'test', 'build']);
+    expect(session.getSnapshot().checkProfile).toBe('app');
+    expect(session.getSnapshot().checkSteps.map((step) => step.status)).toEqual([
+      'passed',
+      'passed',
+      'passed',
+      'passed',
+    ]);
+    expect(session.getSnapshot().lastOutcome).toBe('App checks passed.');
+  });
+
+  it('marks the failing step, leaves the rest not run, and never reports success', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockImplementation(async (_arena, _path, body) =>
+      (body as { task: string }).task === 'typecheck'
+        ? ok({ exitCode: 2, output: "src/App.tsx(3,5): error TS2322: Type 'string' is not assignable to type 'number'." })
+        : ok({ exitCode: 0 }),
+    );
+    session.runChecks();
+    await vi.waitFor(() => expect(session.getSnapshot().verification).toBe('failed'));
+    expect(session.getSnapshot().checkSteps.map((step) => [step.task, step.status])).toEqual([
+      ['lock_dependencies', 'passed'],
+      ['install_dependencies', 'passed'],
+      ['typecheck', 'failed'],
+      ['test', 'not-run'],
+      ['build', 'not-run'],
+    ]);
+    expect(session.getSnapshot().diagnostics).toMatchObject([{ file: 'src/App.tsx', severity: 'error' }]);
+    expect(mutateResult.mock.calls.some(([, , body]) => (body as { task?: string }).task === 'build')).toBe(false);
+  });
+
+  it('names the failing test or build output rather than claiming success', async () => {
+    const { session, mutateResult } = setup(fullStackRecord({ lockfile: true }));
+    mutateResult.mockImplementation(async (_arena, _path, body) =>
+      (body as { task: string }).task === 'test'
+        ? refused('The app tests did not finish.')
+        : ok({ exitCode: 0 }),
+    );
+    session.runChecks();
+    await vi.waitFor(() => expect(session.getSnapshot().verification).toBe('failed'));
+    expect(session.getSnapshot().diagnostics).toEqual([
+      { severity: 'error', file: 'Project', message: 'The app tests did not finish.' },
+    ]);
+    expect(session.getSnapshot().checkSteps.find((step) => step.task === 'test')?.status).toBe('failed');
+  });
+
+  it('says only that types were checked for a V1 product', async () => {
+    const v1 = fullStackRecord();
+    const plain = {
+      ...v1,
+      artifact: { source: { files: [{ path: 'src/App.tsx', content: 'app' }] } },
+    } as unknown as WebWorkspaceRecord;
+    const { session, mutateResult } = setup(plain);
+    mutateResult.mockResolvedValue(ok({ exitCode: 0 }));
+    session.runChecks();
+    await vi.waitFor(() => expect(session.getSnapshot().verification).toBe('passed'));
+    expect(session.getSnapshot().checkProfile).toBe('types');
+    expect(session.getSnapshot().checkSteps.map((step) => step.task)).toEqual([
+      'lock_dependencies',
+      'install_dependencies',
+      'typecheck',
+    ]);
+  });
+});
+
+describe('running app preview', () => {
+  it('starts the app and shows its loopback address', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockResolvedValue(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
+    expect(session.startAppPreview('start').ok).toBe(true);
+    expect(session.getSnapshot().appPreview.status).toBe('starting');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
+    expect(session.getSnapshot().appPreview).toMatchObject({ url: 'http://127.0.0.1:4321/', outOfDate: false });
+    expect(mutateResult).toHaveBeenCalledWith('Product', '/commands/prototype', {
+      action: 'preview',
+      previewAction: 'start',
+    });
+  });
+
+  it('refuses an address that is not loopback or https, and says the app did not answer', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockResolvedValue(ok({ status: 'running', url: 'http://10.0.0.5:4321', ready: true }));
+    session.startAppPreview('start');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('failed'));
+    expect(session.getSnapshot().appPreview.url).toBeNull();
+    expect(session.getSnapshot().appPreview.error).toMatch(/did not answer/);
+  });
+
+  it('shows the server’s own error when the app fails to start', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockResolvedValue(refused('pnpm install failed: ERR_PNPM_NO_MATCHING_VERSION'));
+    session.startAppPreview('start');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('failed'));
+    expect(session.getSnapshot().appPreview.error).toBe('pnpm install failed: ERR_PNPM_NO_MATCHING_VERSION');
+  });
+
+  it('marks a running app out of date when the source changes under it', async () => {
+    const { session, mutateResult, setRecord } = setup();
+    mutateResult.mockResolvedValue(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
+    session.startAppPreview('start');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
+    expect(session.getSnapshot().appPreview.outOfDate).toBe(false);
+    setRecord(fullStackRecord({ fingerprint: 'source-2' }));
+    session.refreshFromAuthority();
+    expect(session.getSnapshot().appPreview.outOfDate).toBe(true);
+  });
+
+  it('lets a stop overtake a start that is still waiting, and ignores that start’s late answer', async () => {
+    const { session, mutateResult } = setup();
+    let finishStart: (value: unknown) => void = () => undefined;
+    mutateResult.mockImplementationOnce(() => new Promise((resolve) => (finishStart = resolve)) as never);
+    mutateResult.mockResolvedValueOnce(ok({ status: 'stopped' }));
+    session.startAppPreview('start');
+    expect(session.startAppPreview('start').ok).toBe(false);
+    expect(session.startAppPreview('stop').ok).toBe(true);
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('idle'));
+    finishStart(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
+    await Promise.resolve();
+    expect(session.getSnapshot().appPreview.status).toBe('idle');
+  });
+
+  it('refuses to stop an app that is not running', () => {
+    const { session } = setup();
+    expect(session.startAppPreview('stop').ok).toBe(false);
+    expect(session.getSnapshot().lastError).toBe('The app is not running.');
+  });
+});
+
+describe('rebuild from the approved plan', () => {
+  it('rebuilds and reports the hand edits it kept', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockResolvedValue(
+      ok({ entries: [{ path: 'src/App.tsx', outcome: 'kept-edited' }], conflicts: ['src/App.tsx'] }),
+    );
+    expect((await session.regenerateProduct()).ok).toBe(true);
+    expect(mutateResult).toHaveBeenCalledWith('Product', '/commands/prototype', { action: 'regenerate' });
+    expect(session.getSnapshot().regeneration).toEqual({ conflicts: ['src/App.tsx'], entries: 1 });
+    expect(session.getSnapshot().lastOutcome).toBe('App rebuilt from the approved plan.');
+  });
+
+  it('shows the server’s error and changes nothing when the rebuild is refused', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockResolvedValue(refused('The approved System changed while the rebuild ran.'));
+    expect((await session.regenerateProduct()).ok).toBe(false);
+    expect(session.getSnapshot().lastError).toBe('The approved System changed while the rebuild ran.');
+    expect(session.getSnapshot().regeneration).toBeNull();
+  });
+});
