@@ -821,7 +821,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
             HTTPS_PROXY: `http://${EGRESS_GATE_ALIAS}:${EGRESS_GATE_PORT}`,
             https_proxy: `http://${EGRESS_GATE_ALIAS}:${EGRESS_GATE_PORT}`,
           },
-          memory: '1g',
+          memory: '2g',
           cpus: '1',
           pids: 512,
           tmpfsSize: '512m',
@@ -847,7 +847,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         network: 'none',
         volumes: [`${this.workVolume(session, session.generation)}:/workspace`],
         env: RUNTIME_ENV,
-        memory: '1g',
+        memory: '2g',
         cpus: '1',
         pids: 256,
         command: ['pnpm', 'run', script],
@@ -1017,7 +1017,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
             `${this.dataVolume(session)}:/data`,
           ],
           env,
-          memory: '512m',
+          // PGlite peaks near 1.1 GB while it creates a new database, then settles near 650 MB.
+          memory: plan.kind === 'fullstack' ? '2g' : '512m',
           cpus: '1',
           pids: 256,
           detach: true,
@@ -1045,14 +1046,31 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       const match = /127\.0\.0\.1:(\d+)/u.exec(published);
       if (match === null) throw new Error('The preview port did not bind to 127.0.0.1.');
       const hostPort = Number(match[1]);
+      let alive = true;
+      void this.invoke(['wait', app], { timeoutMs: PREVIEW_READY_TIMEOUT_MS })
+        .then((result) => {
+          if (!result.timedOut) alive = false;
+        })
+        .catch(() => undefined);
       const ready = await waitForHttpReady(`http://127.0.0.1:${hostPort}${plan.healthPath}`, {
+        stillAlive: () => alive,
         requireStatus200: plan.requireStatus200,
         timeoutMs: PREVIEW_READY_TIMEOUT_MS,
       });
       if (!ready) {
         const logs = await this.invoke(['logs', '--tail', '200', app], { timeoutMs: 30_000 });
+        // A process killed for memory leaves no log line, so its exit state is the only clue.
+        const state = await this.invoke(
+          [
+            'inspect',
+            '--format',
+            '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}',
+            app,
+          ],
+          { timeoutMs: 30_000 },
+        );
         throw new Error(
-          `Preview did not answer ${plan.healthPath} before the readiness timeout. ${redactSandboxOutput(`${logs.stdout}${logs.stderr}`)}`,
+          `Preview did not answer ${plan.healthPath} before the readiness timeout (${state.stdout.trim()}). ${redactSandboxOutput(`${logs.stdout}${logs.stderr}`)}`,
         );
       }
       const watchdog = setTimeout(() => {
