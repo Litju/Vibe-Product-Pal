@@ -19,6 +19,9 @@ const nextConfig: NextConfig = {
   // The desktop host loads this same application from a packaged standalone
   // server, so the product keeps its server behaviour on both hosts.
   output: 'standalone',
+  // Product Pal's event stream reaches the browser through a rewrite, which Next
+  // otherwise cuts after 30 quiet seconds, in the middle of a long step.
+  experimental: { proxyTimeout: 15 * 60_000 },
   outputFileTracingRoot: join(import.meta.dirname, '..', '..'),
   transpilePackages: [
     '@vibeproductpal/auth',

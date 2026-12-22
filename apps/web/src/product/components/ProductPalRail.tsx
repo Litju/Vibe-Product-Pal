@@ -642,7 +642,9 @@ const ConversationMessages = ({
 };
 const synchronizationFailure =
   'The assistant changed the workspace, but the save could not be verified. The visible state was kept; try again.';
-const PRODUCT_PAL_UI_TURN_TIMEOUT_MS = 100_000;
+// Silence, not duration: every event re-arms this. Installing or testing an app is
+// one quiet step of up to five minutes, and it must not read as a stopped answer.
+const PRODUCT_PAL_UI_TURN_TIMEOUT_MS = 6 * 60_000;
 const PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS = 15_000;
 const PRODUCT_PAL_UI_START_TIMEOUT_MS = 30_000;
 const EVE_READ_ONLY_TOOLS = new Set([

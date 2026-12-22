@@ -34,7 +34,7 @@ export interface EveSessionBindingRepository {
 }
 
 // Longer than the browser's turn and startup deadlines combined.
-export const PRODUCT_PAL_TURN_LEASE_MS = 180_000;
+export const PRODUCT_PAL_TURN_LEASE_MS = 7 * 60_000;
 
 export type ProductPalTurnLeaseStatus = 'active' | 'completed' | 'cancelled' | 'failed';
 
