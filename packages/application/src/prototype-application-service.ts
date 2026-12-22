@@ -593,8 +593,54 @@ export class PrototypeApplicationService {
         input.promotion.diff.baseWorkspaceFingerprint !== input.promotion.baseWorkspaceFingerprint
       )
         return failure('STALE_REVISION', 'Prototype promotion targets a stale sandbox base.');
-      return this.commitSourceDiff(input, workspace, input.promotion.diff);
+      const diff = await this.completeDiff(workspace, input.promotion.diff);
+      if (isFailure(diff)) return diff;
+      return this.commitSourceDiff(input, workspace, diff);
     });
+  }
+
+  /**
+   * Restores file bytes an agent left out of a promotion.
+   *
+   * The model names what it approved by path and hash; the bytes come from the
+   * working tree that prepared them. A hash that no longer matches is refused, so
+   * leaving content out can never widen what is promoted.
+   */
+  private async completeDiff(
+    workspace: Workspace,
+    diff: SandboxWorkingTreeDiff,
+  ): Promise<SandboxWorkingTreeDiff | PrototypeApplicationFailure> {
+    if (diff.files.every((file) => file.content !== undefined)) return diff;
+    let prepared: SandboxWorkingTreeDiff;
+    try {
+      prepared = await this.execution.extractWorkingTreeDiff({
+        sandbox: workspace.sandbox,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+      });
+    } catch (caught) {
+      return failure(
+        'SANDBOX_UNAVAILABLE',
+        caught instanceof Error ? caught.message : 'The prepared working tree is unavailable.',
+      );
+    }
+    const byPath = new Map(prepared.files.map((file) => [file.path, file]));
+    const files: SandboxWorkingTreeDiff['files'][number][] = [];
+    for (const file of diff.files) {
+      if (file.content !== undefined) {
+        files.push(file);
+        continue;
+      }
+      const source = byPath.get(file.path);
+      if (
+        source === undefined ||
+        source.currentSha256 !== file.currentSha256 ||
+        source.baseSha256 !== file.baseSha256
+      )
+        return failure('CONFLICT', `The prepared change to ${file.path} is no longer available.`);
+      files.push(source);
+    }
+    return { ...diff, files };
   }
 
   /**

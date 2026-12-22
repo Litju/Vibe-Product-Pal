@@ -18,6 +18,7 @@ import {
 import {
   openWebProject,
   prototypeApplicationServiceForRequest,
+  semanticApplicationService,
 } from '../../../../../../src/server/services';
 import {
   parseWorkspaceOperations,
@@ -91,6 +92,10 @@ export async function POST(
     const expectedWorkingRevision =
       requiredNumber(body, 'expectedWorkingRevision') ?? currentRevision;
     const command = prototypeContextFor(body, projectId, expectedWorkingRevision);
+    if (action === 'regenerate')
+      return mutationResponse(
+        await semanticApplicationService.regenerateProduct({ ...command, arena: 'Product' }),
+      );
     if (action === 'inspect') {
       const operation = requiredString(body, 'operation') ?? 'runtime';
       if (operation === 'runtime')

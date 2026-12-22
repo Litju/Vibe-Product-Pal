@@ -10,7 +10,9 @@ export default defineTool({
     .object({
       operations: workspaceOperationsSchema.optional(),
       files: z
-        .array(z.object({ path: z.string().min(1).max(240), patch: z.string().min(1).max(500_000) }))
+        .array(
+          z.object({ path: z.string().min(1).max(240), patch: z.string().min(1).max(500_000) }),
+        )
         .min(1)
         .max(50)
         .optional(),

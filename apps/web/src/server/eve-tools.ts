@@ -11,6 +11,7 @@ import {
 } from '@vibeproductpal/domain';
 import { isArena, isRecord, requiredNumber, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
+import { productProjectionForAgent } from './product-projection';
 import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
 import {
   activeProductPalTurnForSession,
@@ -242,7 +243,12 @@ const runTool = async (
       ...(arena === 'System' && record.pendingArchitectureProposal !== undefined
         ? { pendingProposalId: record.pendingArchitectureProposal.id }
         : {}),
-      artifact: system?.ok === true ? system.value : (area.workingState?.payload ?? null),
+      artifact:
+        system?.ok === true
+          ? system.value
+          : arena === 'Product'
+            ? productProjectionForAgent(area.workingState?.payload ?? null)
+            : (area.workingState?.payload ?? null),
       ...(system?.ok === false ? { briefAuthorityError: system.error.message } : {}),
     });
   }
@@ -256,7 +262,15 @@ const runTool = async (
             arena,
             targetId: selected,
           });
-    if (result.success) return ok(arena, result.canonicalRevision, [], result.data);
+    if (result.success)
+      return ok(
+        arena,
+        result.canonicalRevision,
+        [],
+        selected === undefined && arena === 'Product'
+          ? { ...result.data, artifact: productProjectionForAgent(result.data.artifact) }
+          : result.data,
+      );
     return failed(result);
   }
   if (toolName === 'reopen_brainstorm') {
@@ -506,6 +520,11 @@ const runTool = async (
       'Export',
     );
   }
+  if (toolName === 'prototype_regenerate')
+    return applyMutation(
+      semanticApplicationService.regenerateProduct({ ...context, arena: 'Product' }),
+      'Product',
+    );
   if (toolName.startsWith('prototype_')) {
     const prototypeApplicationService = prototypeApplicationServiceForRequest(requestOidcToken);
     const prototypeContext = { ...context, sessionId };

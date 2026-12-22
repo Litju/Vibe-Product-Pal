@@ -49,7 +49,9 @@ const entityField = z.object({
   onDelete: z
     .enum(['restrict', 'cascade'])
     .optional()
-    .describe('reference only: restrict (default) refuses to delete a referenced row; cascade deletes the children.'),
+    .describe(
+      'reference only: restrict (default) refuses to delete a referenced row; cascade deletes the children.',
+    ),
   defaultValue: z
     .union([z.string(), z.number(), z.boolean()])
     .optional()
@@ -67,23 +69,31 @@ const entityInvariant = z.discriminatedUnion('kind', [
     kind: z.literal('ordered'),
     id: identifier,
     message: boundedText,
-    left: identifier.describe('Must be strictly before/less than right. Same orderable type as right.'),
+    left: identifier.describe(
+      'Must be strictly before/less than right. Same orderable type as right.',
+    ),
     right: identifier,
   }),
   z.object({
     kind: z.literal('no-overlap'),
     id: identifier,
     message: boundedText,
-    start: identifier.describe('Start of a half-open [start, end) range. Date, datetime, integer or number.'),
+    start: identifier.describe(
+      'Start of a half-open [start, end) range. Date, datetime, integer or number.',
+    ),
     end: identifier,
     scope: z
       .array(identifier)
       .max(4)
-      .describe('Fields whose values must match for two rows to collide, for example the room. [] for the whole table.'),
+      .describe(
+        'Fields whose values must match for two rows to collide, for example the room. [] for the whole table.',
+      ),
     ignoreWhen: z
       .object({ field: identifier, values: z.array(z.string().min(1)).min(1) })
       .optional()
-      .describe('Rows whose enum field holds one of these values do not occupy the range, for example cancelled bookings.'),
+      .describe(
+        'Rows whose enum field holds one of these values do not occupy the range, for example cancelled bookings.',
+      ),
   }),
   z.object({
     kind: z.literal('transitions'),
@@ -101,7 +111,9 @@ const entityInvariant = z.discriminatedUnion('kind', [
 
 const dataModelEntity = z.object({
   name: identifier.describe('Singular snake_case entity name, for example booking.'),
-  plural: identifier.describe('Plural snake_case name used for the table and URL, for example bookings.'),
+  plural: identifier.describe(
+    'Plural snake_case name used for the table and URL, for example bookings.',
+  ),
   label: boundedText,
   description: boundedText,
   fields: z.array(entityField).min(1).max(32),
@@ -109,12 +121,17 @@ const dataModelEntity = z.object({
     .array(z.enum(['list', 'read', 'create', 'update', 'delete']))
     .min(1)
     .describe('The API operations this entity exposes.'),
-  invariants: z.array(entityInvariant).max(12).describe('Business rules the server enforces. Use [] when there are none.'),
+  invariants: z
+    .array(entityInvariant)
+    .max(12)
+    .describe('Business rules the server enforces. Use [] when there are none.'),
   seed: z
     .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])))
     .max(20)
     .optional()
-    .describe('Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row.'),
+    .describe(
+      'Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row.',
+    ),
   traceIds: trace,
 });
 
