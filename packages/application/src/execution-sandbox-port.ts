@@ -1,4 +1,8 @@
+import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
 import { sha256FileContent } from './export-service';
+
+/** Diff entries a promotion may carry: a rename is two entries, so the budget is twice the operation cap. */
+export const DIFF_ENTRY_LIMIT = WORKSPACE_LIMITS.maxOperations * 2;
 
 export interface CanonicalSourceFile {
   readonly path: string;
@@ -52,6 +56,10 @@ export interface SandboxDiagnostics {
   readonly canonicalRevision: number | null;
   readonly workspaceFingerprint: string | null;
   readonly lines: readonly string[];
+  /** Optional: preview lifecycle detail added by the containment work. */
+  readonly previewState?: 'idle' | 'starting' | 'ready' | 'crashed' | 'stopped';
+  /** Optional: exit code of a preview server that stopped on its own. */
+  readonly exitCode?: number;
 }
 
 export interface CleanroomQualificationResult {
@@ -108,7 +116,14 @@ export interface ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
-  }): Promise<{ readonly status: string; readonly url?: string }>;
+  }): Promise<{
+    readonly status: string;
+    readonly url?: string;
+    /** Optional: the preview profile that was served, e.g. fullstack-hono-pglite.v1. */
+    readonly profile?: string;
+    /** Optional: true only after the app answered its readiness check. */
+    readonly ready?: boolean;
+  }>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;
@@ -185,7 +200,7 @@ export const validateSandboxDiffPromotion = (input: {
     workspaceFingerprintFor(input.canonicalFiles) !== input.workspaceFingerprint
   )
     throw new Error('Sandbox diff cannot be promoted from a stale canonical base.');
-  if (input.diff.files.length === 0 || input.diff.files.length > 20)
+  if (input.diff.files.length === 0 || input.diff.files.length > DIFF_ENTRY_LIMIT)
     throw new Error('Sandbox diff promotion set is not bounded.');
 
   const files = new Map<string, string>();
@@ -212,6 +227,6 @@ export const validateSandboxDiffPromotion = (input: {
     files.set(path, change.content);
   }
   return [...files]
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([path, content]) => ({ path, content }));
 };

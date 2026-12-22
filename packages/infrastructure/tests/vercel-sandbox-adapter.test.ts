@@ -229,7 +229,11 @@ describe('RemoteProductionSandboxBackend', () => {
         action: 'start',
       }),
     ).toEqual({ status: 'running', url: 'https://sandbox.example.test:4173' });
-    expect(factory.machines[0]!.commands.at(-1)).toMatchObject({
+    // Readiness is now a non-detached probe that runs after the dev server starts, so
+    // the dev server is the last *detached* command rather than the last command.
+    expect(
+      factory.machines[0]!.commands.filter((command) => command.detached).at(-1),
+    ).toMatchObject({
       env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: 'sandbox.example.test' },
     });
     expect((await backend.readDiagnostics({ sandbox, limit: 20 })).status).toBe('running');

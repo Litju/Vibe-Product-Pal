@@ -5,6 +5,13 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createServer } from 'node:net';
+import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
+import {
+  fullstackServeEnvironment,
+  previewPlanFor,
+  waitForHttpReady,
+  type PreviewPlan,
+} from './preview-profile';
 import {
   sha256FileContent,
   type CanonicalSourceFile,
@@ -34,8 +41,36 @@ interface ProcessResult {
 interface LocalPreview {
   readonly child: ChildProcess;
   readonly port: number;
+  readonly plan: PreviewPlan;
   logs: string;
+  /** Null while the server runs; the exit code once it has stopped on its own. */
+  exitCode: number | null;
 }
+
+/**
+ * Kills a process and everything it started. On Windows `child.kill()` only ends
+ * the direct child and leaves grandchildren (the dev server, pnpm's node) running,
+ * so the exact pid is handed to taskkill /T. On POSIX the child was spawned as a
+ * process-group leader and the whole group is signalled.
+ */
+export const killProcessTree = (child: ChildProcess): void => {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    const killer = spawn(taskkill, ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    killer.once('error', () => child.kill());
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
+};
 
 interface LocalState {
   readonly handle: SandboxHandle;
@@ -158,6 +193,7 @@ const runProcess = (
       cwd,
       windowsHide: true,
       env,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
@@ -170,7 +206,7 @@ const runProcess = (
     child.once('error', reject);
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      killProcessTree(child);
     }, timeoutMs);
     child.once('close', (code) => {
       clearTimeout(timer);
@@ -185,7 +221,11 @@ const filesUnder = async (root: string, current = ''): Promise<readonly string[]
   const files: string[] = [];
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
+    // The preview's DATA_DIR lives outside the tree; a top-level data/ is excluded by policy.
+    if (current === '' && entry.name === 'data') continue;
     const relative = current === '' ? entry.name : `${current}/${entry.name}`;
+    if (entry.isSymbolicLink())
+      throw new Error('Sandbox working tree contains a symbolic link, which cannot be promoted.');
     if (entry.isDirectory()) files.push(...(await filesUnder(root, relative)));
     else if (entry.isFile() && entry.name !== '.vpp-sandbox-marker.json') files.push(relative);
   }
@@ -348,41 +388,71 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       const state = this.state(input.sandbox);
       this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
       if (state.preview !== null && (input.action === 'stop' || input.action === 'restart')) {
-        state.preview.child.kill();
+        killProcessTree(state.preview.child);
         state.preview = null;
       }
       if (input.action === 'stop') return { status: 'stopped' };
-      const scripts = packageScripts(this.currentFiles(state));
-      const script =
-        scripts.dev === undefined ? (scripts.preview === undefined ? null : 'preview') : 'dev';
-      if (script === null) throw new Error('Canonical package has no approved preview script.');
+      const plan = previewPlanFor(this.currentFiles(state));
+      if (plan.buildScript !== null) {
+        const built = await this.runPackageScript(state, plan.buildScript);
+        if (built.exitCode !== 0 || built.timedOut)
+          throw new Error(`Preview build failed: ${built.output}`);
+      }
       const port = await reservePort();
-      const invocation = pnpmInvocation([
-        'run',
-        script,
-        '--',
-        '--host',
-        '127.0.0.1',
-        '--port',
-        String(port),
-      ]);
+      const dataDirectory = join(state.sessionRoot, 'preview-data');
+      await mkdir(dataDirectory, { recursive: true });
+      const invocation =
+        plan.kind === 'fullstack'
+          ? { command: process.execPath, args: ['server/index.ts'] }
+          : pnpmInvocation([
+              'run',
+              plan.script ?? 'dev',
+              '--',
+              '--host',
+              '127.0.0.1',
+              '--port',
+              String(port),
+            ]);
+      const environment = {
+        ...sandboxEnvironment(state.runtimeRoot, false),
+        ...(plan.kind === 'fullstack'
+          ? fullstackServeEnvironment({ port, host: '127.0.0.1', dataDirectory })
+          : {}),
+      };
       const child = spawn(invocation.command, [...invocation.args], {
         cwd: state.stagingRoot,
         windowsHide: true,
-        env: sandboxEnvironment(state.runtimeRoot, false),
+        detached: process.platform !== 'win32',
+        env: environment,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const preview: LocalPreview = { child, port, logs: '' };
+      const preview: LocalPreview = { child, port, plan, logs: '', exitCode: null };
       const append = (chunk: Buffer): void => {
         preview.logs = redact((preview.logs + chunk.toString('utf8')).slice(-MAX_OUTPUT_BYTES));
       };
       child.stdout.on('data', append);
       child.stderr.on('data', append);
-      child.once('close', () => {
-        if (state.preview === preview) state.preview = null;
+      child.once('exit', (code) => {
+        // Keep the record so diagnostics can report the crash until stop or restart.
+        preview.exitCode = code ?? 1;
       });
       state.preview = preview;
-      return { status: 'running', url: `http://127.0.0.1:${port}` };
+      const ready = await waitForHttpReady(`http://127.0.0.1:${port}${plan.healthPath}`, {
+        requireStatus200: plan.requireStatus200,
+        timeoutMs: 60_000,
+        stillAlive: () => preview.exitCode === null,
+      });
+      if (!ready) {
+        killProcessTree(child);
+        if (state.preview === preview) state.preview = null;
+        throw new Error(`Preview did not answer ${plan.healthPath}. ${preview.logs}`);
+      }
+      return {
+        status: 'running',
+        url: `http://127.0.0.1:${port}`,
+        profile: plan.profile,
+        ready: true,
+      };
     });
   }
 
@@ -392,12 +462,38 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   }): Promise<SandboxDiagnostics> {
     const state = this.state(input.sandbox);
     const limit = Math.max(1, Math.min(200, Math.floor(input.limit)));
+    const preview = state.preview;
+    const crashed = preview !== null && preview.exitCode !== null;
     return {
-      status: state.preview === null ? 'idle' : 'running',
+      status: preview !== null && !crashed ? 'running' : 'idle',
       canonicalRevision: state.handle.canonicalRevision,
       workspaceFingerprint: state.handle.workspaceFingerprint,
-      lines: (state.preview?.logs ?? '').split(/\r?\n/u).filter(Boolean).slice(-limit),
+      lines: (preview?.logs ?? '').split(/\r?\n/u).filter(Boolean).slice(-limit),
+      ...(crashed ? { previewState: 'crashed' as const, exitCode: preview.exitCode ?? 1 } : {}),
     };
+  }
+
+  /** Explicit reset: stops the preview and empties its data directory. Source is untouched. */
+  public async resetPreviewData(sandbox: SandboxHandle): Promise<void> {
+    await this.serialized(sandbox.id, async () => {
+      const state = this.state(sandbox);
+      if (state.preview !== null) {
+        killProcessTree(state.preview.child);
+        state.preview = null;
+      }
+      await rm(join(state.sessionRoot, 'preview-data'), { recursive: true, force: true });
+    });
+  }
+
+  private async runPackageScript(state: LocalState, script: string): Promise<ProcessResult> {
+    const invocation = pnpmInvocation(['run', script]);
+    return runProcess(
+      invocation.command,
+      invocation.args,
+      state.stagingRoot,
+      sandboxEnvironment(state.runtimeRoot, false),
+      DEFAULT_TIMEOUT_MS,
+    );
   }
 
   public async inspectWorkingTree(input: {
@@ -460,7 +556,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     await this.serialized(input.sandbox.id, async () => {
       const state = this.state(input.sandbox);
       this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
-      if (input.edits.length === 0 || input.edits.length > 20)
+      if (input.edits.length === 0 || input.edits.length > WORKSPACE_LIMITS.maxOperations * 2)
         throw new Error('Local edit set is not bounded.');
       for (const edit of input.edits) {
         const path = normalizeSandboxPath(edit.path);
@@ -488,7 +584,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     const state = this.state(input.sandbox);
     this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
     const paths = new Set([...state.files.keys(), ...(await filesUnder(state.stagingRoot))]);
-    if (paths.size > 200)
+    if (paths.size > WORKSPACE_LIMITS.maxFiles)
       throw new Error('Local working tree exceeds the bounded source-file limit.');
     const files: SandboxWorkingTreeDiff['files'][number][] = [];
     for (const path of [...paths].sort()) {
@@ -568,7 +664,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   public async destroy(handle: SandboxHandle): Promise<void> {
     const state = this.byHandle.get(handle.id);
     if (state === undefined) return;
-    state.preview?.child.kill();
+    if (state.preview !== null) killProcessTree(state.preview.child);
     state.preview = null;
     this.byHandle.delete(handle.id);
     for (const [key, candidate] of this.prototypes)

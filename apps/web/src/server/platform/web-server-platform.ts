@@ -3,7 +3,7 @@ import {
   NeonPostgresProjectRepository,
 } from '@vibeproductpal/infrastructure/neon-postgres-project-repository';
 import { getAuthenticatedPrincipal, type AuthenticatedPrincipal } from '@vibeproductpal/auth';
-import { BoundedLocalExecutionSandboxPort } from '@vibeproductpal/infrastructure';
+import { SelectedLocalExecutionSandboxPort } from '@vibeproductpal/infrastructure';
 import type { ExecutionSandboxPort } from '@vibeproductpal/application';
 import { DevelopmentProjectRepository } from '../development-repository';
 import type { ServerAuthorityRepository, ServerPlatform } from './server-platform';
@@ -84,7 +84,8 @@ export const createWebServerPlatform = (
     ...(isHostedProduction(environment)
       ? {}
       : {
-          executionSandbox: () => (localSandbox ??= new BoundedLocalExecutionSandboxPort()),
+          executionSandbox: () =>
+            (localSandbox ??= new SelectedLocalExecutionSandboxPort(environment)),
         }),
   };
 };

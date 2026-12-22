@@ -3,7 +3,10 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalFileProjectRepository } from '@vibeproductpal/infrastructure/local-file-project-repository';
-import { BoundedLocalExecutionSandboxPort } from '@vibeproductpal/infrastructure';
+import {
+  SelectedLocalExecutionSandboxPort,
+  TRUSTED_LOCAL_EXECUTION_ENV,
+} from '@vibeproductpal/infrastructure';
 import type { ExecutionSandboxPort } from '@vibeproductpal/application';
 import type { AuthenticatedPrincipal } from '@vibeproductpal/auth';
 import { DESKTOP_HOST_TOKEN_HEADER, type ServerPlatform } from './server-platform';
@@ -91,7 +94,13 @@ export const createParityServerPlatform = (
       return presented.length > 0 && tokensMatch(presented, expectedToken) ? parityPrincipal : null;
     },
     opensProjectsOnDemand: true,
-    executionSandbox: () => (sandbox ??= new BoundedLocalExecutionSandboxPort()),
+    // The harness is test-only and sets the trusted flag explicitly, so a machine
+    // without Docker can still run parity; with Docker the container port is used.
+    executionSandbox: () =>
+      (sandbox ??= new SelectedLocalExecutionSandboxPort({
+        ...environment,
+        [TRUSTED_LOCAL_EXECUTION_ENV]: '1',
+      })),
     ensureProjectOwner: (projectId: string) =>
       repository.ensureOwner(projectId, PARITY_PRINCIPAL_SUBJECT),
   };

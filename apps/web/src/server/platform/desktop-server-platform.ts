@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { LocalFileProjectRepository } from '@vibeproductpal/infrastructure/local-file-project-repository';
-import { BoundedLocalExecutionSandboxPort } from '@vibeproductpal/infrastructure';
+import { SelectedLocalExecutionSandboxPort } from '@vibeproductpal/infrastructure';
 import type { ExecutionSandboxPort } from '@vibeproductpal/application';
 import type { AuthenticatedPrincipal } from '@vibeproductpal/auth';
 import {
@@ -66,7 +66,9 @@ export const createDesktopServerPlatform = (
         : null;
     },
     opensProjectsOnDemand: true,
-    executionSandbox: () => (sandbox ??= new BoundedLocalExecutionSandboxPort()),
+    // Container isolation when Docker is ready; the unisolated runner only when the
+    // person running this host set VPP_TRUSTED_LOCAL_EXECUTION=1. See the ADR.
+    executionSandbox: () => (sandbox ??= new SelectedLocalExecutionSandboxPort(environment)),
     ensureProjectOwner: (projectId: string) =>
       repository.ensureOwner(projectId, DESKTOP_PRINCIPAL_SUBJECT),
   };

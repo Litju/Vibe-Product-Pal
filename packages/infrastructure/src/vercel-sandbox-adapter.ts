@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
+import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
 import {
   normalizeSandboxPath,
   validateSandboxDiffPromotion,
   workspaceFingerprintFor,
 } from '@vibeproductpal/application';
+import {
+  packageScriptsFor,
+  previewPlanFor,
+  readinessProbeScript,
+  type PreviewPlan,
+} from './preview-profile';
 import type {
   CanonicalSourceFile,
   CleanroomQualificationResult,
@@ -20,6 +27,9 @@ import type {
 
 const ROOT = '/vercel/sandbox/workspace';
 const PACKAGE_MANAGER_OUTPUT = '/vercel/sandbox/workspace-pnpm-output';
+// Fullstack DATA_DIR: outside the source root, so it can never appear in the diff.
+const PREVIEW_DATA = '/vercel/sandbox/vpp-preview-data';
+const PREVIEW_READY_TIMEOUT = 60_000;
 const COMMAND_TIMEOUT = 120_000;
 const INSTALL_TIMEOUT = 300_000;
 const MAX_OUTPUT = 64 * 1024;
@@ -183,6 +193,8 @@ interface RemoteState {
   base: Map<string, string>;
   preview: RemoteCommandResult | null;
   diagnostics: string[];
+  previewPlan?: PreviewPlan | undefined;
+  previewPort?: number | undefined;
 }
 
 export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
@@ -368,7 +380,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
   }): Promise<void> {
     const state = this.state(input.sandbox);
     assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
-    if (input.edits.length === 0 || input.edits.length > 20)
+    if (input.edits.length === 0 || input.edits.length > WORKSPACE_LIMITS.maxOperations * 2)
       throw new Error('Remote edit set is not bounded.');
     for (const edit of input.edits) {
       const path = safePath(edit.path);
@@ -404,6 +416,10 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         './.git',
         '-prune',
         '-o',
+        '-path',
+        './data',
+        '-prune',
+        '-o',
         '-type',
         'f',
         '-not',
@@ -414,11 +430,42 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       cwd: ROOT,
       timeoutMs: 15_000,
     });
+    // Symbolic links are reported, never followed, and never promoted.
+    const linkCommand = await state.machine.run({
+      cmd: 'find',
+      args: [
+        '.',
+        '-path',
+        './node_modules',
+        '-prune',
+        '-o',
+        '-path',
+        './dist',
+        '-prune',
+        '-o',
+        '-path',
+        './.git',
+        '-prune',
+        '-o',
+        '-path',
+        './data',
+        '-prune',
+        '-o',
+        '-type',
+        'l',
+        '-printf',
+        'symlink\t%p\n',
+      ],
+      cwd: ROOT,
+      timeoutMs: 15_000,
+    });
+    if ((await linkCommand.output()).split(/\r?\n/u).some((line) => line.startsWith('symlink\t')))
+      throw new Error('Remote working tree contains a symbolic link, which cannot be promoted.');
     const currentPaths = (await pathsCommand.output())
       .split(/\r?\n/u)
       .filter(Boolean)
       .map((path) => safePath(path.replace(/^\.\//u, '')));
-    if (currentPaths.length > 200)
+    if (currentPaths.length > WORKSPACE_LIMITS.maxFiles)
       throw new Error('Remote working tree exceeds the bounded source-file limit.');
     const paths = [...new Set([...state.base.keys(), ...currentPaths])].sort();
     const files = [];
@@ -447,7 +494,12 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
-  }): Promise<{ readonly status: string; readonly url?: string }> {
+  }): Promise<{
+    readonly status: string;
+    readonly url?: string;
+    readonly profile?: string;
+    readonly ready?: boolean;
+  }> {
     const state = this.state(input.sandbox);
     assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
     if (input.action !== 'start' && state.preview !== null) {
@@ -455,17 +507,85 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
     }
     state.preview = null;
+    state.previewPlan = undefined;
     if (input.action === 'stop') return { status: 'stopped' };
-    const address = new URL(state.machine.domain(4173));
-    state.preview = await state.machine.run({
-      cmd: 'pnpm',
-      args: ['run', 'dev', '--host', '0.0.0.0', '--port', '4173'],
-      cwd: ROOT,
-      timeoutMs: COMMAND_TIMEOUT,
-      detached: true,
-      env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: address.hostname },
-    });
+    const plan = previewPlanFor([...state.base].map(([path, content]) => ({ path, content })));
+    if (plan.buildScript !== null) {
+      const build = await state.machine.run({
+        cmd: 'pnpm',
+        args: ['run', plan.buildScript],
+        cwd: ROOT,
+        timeoutMs: COMMAND_TIMEOUT,
+      });
+      if (build.exitCode !== 0)
+        throw new Error(`Preview build failed: ${sanitizeOutput(await build.output())}`);
+    }
+    const port = plan.kind === 'fullstack' ? 3000 : 4173;
+    const address = new URL(state.machine.domain(port));
+    const started = await state.machine.run(
+      plan.kind === 'fullstack'
+        ? {
+            cmd: 'node',
+            args: ['server/index.ts'],
+            cwd: ROOT,
+            timeoutMs: COMMAND_TIMEOUT,
+            detached: true,
+            env: { PORT: String(port), HOST: '0.0.0.0', DATA_DIR: PREVIEW_DATA },
+          }
+        : {
+            cmd: 'pnpm',
+            args: ['run', plan.script ?? 'dev', '--host', '0.0.0.0', '--port', String(port)],
+            cwd: ROOT,
+            timeoutMs: COMMAND_TIMEOUT,
+            detached: true,
+            env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: address.hostname },
+          },
+    );
+    state.preview = started;
+    state.previewPlan = plan;
+    state.previewPort = port;
+    // Readiness is measured inside the sandbox, on its own loopback, so it needs no
+    // public route and cannot be satisfied by the host.
+    const deadline = Date.now() + PREVIEW_READY_TIMEOUT;
+    let ready = false;
+    while (Date.now() < deadline && !ready) {
+      ready = await this.answersInside(state, plan, port);
+      if (!ready) await new Promise((resolveWait) => setTimeout(resolveWait, 1_000));
+    }
+    if (!ready) {
+      await started.kill?.();
+      state.preview = null;
+      state.previewPlan = undefined;
+      throw new Error(
+        `Preview did not answer ${plan.healthPath} before the readiness timeout. ${sanitizeOutput(await started.output())}`,
+      );
+    }
     return { status: 'running', url: address.origin };
+  }
+
+  private async answersInside(
+    state: RemoteState,
+    plan: PreviewPlan,
+    port: number,
+  ): Promise<boolean> {
+    const probe = await state.machine.run({
+      cmd: 'node',
+      args: ['-e', readinessProbeScript(port, plan)],
+      cwd: ROOT,
+      timeoutMs: 10_000,
+    });
+    return probe.exitCode === 0;
+  }
+
+  /** Explicit reset: stops the preview and removes its data directory. Source is untouched. */
+  public async resetPreviewData(sandbox: SandboxHandle): Promise<void> {
+    const state = this.state(sandbox);
+    if (state.preview !== null) {
+      await state.preview.kill?.();
+      state.preview = null;
+      state.previewPlan = undefined;
+    }
+    await state.machine.remove(PREVIEW_DATA);
   }
 
   public async readDiagnostics(input: {
@@ -475,8 +595,16 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     const state = this.state(input.sandbox);
     if (state.preview !== null)
       state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
+    // A preview that no longer answers inside the sandbox has crashed or stopped.
+    const alive =
+      state.preview !== null &&
+      state.previewPlan !== undefined &&
+      state.previewPort !== undefined &&
+      (await this.answersInside(state, state.previewPlan, state.previewPort));
+    const crashed = state.preview !== null && !alive;
     return {
-      status: state.preview === null ? 'idle' : 'running',
+      status: alive ? 'running' : 'idle',
+      ...(crashed ? { previewState: 'crashed' as const } : {}),
       canonicalRevision: input.sandbox.canonicalRevision,
       workspaceFingerprint: input.sandbox.workspaceFingerprint,
       lines: state.diagnostics
