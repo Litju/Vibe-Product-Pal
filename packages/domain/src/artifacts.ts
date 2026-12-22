@@ -453,6 +453,9 @@ const sha256Utf8 = (value: string): string => {
     .join('');
 };
 
+/** SHA-256 hex digest of the exact UTF-8 bytes of a string. */
+export const sha256Text = (value: string): string => sha256Utf8(value);
+
 export const sha256CanonicalJson = (value: unknown): CanonicalJsonResult => {
   const canonical = canonicalJsonStringify(value);
   if (!canonical.ok) return canonical;

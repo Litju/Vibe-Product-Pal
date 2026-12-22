@@ -13,6 +13,7 @@ import type {
   ProductProject,
   SystemPayloadV1,
   WorkingChangeOrigin,
+  WorkspaceOperation,
 } from '@vibeproductpal/domain';
 
 /**
@@ -189,6 +190,14 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
    * person decides whether it becomes the product.
    */
   readonly promoteSourceChange: (promotion: unknown) => Promise<SessionOutcome>;
+  /**
+   * Creates, renames or deletes app files through the save command. Each
+   * operation names the bytes it replaces, so a stale tree is refused rather
+   * than overwritten. Deletion needs the caller to have confirmed with the person.
+   */
+  readonly applyWorkspaceOperations?: (
+    operations: readonly WorkspaceOperation[],
+  ) => Promise<SessionOutcome>;
   readonly applyUserDirectedSourceSet: (
     changes: readonly unknown[],
     expectedWorkingRevision?: number,

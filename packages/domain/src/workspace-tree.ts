@@ -1,3 +1,5 @@
+import { sha256Text } from './artifacts';
+
 /**
  * WorkspaceTree V2: the one operation protocol for changing generated source.
  *
@@ -57,3 +59,408 @@ export interface WorkspaceError {
 export type WorkspaceResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: WorkspaceError };
+
+/** The source languages a canonical Prototype file may declare. */
+export type WorkspaceLanguage =
+  | 'typescript'
+  | 'tsx'
+  | 'css'
+  | 'html'
+  | 'json'
+  | 'markdown'
+  | 'sql'
+  | 'yaml'
+  | 'text';
+
+/** One file whose bytes changed, with the exact before and after content (null when absent). */
+export interface WorkspaceChange {
+  readonly path: string;
+  readonly before: string | null;
+  readonly after: string | null;
+}
+
+const ok = <T>(value: T): WorkspaceResult<T> => ({ ok: true, value });
+const fail = <T>(code: WorkspaceErrorCode, path: string, message: string): WorkspaceResult<T> => ({
+  ok: false,
+  error: { code, path, message },
+});
+
+const utf8Length = (value: string): number => new TextEncoder().encode(value).length;
+const keyOf = (path: string): string => path.toLowerCase().normalize('NFC');
+const byPath = <T extends { readonly path: string }>(left: T, right: T): number =>
+  left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const RESERVED_ROOTS: ReadonlySet<string> = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'data',
+  '.vpp',
+]);
+const DEVICE_NAME = /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/u;
+const EXTENSION_LANGUAGE: ReadonlyMap<string, WorkspaceLanguage> = new Map([
+  ['ts', 'typescript'],
+  ['tsx', 'tsx'],
+  ['js', 'typescript'],
+  ['mjs', 'typescript'],
+  ['css', 'css'],
+  ['html', 'html'],
+  ['json', 'json'],
+  ['md', 'markdown'],
+  ['sql', 'sql'],
+  ['yaml', 'yaml'],
+  ['yml', 'yaml'],
+  ['txt', 'text'],
+  ['svg', 'text'],
+  ['toml', 'text'],
+]);
+const EXTENSIONLESS_LANGUAGE: ReadonlyMap<string, WorkspaceLanguage> = new Map([
+  ['.gitignore', 'text'],
+  ['.env.example', 'text'],
+  ['LICENSE', 'text'],
+  ['Dockerfile', 'text'],
+]);
+
+const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
+  if (typeof path !== 'string' || path.length === 0)
+    return fail('INVALID_PATH', String(path), 'Workspace path must be a non-empty string.');
+  if (utf8Length(path) > WORKSPACE_LIMITS.maxPathLength)
+    return fail('INVALID_PATH', path, 'Workspace path is longer than the allowed limit.');
+  if (/[\u0000-\u001f\u007f]/u.test(path))
+    return fail('INVALID_PATH', path, 'Workspace path contains control characters.');
+  if (path.includes('\\'))
+    return fail('INVALID_PATH', path, 'Workspace paths use forward slashes only.');
+  if (path.startsWith('/'))
+    return fail(
+      'INVALID_PATH',
+      path,
+      'Workspace paths must be relative (no leading slash or UNC).',
+    );
+  if (/^[A-Za-z]:/u.test(path))
+    return fail('INVALID_PATH', path, 'Workspace paths must not carry a drive letter.');
+  if (/[:*?"<>|]/u.test(path))
+    return fail('INVALID_PATH', path, 'Workspace path contains a character Windows forbids.');
+  const segments = path.split('/');
+  for (const segment of segments) {
+    if (segment === '' || segment === '.' || segment === '..')
+      return fail(
+        'INVALID_PATH',
+        path,
+        'Workspace paths must not contain empty, "." or ".." segments.',
+      );
+    if (/[. ]$/u.test(segment))
+      return fail(
+        'INVALID_PATH',
+        path,
+        'Workspace path segments must not end with a dot or space.',
+      );
+    const stem = segment.split('.')[0]!.toUpperCase();
+    if (DEVICE_NAME.test(stem))
+      return fail('INVALID_PATH', path, 'Workspace path uses a reserved Windows device name.');
+  }
+  if (RESERVED_ROOTS.has(segments[0]!))
+    return fail('RESERVED_PATH', path, 'That top-level folder is reserved for generated metadata.');
+  for (const segment of segments)
+    if (segment === '.env' || (segment.startsWith('.env.') && segment !== '.env.example'))
+      return fail('RESERVED_PATH', path, 'Environment files are never part of generated source.');
+  const name = segments[segments.length - 1]!;
+  const extensionless = EXTENSIONLESS_LANGUAGE.get(name);
+  if (extensionless !== undefined) return ok(extensionless);
+  const dot = name.lastIndexOf('.');
+  const language = dot > 0 ? EXTENSION_LANGUAGE.get(name.slice(dot + 1).toLowerCase()) : undefined;
+  if (language === undefined)
+    return fail(
+      'UNSUPPORTED_FILE_TYPE',
+      path,
+      'This file type is not allowed in generated source.',
+    );
+  return ok(language);
+};
+
+/** Validates one workspace path and returns it unchanged when it is allowed. */
+export const validateWorkspacePath = (path: string): WorkspaceResult<string> => {
+  const language = classify(path);
+  return language.ok ? ok(path) : language;
+};
+
+/** The source language a valid workspace path is stored under. */
+export const workspaceLanguageFor = (path: string): WorkspaceResult<WorkspaceLanguage> =>
+  classify(path);
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/u,
+  /\bsk-[A-Za-z0-9_-]{20,}/u,
+  /\bghp_[A-Za-z0-9]{20,}/u,
+  /\bAKIA[0-9A-Z]{16}\b/u,
+];
+const POSTGRES_WITH_PASSWORD =
+  /postgres(?:ql)?:\/\/[^:\s/@'"`]+:[^@\s'"`]+@(\[[^\]]*\]|[^/\s'"`:?]+)/giu;
+const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+const hasSecret = (content: string): boolean => {
+  if (SECRET_PATTERNS.some((pattern) => pattern.test(content))) return true;
+  for (const match of content.matchAll(POSTGRES_WITH_PASSWORD))
+    if (!LOCAL_HOSTS.has((match[1] ?? '').toLowerCase())) return true;
+  return false;
+};
+
+const checkContent = (
+  path: string,
+  content: unknown,
+  scanSecrets = true,
+): WorkspaceResult<string> => {
+  if (typeof content !== 'string')
+    return fail('MALFORMED_OPERATION', path, 'File content must be a string.');
+  if (utf8Length(content) > WORKSPACE_LIMITS.maxFileBytes)
+    return fail('LIMIT_EXCEEDED', path, 'File content is larger than the per-file limit.');
+  if (scanSecrets && hasSecret(content))
+    return fail('SECRET_CONTENT', path, 'File content appears to contain a credential.');
+  return ok(content);
+};
+
+/**
+ * Structural validation of a whole tree: paths, collisions, directory/file
+ * conflicts, and the file, byte and total limits. Returns the files sorted by
+ * code-unit order of path.
+ */
+export const validateWorkspaceTree = (
+  files: readonly WorkspaceFile[],
+): WorkspaceResult<readonly WorkspaceFile[]> => checkTree(files, true);
+
+const checkTree = (
+  files: readonly WorkspaceFile[],
+  scanContent: boolean,
+): WorkspaceResult<readonly WorkspaceFile[]> => {
+  if (!Array.isArray(files))
+    return fail('MALFORMED_OPERATION', '', 'The tree must be a list of files.');
+  if (files.length > WORKSPACE_LIMITS.maxFiles)
+    return fail('LIMIT_EXCEEDED', '', 'The workspace has more files than the allowed limit.');
+  const keys = new Map<string, string>();
+  let total = 0;
+  for (const file of files) {
+    if (!isRecord(file)) return fail('MALFORMED_OPERATION', '', 'Each file must be an object.');
+    const path = validateWorkspacePath(file.path as string);
+    if (!path.ok) return path;
+    const key = keyOf(path.value);
+    const existing = keys.get(key);
+    if (existing !== undefined)
+      return fail(
+        'PATH_COLLISION',
+        path.value,
+        `Path collides with ${existing} after case and Unicode normalization.`,
+      );
+    keys.set(key, path.value);
+    const content = checkContent(path.value, file.content, scanContent);
+    if (!content.ok) return content;
+    total += utf8Length(content.value);
+    if (total > WORKSPACE_LIMITS.maxTotalBytes)
+      return fail('LIMIT_EXCEEDED', '', 'The workspace is larger than the total byte limit.');
+  }
+  for (const [key, path] of keys) {
+    const parts = key.split('/');
+    for (let index = 1; index < parts.length; index += 1)
+      if (keys.has(parts.slice(0, index).join('/')))
+        return fail(
+          'PATH_COLLISION',
+          path,
+          `${parts.slice(0, index).join('/')} is a file, so ${path} cannot live under it.`,
+        );
+  }
+  return ok(files.map((file) => ({ path: file.path, content: file.content })).sort(byPath));
+};
+
+const HEX_SHA256 = /^[a-f0-9]{64}$/u;
+
+/**
+ * Parses an untrusted operation list into typed operations. Shape and count
+ * only; path and content rules are applied by applyWorkspaceOperations.
+ */
+export const parseWorkspaceOperations = (
+  value: unknown,
+): WorkspaceResult<readonly WorkspaceOperation[]> => {
+  if (!Array.isArray(value) || value.length === 0)
+    return fail('MALFORMED_OPERATION', '', 'At least one workspace operation is required.');
+  if (value.length > WORKSPACE_LIMITS.maxOperations)
+    return fail('LIMIT_EXCEEDED', '', 'The operation batch is larger than the allowed limit.');
+  const operations: WorkspaceOperation[] = [];
+  for (const candidate of value) {
+    if (!isRecord(candidate))
+      return fail('MALFORMED_OPERATION', '', 'Each operation must be an object.');
+    const path = typeof candidate.path === 'string' ? candidate.path : '';
+    const malformed = (message: string) => fail<never>('MALFORMED_OPERATION', path, message);
+    if (typeof candidate.path !== 'string') return malformed('Operation path must be a string.');
+    if (candidate.type === 'create') {
+      if (typeof candidate.content !== 'string') return malformed('Create needs string content.');
+      operations.push({ type: 'create', path, content: candidate.content });
+    } else if (candidate.type === 'modify') {
+      if (
+        typeof candidate.content !== 'string' ||
+        typeof candidate.baseSha256 !== 'string' ||
+        !HEX_SHA256.test(candidate.baseSha256)
+      )
+        return malformed('Modify needs string content and a sha256 baseSha256.');
+      operations.push({
+        type: 'modify',
+        path,
+        baseSha256: candidate.baseSha256,
+        content: candidate.content,
+      });
+    } else if (candidate.type === 'delete') {
+      if (typeof candidate.baseSha256 !== 'string' || !HEX_SHA256.test(candidate.baseSha256))
+        return malformed('Delete needs a sha256 baseSha256.');
+      operations.push({ type: 'delete', path, baseSha256: candidate.baseSha256 });
+    } else if (candidate.type === 'rename') {
+      if (
+        typeof candidate.to !== 'string' ||
+        typeof candidate.baseSha256 !== 'string' ||
+        !HEX_SHA256.test(candidate.baseSha256) ||
+        (candidate.content !== undefined && typeof candidate.content !== 'string')
+      )
+        return malformed('Rename needs a target, a sha256 baseSha256 and optional string content.');
+      operations.push({
+        type: 'rename',
+        path,
+        to: candidate.to,
+        baseSha256: candidate.baseSha256,
+        ...(typeof candidate.content === 'string' ? { content: candidate.content } : {}),
+      });
+    } else return malformed('Operation type is not supported.');
+  }
+  return ok(operations);
+};
+
+/**
+ * Applies a batch atomically: every operation is checked against the same base
+ * tree, and nothing is returned unless the whole batch and the resulting tree
+ * are valid. `changed` lists each path whose bytes differ, with before and
+ * after content; a rename yields one entry for the old path and one for the new.
+ */
+export const applyWorkspaceOperations = (
+  files: readonly WorkspaceFile[],
+  operations: readonly WorkspaceOperation[],
+): WorkspaceResult<{
+  readonly files: readonly WorkspaceFile[];
+  readonly changed: readonly WorkspaceChange[];
+}> => {
+  const parsed = parseWorkspaceOperations(operations);
+  if (!parsed.ok) return parsed;
+  const base = checkTree(files, false);
+  if (!base.ok) return base;
+
+  const original = new Map<string, WorkspaceFile>(
+    base.value.map((file) => [keyOf(file.path), file]),
+  );
+  const state = new Map<string, WorkspaceFile>(original);
+  const touched = new Set<string>();
+
+  for (const operation of parsed.value) {
+    const keys = [keyOf(operation.path)];
+    if (operation.type === 'rename') {
+      const path = validateWorkspacePath(operation.to);
+      if (!path.ok) return path;
+      keys.push(keyOf(operation.to));
+    }
+    const local = new Set(keys);
+    for (const key of local) {
+      if (touched.has(key))
+        return fail(
+          'CONFLICTING_OPERATIONS',
+          operation.path,
+          'Two operations touch the same path.',
+        );
+    }
+    for (const key of local) touched.add(key);
+
+    const path = validateWorkspacePath(operation.path);
+    if (!path.ok) return path;
+    const key = keyOf(operation.path);
+    const current = state.get(key);
+
+    if (operation.type === 'create') {
+      if (current !== undefined)
+        return fail(
+          current.path === operation.path ? 'TARGET_EXISTS' : 'PATH_COLLISION',
+          operation.path,
+          'Create target already exists.',
+        );
+      const content = checkContent(operation.path, operation.content);
+      if (!content.ok) return content;
+      state.set(key, { path: operation.path, content: operation.content });
+      continue;
+    }
+
+    if (current === undefined || current.path !== operation.path)
+      return fail('TARGET_NOT_FOUND', operation.path, 'The file to change does not exist.');
+    if (sha256Text(current.content) !== operation.baseSha256)
+      return fail(
+        'STALE_BASE',
+        operation.path,
+        'The file changed since the operation was prepared.',
+      );
+
+    if (operation.type === 'modify') {
+      const content = checkContent(operation.path, operation.content);
+      if (!content.ok) return content;
+      state.set(key, { path: operation.path, content: operation.content });
+    } else if (operation.type === 'delete') {
+      state.delete(key);
+    } else {
+      if (operation.to === operation.path)
+        return fail(
+          'MALFORMED_OPERATION',
+          operation.path,
+          'Rename target must differ from its source.',
+        );
+      const toKey = keyOf(operation.to);
+      const occupant = state.get(toKey);
+      if (occupant !== undefined)
+        return fail(
+          occupant.path === operation.to ? 'TARGET_EXISTS' : 'PATH_COLLISION',
+          operation.to,
+          'Rename target already exists.',
+        );
+      const content = operation.content ?? current.content;
+      const checked = checkContent(operation.to, content);
+      if (!checked.ok) return checked;
+      state.delete(key);
+      state.set(toKey, { path: operation.to, content });
+    }
+  }
+
+  const finalFiles = checkTree([...state.values()], false);
+  if (!finalFiles.ok) return finalFiles;
+
+  const changed: WorkspaceChange[] = [];
+  for (const key of touched) {
+    const before = original.get(key);
+    const after = state.get(key);
+    if (before !== undefined && after !== undefined && before.path === after.path) {
+      if (before.content !== after.content)
+        changed.push({ path: after.path, before: before.content, after: after.content });
+      continue;
+    }
+    if (before !== undefined)
+      changed.push({ path: before.path, before: before.content, after: null });
+    if (after !== undefined) changed.push({ path: after.path, before: null, after: after.content });
+  }
+  changed.sort(byPath);
+  return ok({ files: finalFiles.value, changed });
+};
+
+/** Converts a change list into the diff entries the sandbox promotion seam expects. */
+export const workspaceChangesToDiff = (
+  changes: readonly WorkspaceChange[],
+): readonly {
+  readonly path: string;
+  readonly baseSha256: string | null;
+  readonly currentSha256: string | null;
+  readonly content: string | null;
+}[] =>
+  changes.map((change) => ({
+    path: change.path,
+    baseSha256: change.before === null ? null : sha256Text(change.before),
+    currentSha256: change.after === null ? null : sha256Text(change.after),
+    content: change.after,
+  }));

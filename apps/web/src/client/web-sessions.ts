@@ -6,6 +6,7 @@ import type {
   JsonValue,
   ProductPalSuggestion,
   ProductProject,
+  WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import type { ProductPalConversationTurnV1 } from '@vibeproductpal/contracts';
 import { canonicalRequestHeaders } from '../product/platform/canonical-request';
@@ -540,6 +541,66 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       : this.reject('That change was not understood.');
   };
 
+  /**
+   * Creates, renames or deletes app files through the save command. The
+   * operations name the bytes they replace, so a stale tree is refused, and
+   * unsaved editor text is flushed first so that each base names what is shown.
+   */
+  public applyWorkspaceOperations = async (
+    operations: readonly WorkspaceOperation[],
+  ): Promise<{ ok: boolean }> => {
+    if (operations.length === 0) return this.reject('Choose a file change to save.');
+    if (!this.canCheckpoint()) return this.reject('Wait for the current preview save.');
+    this.sourceGeneration += 1;
+    this.pending('Saving app files…');
+    const work = async (): Promise<boolean> => {
+      try {
+        if (this.hasSourceDrafts() && !(await this.flushSourceEdits())) return false;
+        const result = await this.controller.mutateResult('Product', '/commands/prototype', {
+          action: 'save',
+          operations,
+        });
+        if (!result.ok) {
+          const error = this.isRecord(result.body.error) ? result.body.error : null;
+          this.error =
+            typeof error?.message === 'string' ? error.message : 'The file change was refused.';
+          this.outcome = 'Nothing changed.';
+          this.refreshFromAuthority();
+          return false;
+        }
+        for (const operation of operations) {
+          this.sourceDrafts.delete(operation.path);
+          if (operation.type === 'rename') this.sourceDrafts.delete(operation.to);
+        }
+        if (!this.operationsMatch(operations))
+          throw new Error('Source readback did not confirm the change.');
+        this.error = null;
+        this.outcome = 'App files saved.';
+        this.refreshFromAuthority();
+        return true;
+      } catch (error) {
+        this.captureError(error);
+        return false;
+      }
+    };
+    return { ok: await this.track(work()) };
+  };
+
+  /** Whether the canonical tree already shows every operation's outcome. */
+  private operationsMatch = (operations: readonly WorkspaceOperation[]): boolean => {
+    const source = new Map(this.canonicalSource().map(({ path, content }) => [path, content]));
+    return operations.every((operation) => {
+      if (operation.type === 'delete') return !source.has(operation.path);
+      if (operation.type === 'rename')
+        return (
+          !source.has(operation.path) &&
+          source.has(operation.to) &&
+          (operation.content === undefined || source.get(operation.to) === operation.content)
+        );
+      return source.get(operation.path) === operation.content;
+    });
+  };
+
   public applyUserDirectedSourceSet = async (
     changes: readonly unknown[],
     expectedWorkingRevision?: number,
@@ -769,8 +830,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         const target = await root.getDirectoryHandle(this.safeDirectoryName(destination), {
           create: true,
         });
-        for (const file of this.packageValue.files)
-          await this.writeExportFile(target, file.path, file.content, _overwrite === true);
+        await this.writeExportFolder(target, this.packageValue.files, _overwrite === true);
       }
       this.error = null;
       this.outcome = 'Export saved.';
@@ -958,6 +1018,54 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
 
   private safeDirectoryName = (value: string): string =>
     value.replace(/[^A-Za-z0-9._-]+/gu, '-').replace(/^-+|-+$/gu, '') || 'VibeProductPal-Export';
+
+  /**
+   * Writes a whole export. Without replacement, every clash is found before the
+   * first byte is written, so a refused export leaves the folder as it was. A
+   * failure after writing has started is reported with how far it got.
+   */
+  private writeExportFolder = async (
+    root: WebDirectoryHandle,
+    files: readonly { readonly path: string; readonly content: string }[],
+    overwrite: boolean,
+  ): Promise<void> => {
+    if (!overwrite) {
+      const clashes: string[] = [];
+      for (const file of files)
+        if (await this.exportFileExists(root, file.path)) clashes.push(file.path);
+      if (clashes.length > 0)
+        throw new Error(
+          `The folder already holds ${clashes.length} file${clashes.length === 1 ? '' : 's'} the export would replace, starting with ${clashes[0]}. Nothing was written. Enable replacement or choose another folder.`,
+        );
+    }
+    let written = 0;
+    for (const file of files) {
+      try {
+        await this.writeExportFile(root, file.path, file.content, overwrite);
+        written += 1;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'the file could not be written';
+        throw new Error(
+          `The export stopped at ${file.path} after writing ${written} of ${files.length} files: ${reason}. The folder is incomplete; save again to finish it.`,
+        );
+      }
+    }
+  };
+
+  private exportFileExists = async (root: WebDirectoryHandle, path: string): Promise<boolean> => {
+    const parts = path.split('/').filter((part) => part !== '' && part !== '.' && part !== '..');
+    const name = parts.pop();
+    if (name === undefined) return false;
+    let directory = root;
+    try {
+      for (const part of parts) directory = await directory.getDirectoryHandle(part);
+      await directory.getFileHandle(name);
+      return true;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotFoundError') return false;
+      throw error;
+    }
+  };
 
   private writeExportFile = async (
     root: WebDirectoryHandle,

@@ -17,15 +17,18 @@ import {
   CircleX,
   FileCode,
   FileJson,
+  FilePlus,
   FileText,
   Folder,
   FolderOpen,
   GitCompare,
   Hash,
   Lock,
+  Pencil,
   Play,
   RotateCw,
   Search,
+  Trash2,
   TriangleAlert,
   X,
   type LucideIcon,
@@ -40,9 +43,15 @@ import {
   StageStatus,
   stageStatusFrom,
 } from '../components/atelier/Atelier';
-import type { ProductSourceFileV1 } from '@vibeproductpal/domain';
+import {
+  sha256Text,
+  validateWorkspacePath,
+  type ProductSourceFileV1,
+  type WorkspaceOperation,
+} from '@vibeproductpal/domain';
 import type { ProductArenaSession, ProductSessionSnapshot } from './arena-sessions';
 import { CodeMirrorSourceEditor } from './CodeMirrorSourceEditor';
+import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
 const escapeStyle = (value: string) => value.replaceAll('</style', '<\\/style');
 const previewDocument = (files: readonly ProductSourceFileV1[], nonce: number): string => {
@@ -216,27 +225,6 @@ const SortableSourceTab = ({
   );
 };
 
-/** Files grouped by their top folder: `src/`, `tests/`, then the root. */
-const fileGroups = (files: readonly ProductSourceFileV1[]) => {
-  const folders = new Map<string, ProductSourceFileV1[]>();
-  const root: ProductSourceFileV1[] = [];
-  for (const file of files) {
-    const [first, ...rest] = file.path.split('/');
-    if (rest.length === 0 || first === undefined) root.push(file);
-    else folders.set(first, [...(folders.get(first) ?? []), file]);
-  }
-  const order = (name: string) =>
-    name === 'src' ? 0 : name === 'tests' ? 1 : name.startsWith('.') ? 3 : 2;
-  const byName = (a: ProductSourceFileV1, b: ProductSourceFileV1) =>
-    a.path.localeCompare(b.path, undefined, { sensitivity: 'base' });
-  return {
-    folders: [...folders.entries()]
-      .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
-      .map(([name, children]) => [name, [...children].sort(byName)] as const),
-    root,
-  };
-};
-
 export const ProductWorkspace = ({
   session,
   onFocusChange,
@@ -256,6 +244,10 @@ export const ProductWorkspace = ({
   const [sourceQuery, setSourceQuery] = useState('');
   const [changedOnly, setChangedOnly] = useState(false);
   const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
+  const [newPath, setNewPath] = useState('');
+  const [renameTo, setRenameTo] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [view, setView] = useState<'preview' | 'source'>('preview');
   useEffect(() => {
     onFocusChange?.({ view, file: activePath });
@@ -375,7 +367,114 @@ export const ProductWorkspace = ({
     setView('source');
     setOpenPaths((current) => (current.includes(path) ? current : [...current, path].slice(-5)));
   };
-  const { folders, root } = fileGroups(visibleFiles);
+  const currentFiles = (): readonly ProductSourceFileV1[] =>
+    session.getSnapshot().artifact?.source?.files ?? [];
+  /**
+   * Saves one file change through the save command. Open editor text is flushed
+   * first, so the base hash names the bytes the person is looking at.
+   */
+  const saveFileChange = async (
+    build: (files: readonly ProductSourceFileV1[]) => WorkspaceOperation | string,
+  ): Promise<boolean> => {
+    if (session.applyWorkspaceOperations === undefined) {
+      setFileNotice('File changes are not available here.');
+      return false;
+    }
+    if (!(await session.flushSourceEdits())) {
+      setFileNotice('Save your open edits before changing files.');
+      return false;
+    }
+    const built = build(currentFiles());
+    if (typeof built === 'string') {
+      setFileNotice(built);
+      return false;
+    }
+    const outcome = await session.applyWorkspaceOperations([built]);
+    if (!outcome.ok) {
+      const reason = session.getSnapshot().lastError ?? 'The file change was not saved.';
+      setFileNotice(reason.replace(/^[A-Z0-9_]+:\s*/u, ''));
+      return false;
+    }
+    setFileNotice(null);
+    return true;
+  };
+  const createFile = async () => {
+    const path = newPath.trim();
+    const saved = await saveFileChange((files) => {
+      const valid = validateWorkspacePath(path);
+      if (!valid.ok) return valid.error.message;
+      if (files.some((file) => file.path === path)) return `${path} already exists.`;
+      return { type: 'create', path, content: '' };
+    });
+    if (saved) {
+      setNewPath('');
+      openFile(path);
+    }
+  };
+  const renameFile = async (from: string) => {
+    const to = renameTo.trim();
+    const saved = await saveFileChange((files) => {
+      if (to === from) return 'Choose a different name.';
+      const valid = validateWorkspacePath(to);
+      if (!valid.ok) return valid.error.message;
+      const current = files.find((file) => file.path === from);
+      if (current === undefined) return `${from} is no longer in the app.`;
+      if (files.some((file) => file.path === to)) return `${to} already exists.`;
+      return { type: 'rename', path: from, to, baseSha256: sha256Text(current.content) };
+    });
+    if (saved) {
+      setRenameTo('');
+      setOpenPaths((current) => current.map((path) => (path === from ? to : path)));
+      setActivePath(to);
+    }
+  };
+  const deleteFile = async (path: string) => {
+    const saved = await saveFileChange((files) => {
+      const current = files.find((file) => file.path === path);
+      if (current === undefined) return `${path} is no longer in the app.`;
+      return { type: 'delete', path, baseSha256: sha256Text(current.content) };
+    });
+    setPendingDelete(null);
+    if (!saved) return;
+    setOpenPaths((current) => current.filter((item) => item !== path));
+    const remaining = currentFiles();
+    if (remaining.length > 0 && activePath === path) setActivePath(remaining[0]!.path);
+  };
+  const renderTree = (
+    nodes: readonly WorkspaceTreeNode<ProductSourceFileV1>[],
+    depth: number,
+  ): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'file') return fileRow(node.file, depth);
+      const closed = closedFolders.has(node.path);
+      return (
+        <li key={`folder:${node.path}`}>
+          <button
+            type="button"
+            className="source-file source-folder"
+            style={{ '--depth': depth } as React.CSSProperties}
+            aria-expanded={!closed}
+            onClick={() =>
+              setClosedFolders((current) => {
+                const next = new Set(current);
+                if (next.has(node.path)) next.delete(node.path);
+                else next.add(node.path);
+                return next;
+              })
+            }
+          >
+            {closed ? (
+              <ChevronRight className="source-folder-chevron" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="source-folder-chevron" aria-hidden="true" />
+            )}
+            {closed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+            <span className="source-file-name">{node.name}</span>
+          </button>
+          {closed ? null : <ol>{renderTree(node.children, depth + 1)}</ol>}
+        </li>
+      );
+    });
   const fileRow = (file: ProductSourceFileV1, depth: number) => {
     const Icon = fileIcon(file.path);
     const issues = issuesFor(file.path);
@@ -509,38 +608,95 @@ export const ProductWorkspace = ({
                 onChange={(event) => setSourceQuery(event.currentTarget.value)}
               />
             </label>
-            <ol className="source-tree">
-              {folders.map(([folder, files]) => {
-                const closed = closedFolders.has(folder);
-                return (
-                  <li key={folder}>
+            <form
+              className="source-file-form"
+              aria-label="New app file"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (newPath.trim() !== '') void createFile();
+              }}
+            >
+              <label className="screen-reader-only" htmlFor="new-app-file">
+                New file path
+              </label>
+              <input
+                id="new-app-file"
+                className="input"
+                value={newPath}
+                placeholder="src/features/new-file.tsx"
+                onChange={(event) => setNewPath(event.currentTarget.value)}
+              />
+              <button type="submit" className="button button-sm" disabled={newPath.trim() === ''}>
+                <FilePlus aria-hidden="true" />
+                Create file
+              </button>
+            </form>
+            <ol className="source-tree">{renderTree(buildWorkspaceTree(visibleFiles), 0)}</ol>
+            {activeFile !== undefined ? (
+              <div className="source-file-actions" aria-label="Selected file">
+                <form
+                  className="source-file-form"
+                  aria-label="Rename file"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (renameTo.trim() !== '') void renameFile(activeFile.path);
+                  }}
+                >
+                  <label className="screen-reader-only" htmlFor="rename-app-file">
+                    Rename {activeFile.path} to
+                  </label>
+                  <input
+                    id="rename-app-file"
+                    className="input"
+                    value={renameTo}
+                    placeholder={activeFile.path}
+                    onChange={(event) => setRenameTo(event.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="button button-sm"
+                    disabled={renameTo.trim() === ''}
+                  >
+                    <Pencil aria-hidden="true" />
+                    Rename
+                  </button>
+                </form>
+                {pendingDelete === activeFile.path ? (
+                  <div role="group" aria-label="Confirm deletion" className="source-file-confirm">
+                    <span>Delete {activeFile.path}?</span>
                     <button
                       type="button"
-                      className="source-file source-folder"
-                      aria-expanded={!closed}
-                      onClick={() =>
-                        setClosedFolders((current) => {
-                          const next = new Set(current);
-                          if (next.has(folder)) next.delete(folder);
-                          else next.add(folder);
-                          return next;
-                        })
-                      }
+                      className="button button-sm"
+                      onClick={() => void deleteFile(activeFile.path)}
                     >
-                      {closed ? (
-                        <ChevronRight className="source-folder-chevron" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="source-folder-chevron" aria-hidden="true" />
-                      )}
-                      {closed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
-                      <span className="source-file-name">{folder}</span>
+                      <Trash2 aria-hidden="true" />
+                      Delete file
                     </button>
-                    {closed ? null : <ol>{files.map((file) => fileRow(file, 1))}</ol>}
-                  </li>
-                );
-              })}
-              {root.map((file) => fileRow(file, 0))}
-            </ol>
+                    <button
+                      type="button"
+                      className="button button-sm"
+                      onClick={() => setPendingDelete(null)}
+                    >
+                      Keep file
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="button button-sm"
+                    onClick={() => setPendingDelete(activeFile.path)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    Delete file
+                  </button>
+                )}
+              </div>
+            ) : null}
+            {fileNotice !== null ? (
+              <p role="status" className="source-file-notice">
+                {fileNotice}
+              </p>
+            ) : null}
           </aside>
 
           <section className="product-code-panel well" aria-label="Focused source editor">

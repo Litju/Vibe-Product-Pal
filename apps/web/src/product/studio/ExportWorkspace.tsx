@@ -29,6 +29,7 @@ import {
   type MarkKind,
 } from '../components/atelier/Atelier';
 import type { ExportMaterializationProfile, ExportArenaSession } from './arena-sessions';
+import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
 const PROFILE_LABELS: Readonly<Record<ExportMaterializationProfile, string>> = {
   'complete-project': 'Complete app',
@@ -142,16 +143,38 @@ export const ExportWorkspace = ({
     () => files.reduce((sum, file) => sum + bytes(file.content), 0),
     [files],
   );
-  const groups = useMemo(() => {
-    const folders = new Map<string, typeof files>();
-    const root: (typeof files)[number][] = [];
-    for (const file of files) {
-      const [first, ...rest] = file.path.split('/');
-      if (rest.length === 0 || first === undefined) root.push(file);
-      else folders.set(first, [...(folders.get(first) ?? []), file]);
-    }
-    return { root, folders: [...folders.entries()] };
-  }, [files]);
+  const tree = useMemo(() => buildWorkspaceTree(files), [files]);
+  /** Every folder at any depth, with the files it holds; names are the path segments. */
+  const renderPackageTree = (
+    nodes: readonly WorkspaceTreeNode<{
+      readonly path: string;
+      readonly content: string;
+      readonly sha256: string;
+    }>[],
+  ): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'file') {
+        const Icon = fileIcon(node.path);
+        return (
+          <li key={node.path}>
+            <Icon aria-hidden="true" />
+            <code>{node.name}</code>
+            <span className="package-hash">{shortHash(node.file.sha256)}</span>
+            <span className="package-size">{sizeLabel(bytes(node.file.content))}</span>
+          </li>
+        );
+      }
+      return (
+        <li key={`folder:${node.path}`} className="package-folder">
+          <span className="package-folder-name">
+            <ChevronDown className="package-folder-chevron" aria-hidden="true" />
+            <FolderOpen aria-hidden="true" />
+            {node.name}
+          </span>
+          <ul>{renderPackageTree(node.children)}</ul>
+        </li>
+      );
+    });
   const canExport = releaseReady && exportAccepted && destination.trim() !== '';
   const folderName =
     destination
@@ -480,39 +503,7 @@ export const ExportWorkspace = ({
                 Technical details · {files.length} files
               </summary>
               <ul className="package-tree" tabIndex={0} aria-label="Files to be written">
-                {groups.root.map((file) => {
-                  const Icon = fileIcon(file.path);
-                  return (
-                    <li key={file.path}>
-                      <Icon aria-hidden="true" />
-                      <code>{file.path}</code>
-                      <span className="package-hash">{shortHash(file.sha256)}</span>
-                      <span className="package-size">{sizeLabel(bytes(file.content))}</span>
-                    </li>
-                  );
-                })}
-                {groups.folders.map(([folder, items]) => (
-                  <li key={folder} className="package-folder">
-                    <span className="package-folder-name">
-                      <ChevronDown className="package-folder-chevron" aria-hidden="true" />
-                      <FolderOpen aria-hidden="true" />
-                      {folder}
-                    </span>
-                    <ul>
-                      {items.map((file) => {
-                        const Icon = fileIcon(file.path);
-                        return (
-                          <li key={file.path}>
-                            <Icon aria-hidden="true" />
-                            <code>{file.path.slice(folder.length + 1)}</code>
-                            <span className="package-hash">{shortHash(file.sha256)}</span>
-                            <span className="package-size">{sizeLabel(bytes(file.content))}</span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </li>
-                ))}
+                {renderPackageTree(tree)}
               </ul>
             </details>
           )}

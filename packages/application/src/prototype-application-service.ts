@@ -3,10 +3,20 @@ import {
   type ProductPrototypeArtifactV1,
 } from '@vibeproductpal/contracts';
 import {
+  applyWorkspaceOperations,
   editArenaWorking,
+  parseWorkspaceOperations,
+  sha256Text,
   validateProductPrototype,
+  WORKSPACE_LIMITS,
+  workspaceChangesToDiff,
+  workspaceLanguageFor,
   type JsonValue,
   type ProductSourceFileV1,
+  type WorkspaceChange,
+  type WorkspaceError,
+  type WorkspaceErrorCode,
+  type WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import { sha256FileContent } from './export-service';
 import {
@@ -23,6 +33,7 @@ import {
   type SandboxTask,
   type SandboxTaskResult,
   type SandboxWorkingTreeDiff,
+  DIFF_ENTRY_LIMIT,
   normalizeSandboxPath,
   validateSandboxDiffPromotion,
   workspaceFingerprintFor,
@@ -47,7 +58,13 @@ export type PrototypeApplicationErrorCode =
 
 export interface PrototypeApplicationFailure {
   readonly success: false;
-  readonly error: { readonly code: PrototypeApplicationErrorCode; readonly message: string };
+  readonly error: {
+    readonly code: PrototypeApplicationErrorCode;
+    readonly message: string;
+    /** The precise WorkspaceTree rejection, when the batch was refused by the protocol. */
+    readonly workspaceCode?: WorkspaceErrorCode;
+    readonly path?: string;
+  };
 }
 
 export interface PrototypeApplicationSuccess<T> {
@@ -74,8 +91,13 @@ export interface PrototypeCommandContext {
   };
 }
 
+/**
+ * Either the legacy whole-file `files` form (modifies existing files only) or the
+ * WorkspaceTree `operations` batch (create, modify, delete, rename). Exactly one.
+ */
 export interface PrototypePatchWorkingTreeCommand extends PrototypeCommandContext {
-  readonly files: readonly { readonly path: string; readonly patch: string }[];
+  readonly files?: readonly { readonly path: string; readonly patch: string }[];
+  readonly operations?: readonly WorkspaceOperation[];
 }
 
 export interface PrototypeInspectCommand extends PrototypeCommandContext {
@@ -105,6 +127,71 @@ export interface PrototypePromotionRequest {
 export interface PrototypePromotionCommand extends PrototypeCommandContext {
   readonly promotion: PrototypePromotionRequest;
 }
+
+/**
+ * Approval of a WorkspaceTree batch prepared against a known canonical base.
+ * The base revisions and fingerprint bind the batch to exactly the source it was made from.
+ */
+export interface PrototypeOperationApprovalCommand extends PrototypeCommandContext {
+  readonly promotion: Omit<PrototypePromotionRequest, 'diff'>;
+  readonly operations: readonly WorkspaceOperation[];
+}
+
+const workspaceFailure = (error: WorkspaceError): PrototypeApplicationFailure => ({
+  success: false,
+  error: {
+    code:
+      error.code === 'STALE_BASE'
+        ? 'STALE_FINGERPRINT'
+        : error.code === 'TARGET_NOT_FOUND'
+          ? 'TARGET_NOT_FOUND'
+          : error.code === 'TARGET_EXISTS' ||
+              error.code === 'PATH_COLLISION' ||
+              error.code === 'CONFLICTING_OPERATIONS'
+            ? 'CONFLICT'
+            : 'INVALID_OPERATION',
+    message: error.path === '' ? error.message : `${error.path}: ${error.message}`,
+    workspaceCode: error.code,
+    path: error.path,
+  },
+});
+
+const isOperationApproval = (
+  input: PrototypePromotionCommand | PrototypeOperationApprovalCommand,
+): input is PrototypeOperationApprovalCommand =>
+  'operations' in input && input.operations !== undefined;
+
+/** Turns the command's files or operations into one validated batch; exactly one form is allowed. */
+const batchFor = (
+  input: PrototypePatchWorkingTreeCommand,
+  files: readonly CanonicalSourceFile[],
+): readonly WorkspaceOperation[] | PrototypeApplicationFailure => {
+  if ((input.files === undefined) === (input.operations === undefined))
+    return failure(
+      'INVALID_OPERATION',
+      'Prototype commands take exactly one of files or operations.',
+    );
+  if (input.operations !== undefined) {
+    const parsed = parseWorkspaceOperations(input.operations);
+    return parsed.ok ? parsed.value : workspaceFailure(parsed.error);
+  }
+  const current = new Map(files.map((file) => [file.path, file.content]));
+  const operations: WorkspaceOperation[] = [];
+  for (const { path, patch } of input.files ?? []) {
+    const before = current.get(path);
+    if (before === undefined)
+      return failure('INVALID_OPERATION', 'Prototype edit targets must be existing files.');
+    operations.push({ type: 'modify', path, baseSha256: sha256Text(before), content: patch });
+  }
+  return operations;
+};
+
+const sandboxEditsFor = (changes: readonly WorkspaceChange[]) =>
+  changes.map((change) => ({
+    path: change.path,
+    expectedSha256: change.before === null ? null : sha256Text(change.before),
+    content: change.after,
+  }));
 
 export interface PrototypeWorkspaceView {
   readonly sandboxSessionId: string;
@@ -198,6 +285,38 @@ const productSource = (
   };
 };
 
+type StringMap = Readonly<Record<string, string>>;
+const parseManifest = (
+  content: string,
+): {
+  readonly scripts: StringMap;
+  readonly dependencies: StringMap;
+  readonly devDependencies: StringMap;
+} | null => {
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const map = (candidate: unknown): StringMap | null => {
+    if (candidate === undefined) return {};
+    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate))
+      return null;
+    return Object.values(candidate).every((item) => typeof item === 'string')
+      ? (candidate as StringMap)
+      : null;
+  };
+  const scripts = map(record.scripts);
+  const dependencies = map(record.dependencies);
+  const devDependencies = map(record.devDependencies);
+  return scripts === null || dependencies === null || devDependencies === null
+    ? null
+    : { scripts, dependencies, devDependencies };
+};
+
 const updatedProduct = (
   artifact: ProductPrototypeArtifactV1,
   diff: SandboxWorkingTreeDiff,
@@ -210,6 +329,11 @@ const updatedProduct = (
       { ...file, path: normalizeSandboxPath(file.path) },
     ]),
   );
+  if (changes.get(artifact.source.entrypoint)?.content === null)
+    return failure(
+      'INVALID_OPERATION',
+      `The entrypoint ${artifact.source.entrypoint} cannot be deleted.`,
+    );
   const files: ProductSourceFileV1[] = artifact.source.files.flatMap((file) => {
     const change = changes.get(file.path);
     if (change === undefined) return [file];
@@ -217,25 +341,46 @@ const updatedProduct = (
       ? []
       : [{ ...file, content: change.content, origin: 'product-pal-approved' as const }];
   });
-  const languageForPath = (path: string): ProductSourceFileV1['language'] => {
-    if (path.endsWith('.tsx')) return 'tsx';
-    if (path.endsWith('.css')) return 'css';
-    if (path.endsWith('.html')) return 'html';
-    if (path.endsWith('.json')) return 'json';
-    if (path.endsWith('.md')) return 'markdown';
-    return 'typescript';
-  };
   for (const change of diff.files)
-    if (!artifact.source.files.some(({ path }) => path === change.path) && change.content !== null)
+    if (
+      !artifact.source.files.some(({ path }) => path === change.path) &&
+      change.content !== null
+    ) {
+      const language = workspaceLanguageFor(change.path);
       files.push({
         path: change.path,
-        language: languageForPath(change.path),
+        language: language.ok ? language.value : 'text',
         content: change.content,
         origin: 'product-pal-approved',
       });
+    }
+  // The package manifest is the authority for scripts and dependencies, so an approved
+  // package.json resynchronizes them rather than leaving the source model stale.
+  let scripts = artifact.source.scripts;
+  let dependencies = artifact.source.dependencies;
+  let devDependencies = artifact.source.devDependencies;
+  const manifest = changes.get('package.json');
+  if (manifest !== undefined) {
+    if (manifest.content === null)
+      return failure('INVALID_OPERATION', 'package.json cannot be deleted from the source.');
+    const parsed = parseManifest(manifest.content);
+    if (parsed === null)
+      return failure(
+        'INVALID_OPERATION',
+        'package.json must be valid JSON with string script and dependency maps.',
+      );
+    ({ scripts, dependencies, devDependencies } = parsed);
+  }
   const next = {
     ...artifact,
-    source: { ...artifact.source, revision: artifact.source.revision + 1, files },
+    source: {
+      ...artifact.source,
+      revision: artifact.source.revision + 1,
+      files,
+      scripts,
+      dependencies,
+      devDependencies,
+    },
   };
   const valid = validateProductPrototype(next, artifact.projectId);
   return valid.ok ? valid.value : failure('INVALID_OPERATION', valid.error.message);
@@ -277,22 +422,21 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<PrototypePatchWorkingTreeResult>> {
     const contextFailure = isBoundedContext(input);
     if (contextFailure !== null) return contextFailure;
-    if (input.files.length === 0 || input.files.length > 20)
+    const declared = input.operations ?? input.files ?? [];
+    if (declared.length === 0 || declared.length > WORKSPACE_LIMITS.maxOperations)
       return failure('INVALID_OPERATION', 'Prototype patch set is not bounded.');
     const prior = this.idempotency.get(replayKey(input, 'working'));
     if (prior !== undefined)
       return prior as PrototypeApplicationResult<PrototypePatchWorkingTreeResult>;
     return this.withWorkspace(input, async (workspace) => {
-      const canonicalByPath = new Map(workspace.files.map((file) => [file.path, file.content]));
-      const edits = input.files.map((candidate) => {
-        const before = canonicalByPath.get(candidate.path);
-        if (before === undefined) throw new Error('Prototype patch target does not exist.');
-        return {
-          path: candidate.path,
-          expectedSha256: sha256FileContent(before),
-          content: candidate.patch,
-        };
-      });
+      const batch = batchFor(input, workspace.files);
+      if (isFailure(batch)) return batch;
+      const applied = applyWorkspaceOperations(workspace.files, batch);
+      if (!applied.ok) return workspaceFailure(applied.error);
+      const changes = applied.value.changed;
+      if (changes.length === 0)
+        return failure('INVALID_OPERATION', 'The Prototype patch changes no source.');
+      const edits = sandboxEditsFor(changes);
       await this.execution.editWorkingTree({
         sandbox: workspace.sandbox,
         canonicalRevision: workspace.canonicalRevision,
@@ -311,7 +455,7 @@ export class PrototypeApplicationService {
         canonicalFiles: workspace.files,
         diff,
       });
-      const paths = new Set(edits.map((edit) => edit.path));
+      const paths = new Set(changes.map((change) => change.path));
       if (diff.files.length !== paths.size || diff.files.some((file) => !paths.has(file.path)))
         throw new Error('Sandbox diff contains an unrelated source change.');
       const result = this.success(workspace, {
@@ -391,41 +535,34 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult | { readonly changed: false }>> {
     const contextFailure = isBoundedContext(input) ?? userAuthority(input);
     if (contextFailure !== null) return contextFailure;
-    if (input.files.length === 0 || input.files.length > 20)
+    const declared = input.operations ?? input.files ?? [];
+    if (declared.length === 0 || declared.length > WORKSPACE_LIMITS.maxOperations)
       return failure('INVALID_OPERATION', 'Prototype patch set is not bounded.');
+    // A replay returns the first outcome, even though the revision has since moved on.
+    const replayed = this.idempotency.get(replayKey(input, 'canonical'));
+    if (replayed !== undefined)
+      return replayed as PrototypeApplicationResult<
+        PrototypePromotionResult | { readonly changed: false }
+      >;
     return this.withWorkspace<PrototypePromotionResult | { readonly changed: false }>(
       input,
       async (workspace) => {
         const prior = this.idempotency.get(replayKey(input, 'canonical'));
         if (prior !== undefined)
           return prior as PrototypeApplicationResult<PrototypePromotionResult>;
-        const canonicalByPath = new Map(workspace.files.map((file) => [file.path, file.content]));
-        const changes: SandboxWorkingTreeDiff['files'][number][] = [];
-        const seen = new Set<string>();
-        for (const { path, patch } of input.files) {
-          const before = canonicalByPath.get(path);
-          if (before === undefined || seen.has(path))
-            return failure(
-              'INVALID_OPERATION',
-              'Prototype edit targets must be distinct existing files.',
-            );
-          seen.add(path);
-          if (before !== patch)
-            changes.push({
-              path,
-              baseSha256: sha256FileContent(before),
-              currentSha256: sha256FileContent(patch),
-              content: patch,
-            });
-        }
+        const batch = batchFor(input, workspace.files);
+        if (isFailure(batch)) return batch;
+        const applied = applyWorkspaceOperations(workspace.files, batch);
+        if (!applied.ok) return workspaceFailure(applied.error);
+        if (applied.value.changed.length === 0)
+          return this.success(workspace, { changed: false as const });
         const diff: SandboxWorkingTreeDiff = {
           projectId: input.projectId,
           sandboxSessionId: workspace.sandbox.id,
           baseCanonicalRevision: workspace.canonicalRevision,
           baseWorkspaceFingerprint: workspace.workspaceFingerprint,
-          files: changes,
+          files: workspaceChangesToDiff(applied.value.changed),
         };
-        if (changes.length === 0) return this.success(workspace, { changed: false as const });
         return this.commitSourceDiff(input, workspace, diff);
       },
     );
@@ -438,6 +575,8 @@ export class PrototypeApplicationService {
     if (contextFailure !== null) return contextFailure;
     const prior = this.idempotency.get(replayKey(input, 'canonical'));
     if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
+    if (!input.promotion || !Array.isArray(input.promotion.diff?.files))
+      return failure('INVALID_OPERATION', 'The Prototype promotion is malformed.');
     return this.withProjectLock(input.projectId, async () => {
       const workspace = await this.loadWorkspace(input);
       if (isFailure(workspace)) return workspace;
@@ -464,6 +603,13 @@ export class PrototypeApplicationService {
    * approval does not need to recreate the sandbox session that originally produced it.
    */
   public async approvePrototypeDiff(
+    input: PrototypePromotionCommand | PrototypeOperationApprovalCommand,
+  ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
+    if (isOperationApproval(input)) return this.approveOperations(input);
+    return this.approveDiff(input);
+  }
+
+  private async approveDiff(
     input: PrototypePromotionCommand,
   ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
     const contextFailure = isBoundedContext(input) ?? userAuthority(input);
@@ -478,7 +624,7 @@ export class PrototypeApplicationService {
       !Array.isArray(promotion.diff.files) ||
       promotion.diff.sandboxSessionId !== promotion.sandboxSessionId ||
       promotion.diff.files.length < 1 ||
-      promotion.diff.files.length > 20 ||
+      promotion.diff.files.length > DIFF_ENTRY_LIMIT ||
       !Number.isSafeInteger(promotion.baseCanonicalRevision) ||
       !Number.isSafeInteger(promotion.baseWorkingRevision) ||
       typeof promotion.baseWorkspaceFingerprint !== 'string'
@@ -502,6 +648,56 @@ export class PrototypeApplicationService {
         sandboxSessionId: promotion.sandboxSessionId,
       };
       return this.commitSourceDiff(input, workspace, promotion.diff);
+    });
+  }
+
+  /** Approves a WorkspaceTree batch against the canonical base it was prepared from. */
+  private async approveOperations(
+    input: PrototypeOperationApprovalCommand,
+  ): Promise<PrototypeApplicationResult<PrototypePromotionResult>> {
+    const contextFailure = isBoundedContext(input) ?? userAuthority(input);
+    if (contextFailure !== null) return contextFailure;
+    const base = input.promotion;
+    if (
+      !base ||
+      typeof base.projectId !== 'string' ||
+      base.projectId !== input.projectId ||
+      typeof base.sandboxSessionId !== 'string' ||
+      base.sandboxSessionId.trim() === '' ||
+      !Number.isSafeInteger(base.baseCanonicalRevision) ||
+      !Number.isSafeInteger(base.baseWorkingRevision) ||
+      typeof base.baseWorkspaceFingerprint !== 'string'
+    )
+      return failure('INVALID_OPERATION', 'The approved Prototype operations are malformed.');
+    const parsed = parseWorkspaceOperations(input.operations);
+    if (!parsed.ok) return workspaceFailure(parsed.error);
+    const prior = this.idempotency.get(replayKey(input, 'canonical'));
+    if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
+    return this.withProjectLock(input.projectId, async () => {
+      const canonical = await this.loadCanonicalWorkspace(input);
+      if (isFailure(canonical)) return canonical;
+      if (
+        base.baseWorkingRevision !== canonical.workingRevision ||
+        base.baseCanonicalRevision !== canonical.canonicalRevision ||
+        base.baseWorkspaceFingerprint !== canonical.workspaceFingerprint
+      )
+        return failure('STALE_REVISION', 'Prototype operations target a stale source base.');
+      const applied = applyWorkspaceOperations(canonical.files, parsed.value);
+      if (!applied.ok) return workspaceFailure(applied.error);
+      if (applied.value.changed.length === 0)
+        return failure('INVALID_OPERATION', 'The Prototype operations change no source.');
+      const diff: SandboxWorkingTreeDiff = {
+        projectId: input.projectId,
+        sandboxSessionId: base.sandboxSessionId,
+        baseCanonicalRevision: canonical.canonicalRevision,
+        baseWorkspaceFingerprint: canonical.workspaceFingerprint,
+        files: workspaceChangesToDiff(applied.value.changed),
+      };
+      const workspace: PromotionWorkspace = {
+        ...canonical,
+        sandboxSessionId: base.sandboxSessionId,
+      };
+      return this.commitSourceDiff(input, workspace, diff);
     });
   }
 
