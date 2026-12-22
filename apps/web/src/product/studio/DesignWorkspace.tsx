@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   DESIGN_NODE_KINDS,
+  type DesignBindingV1,
   type DesignNodeKind,
   type DesignSceneNodeV1,
   type SystemComponentKind,
@@ -192,6 +193,30 @@ const ColorField = ({
       <input {...field} />
     </label>
   );
+};
+
+/** A plain description of what a node is connected to in the System data model. */
+const describeBinding = (binding: DesignBindingV1 | undefined): string => {
+  if (binding === undefined)
+    return 'Not bound to data. Product Pal can connect it to an entity from the accepted System.';
+  switch (binding.kind) {
+    case 'collection':
+      return 'A list of ' + binding.entity + ' rows.';
+    case 'form':
+      return binding.mode === 'create'
+        ? 'A form that creates a ' + binding.entity + '.'
+        : 'A form that edits a ' + binding.entity + '.';
+    case 'field':
+      return 'Shows or edits the field ' + binding.field + '.';
+    case 'detail':
+      return 'A read-only view of one ' + binding.entity + '.';
+    case 'metric':
+      return binding.op === 'count'
+        ? 'The number of ' + binding.entity + ' rows.'
+        : 'The ' + binding.op + ' of ' + binding.field + ' across ' + binding.entity + ' rows.';
+    case 'filter':
+      return 'Filters ' + binding.entity + ' rows by ' + binding.field + '.';
+  }
 };
 
 export const DesignWorkspace = ({
@@ -1189,6 +1214,12 @@ export const DesignWorkspace = ({
                         </span>
                       </label>
                     )}
+                  </section>
+                  <section className="inspector-group">
+                    <p className="overline">Data</p>
+                    <p className="inspector-note" data-testid="node-binding">
+                      {describeBinding(selected.binding)}
+                    </p>
                   </section>
                 </div>
                 {selected.kind !== 'Screen' && (

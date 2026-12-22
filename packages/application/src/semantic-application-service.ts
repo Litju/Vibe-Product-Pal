@@ -3,7 +3,15 @@ import {
   applyDesignSceneMutation,
   applySystemOperation,
   createDesignSceneArtifact,
+  buildFullstackSource,
+  createFullstackProductArtifact,
   createProductPrototypeArtifact,
+  deriveImplementationSpec,
+  reconcileGeneratedSource,
+  validateProductPrototype,
+  type ImplementationSpecV1,
+  type ReconciliationEntry,
+  dataModelFromSystemPayload,
   createSystemPayloadFromBrainstorm,
   currentAcceptedSnapshot,
   editArenaWorking,
@@ -16,6 +24,7 @@ import {
   sha256CanonicalJson,
   validateDesignScene,
   type Arena,
+  type DesignBindingV1,
   type DesignNodeKind,
   type DesignSceneNodeV1,
   type DesignSceneArtifactV1,
@@ -54,9 +63,11 @@ const designContextFromSystem = (
   readonly capabilitySummary?: string;
   readonly headline?: string;
   readonly primaryAction?: string;
+  readonly dataModel?: NonNullable<ReturnType<typeof dataModelFromSystemPayload>>;
 } => {
+  const dataModel = dataModelFromSystemPayload(acceptedSystem);
   const parsed = parseSystemPayload(acceptedSystem);
-  if (!parsed.ok) return {};
+  if (!parsed.ok) return dataModel === undefined ? {} : { dataModel };
   const decision = (id: string): string | undefined =>
     parsed.value.brainstormAuthority.acceptedDecisions.find((entry) => entry.id === id)?.value;
   const capability = parsed.value.capabilities[0];
@@ -70,6 +81,7 @@ const designContextFromSystem = (
     ...(capability === undefined
       ? {}
       : { capabilitySummary: capability.outcome, primaryAction: capability.name }),
+    ...(dataModel === undefined ? {} : { dataModel }),
   };
 };
 
@@ -218,6 +230,19 @@ export interface CreateDesignElementCommand extends SemanticCommandContext {
   readonly text?: string;
   readonly frame?: DesignFrameInput;
   readonly style?: DesignStyleInput;
+  /** Connects the element to an entity, field or metric of the accepted data model. */
+  readonly binding?: DesignBindingV1;
+  readonly action?: DesignSceneNodeV1['action'];
+}
+
+export interface RegenerateProductCommand extends SemanticCommandContext {
+  readonly arena: 'Product';
+}
+export interface ProductRegeneration {
+  readonly specFingerprint: string;
+  readonly entries: readonly ReconciliationEntry[];
+  /** Files both edited by hand and changed by the new contract. The edits were kept. */
+  readonly conflicts: readonly string[];
 }
 
 /** The arenas a person can start from an accepted predecessor. */
@@ -244,6 +269,7 @@ export interface PatchDesignElementChanges {
   readonly visible?: boolean;
   readonly style?: DesignStyleInput;
   readonly action?: DesignSceneNodeV1['action'];
+  readonly binding?: DesignBindingV1;
 }
 
 export interface PatchDesignElementCommand extends SemanticCommandContext {
@@ -554,6 +580,69 @@ const relationshipType = (
       (candidate) => lower.includes(candidate),
     ) ?? 'dependency'
   );
+};
+
+/**
+ * The implementation contract over the exact accepted snapshots.
+ *
+ * `null` means the accepted System stores no data, which keeps the frontend-only
+ * profile. An unchanged Design stays accepted when only the System changes; any
+ * entity it does not show yet still gets a generated screen and a reported gap.
+ */
+const acceptedImplementationSpec = (
+  project: ProductProject,
+  designSnapshotId: string,
+  design: DesignSceneArtifactV1,
+):
+  | { readonly ok: true; readonly value: ImplementationSpecV1 | null }
+  | { readonly ok: false; readonly message: string } => {
+  const accepted = currentAcceptedSnapshot(project, 'System');
+  const system = accepted === null ? null : parseSystemPayload(accepted.payload, project.projectId);
+  if (accepted === null || system === null || !system.ok) return { ok: true, value: null };
+  if ((system.value.dataModel?.entities.length ?? 0) === 0) return { ok: true, value: null };
+  return {
+    ok: true,
+    value: deriveImplementationSpec({
+      projectId: project.projectId,
+      brainstormSnapshotId: system.value.brainstormAuthority.snapshotId,
+      systemSnapshotId: accepted.id,
+      designSnapshotId,
+      system: system.value,
+      design,
+    }),
+  };
+};
+
+const acceptedDesignById = (
+  project: ProductProject,
+  snapshotId: string,
+): DesignSceneArtifactV1 | undefined => {
+  const snapshot = project.arenas.Design.acceptedSnapshots.find(({ id }) => id === snapshotId);
+  const parsed = snapshot === undefined ? null : validateDesignScene(snapshot.payload);
+  return parsed !== null && parsed.ok ? parsed.value : undefined;
+};
+
+/** What the generator produced last time, rebuilt from the stored contract. */
+const regeneratedBase = (project: ProductProject, previous: ImplementationSpecV1) => {
+  const design = acceptedDesignById(project, previous.upstream.designSnapshotId);
+  return design === undefined ? undefined : buildFullstackSource(previous, design).source;
+};
+
+const manifestFields = (content: string) => {
+  const parsed = JSON.parse(content) as Record<string, unknown>;
+  const strings = (value: unknown): Readonly<Record<string, string>> =>
+    isRecord(value)
+      ? Object.fromEntries(
+          Object.entries(value).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        )
+      : {};
+  return {
+    scripts: strings(parsed.scripts),
+    dependencies: strings(parsed.dependencies),
+    devDependencies: strings(parsed.devDependencies),
+  };
 };
 
 const acceptedExportPayload = (
@@ -1038,6 +1127,8 @@ export class SemanticApplicationService {
         height: numberValue(frame.height, 120),
         ...(command.name === undefined ? {} : { label: command.name }),
         ...(command.text === undefined ? {} : { text: command.text }),
+        ...(command.action === undefined ? {} : { action: command.action }),
+        ...(command.binding === undefined ? {} : { binding: command.binding }),
         ...stylePatch(command.style),
       };
       const mutation: DesignSceneMutation = { type: 'add-node', node };
@@ -1082,7 +1173,7 @@ export class SemanticApplicationService {
         'INVALID_OPERATION',
         `Accept ${predecessor} before starting ${arena}.`,
       );
-    const derived = this.derivedWorkingPayload(project.projectId, arena, accepted);
+    const derived = this.derivedWorkingPayload(project, arena, accepted);
     if (!derived.ok) return candidateFailure(derived.error.code, derived.error.message);
     const edited = editArenaWorking(
       project,
@@ -1103,7 +1194,7 @@ export class SemanticApplicationService {
 
   /** Derives one arena's opening working payload from its accepted upstream. */
   private derivedWorkingPayload(
-    projectId: string,
+    project: ProductProject,
     arena: StartableArena,
     accepted: { readonly id: string; readonly payload: JsonValue },
   ):
@@ -1112,6 +1203,7 @@ export class SemanticApplicationService {
         readonly ok: false;
         readonly error: { readonly code: 'INVALID_OPERATION'; readonly message: string };
       } {
+    const projectId = project.projectId;
     const invalid = (message: string) =>
       ({ ok: false, error: { code: 'INVALID_OPERATION' as const, message } }) as const;
     if (arena === 'System') {
@@ -1131,6 +1223,15 @@ export class SemanticApplicationService {
       };
     const design = validateDesignScene(accepted.payload, projectId);
     if (!design.ok) return invalid(design.error.message);
+    const spec = acceptedImplementationSpec(project, accepted.id, design.value);
+    if (!spec.ok) return invalid(spec.message);
+    if (spec.value !== null) {
+      const artifact = createFullstackProductArtifact(spec.value, design.value);
+      const valid = validateProductPrototype(artifact, projectId);
+      return valid.ok
+        ? { ok: true, value: artifact as unknown as JsonValue }
+        : invalid(valid.error.message);
+    }
     return {
       ok: true,
       value: createProductPrototypeArtifact(
@@ -1139,6 +1240,92 @@ export class SemanticApplicationService {
         design.value,
       ) as unknown as JsonValue,
     };
+  }
+
+  /**
+   * Rebuilds generated source after the accepted architecture or design changed.
+   *
+   * Files nobody edited follow the new contract. Edited files are kept exactly as
+   * they are, and any the new contract also changed are returned as conflicts for
+   * the person to review -- nothing is overwritten silently.
+   */
+  public async regenerateProduct(
+    command: RegenerateProductCommand,
+  ): Promise<SemanticMutationResult<ProductRegeneration>> {
+    return this.commitSemanticCommand(command, command.arena, command, (record) => {
+      const project = record.project;
+      const area = project.arenas.Product;
+      const working = validateProductPrototype(area.workingState?.payload, project.projectId);
+      if (!working.ok) return candidateFailure('INVALID_OPERATION', working.error.message);
+      const accepted = currentAcceptedSnapshot(project, 'Design');
+      if (accepted === null)
+        return candidateFailure('INVALID_OPERATION', 'Accept Design before regenerating the app.');
+      const design = validateDesignScene(accepted.payload, project.projectId);
+      if (!design.ok) return candidateFailure('INVALID_OPERATION', design.error.message);
+      const spec = acceptedImplementationSpec(project, accepted.id, design.value);
+      if (!spec.ok) return candidateFailure('INVALID_OPERATION', spec.message);
+      if (spec.value === null)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          'The accepted architecture has no data model, so there is no full-stack app to regenerate.',
+        );
+      const previous = working.value.implementation;
+      if (previous?.specFingerprint === spec.value.specFingerprint)
+        return candidateFailure('CONFLICT', 'The app already matches the accepted architecture.');
+      const next = createFullstackProductArtifact(spec.value, design.value);
+      const base =
+        previous === undefined
+          ? createProductPrototypeArtifact(
+              project.projectId,
+              working.value.upstreamDesignSnapshotId,
+              acceptedDesignById(project, working.value.upstreamDesignSnapshotId),
+            ).source
+          : regeneratedBase(project, previous);
+      if (base === undefined)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          'The design this app was generated from is no longer available, so edits cannot be told apart from generated code.',
+        );
+      const current = working.value.source;
+      const reconciled = reconcileGeneratedSource({
+        current: current?.files ?? [],
+        base: base.files,
+        next: next.source!.files,
+      });
+      const source = {
+        ...next.source!,
+        files: reconciled.files,
+        revision: (current?.revision ?? 0) + 1,
+      };
+      const manifest = reconciled.files.find(({ path }) => path === 'package.json');
+      const artifact = {
+        ...next,
+        source:
+          manifest === undefined ? source : { ...source, ...manifestFields(manifest.content) },
+      };
+      const valid = validateProductPrototype(artifact, project.projectId);
+      if (!valid.ok) return candidateFailure('INVALID_OPERATION', valid.error.message);
+      const edited = editArenaWorking(
+        project,
+        project.projectId,
+        'Product',
+        artifact as unknown as JsonValue,
+        command.expectedWorkingRevision,
+        workingOrigin,
+        this.options.now(),
+      );
+      if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
+      return {
+        ok: true,
+        project: edited.value.project,
+        changed: reconciled.entries.map(({ path, outcome }) => ({ id: path, summary: outcome })),
+        data: {
+          specFingerprint: spec.value.specFingerprint,
+          entries: reconciled.entries,
+          conflicts: reconciled.conflicts,
+        },
+      };
+    });
   }
 
   /** Adds a whole artboard, so a product can own more than one screen. */
@@ -1216,6 +1403,7 @@ export class SemanticApplicationService {
         ...(command.changes.opacity === undefined ? {} : { opacity: command.changes.opacity }),
         ...(command.changes.visible === undefined ? {} : { visible: command.changes.visible }),
         ...(command.changes.action === undefined ? {} : { action: command.changes.action }),
+        ...(command.changes.binding === undefined ? {} : { binding: command.changes.binding }),
         ...stylePatch(command.changes.style),
       };
       if (Object.keys(patch).length === 0)

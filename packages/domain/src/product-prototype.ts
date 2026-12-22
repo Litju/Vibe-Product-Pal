@@ -1,9 +1,20 @@
 import { isJsonValue, type JsonValue } from './model';
 import type { DesignSceneArtifactV1 } from './design-scene';
+import { isImplementationSpec, type ImplementationSpecV1 } from './implementation-spec';
+import { buildFullstackSource } from './fullstack/build';
 
 export interface ProductSourceFileV1 {
   readonly path: string;
-  readonly language: 'typescript' | 'tsx' | 'css' | 'html' | 'json' | 'markdown';
+  readonly language:
+    | 'typescript'
+    | 'tsx'
+    | 'css'
+    | 'html'
+    | 'json'
+    | 'markdown'
+    | 'sql'
+    | 'yaml'
+    | 'text';
   readonly content: string;
   readonly origin: 'materialized' | 'manual' | 'product-pal-approved';
 }
@@ -38,6 +49,8 @@ export interface ProductPrototypeArtifactV1 {
   readonly mockData: Readonly<Record<string, JsonValue>>;
   readonly capabilities: readonly string[];
   readonly source?: ProductSourceBundleV1;
+  /** The contract the source was generated from; absent on frontend-only V1 products. */
+  readonly implementation?: ImplementationSpecV1;
 }
 export interface ProductPrototypeError {
   readonly code:
@@ -69,7 +82,9 @@ const sourcePath = (value: unknown): value is string =>
   value.length <= 180 &&
   !value.startsWith('/') &&
   !value.includes('\\') &&
-  !value.split('/').includes('..');
+  !/^[A-Za-z]:/u.test(value) &&
+  !/[\u0000-\u001f\u007f]/u.test(value) &&
+  value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 const exactKeys = (value: Record<string, unknown>, allowed: readonly string[]): boolean =>
   Object.getOwnPropertySymbols(value).length === 0 &&
   Object.keys(value).every((name) => allowed.includes(name));
@@ -124,7 +139,9 @@ const validSource = (value: unknown): value is ProductSourceBundleV1 => {
       typeof file !== 'object' ||
       !sourcePath(file.path) ||
       paths.has(file.path) ||
-      !['typescript', 'tsx', 'css', 'html', 'json', 'markdown'].includes(file.language) ||
+      !['typescript', 'tsx', 'css', 'html', 'json', 'markdown', 'sql', 'yaml', 'text'].includes(
+        file.language,
+      ) ||
       !text(file.content) ||
       !['materialized', 'manual', 'product-pal-approved'].includes(file.origin)
     )
@@ -185,6 +202,25 @@ export const createProductPrototypeArtifact = (
     source: createProductSourceBundle(projectId, design),
   } as ProductPrototypeArtifactV1);
 export const createProductPrototypeFromDesign = createProductPrototypeArtifact;
+
+/** A Product whose source is the full-stack repository its accepted upstream describes. */
+export const createFullstackProductArtifact = (
+  spec: ImplementationSpecV1,
+  design: DesignSceneArtifactV1,
+): ProductPrototypeArtifactV1 => {
+  const built = buildFullstackSource(spec, design);
+  const shell = createProductPrototypeArtifact(
+    spec.projectId,
+    spec.upstream.designSnapshotId,
+    design,
+  );
+  return Object.freeze({
+    ...shell,
+    capabilities: Object.freeze([...shell.capabilities, 'http-api', 'database', 'migrations']),
+    source: built.source,
+    implementation: built.spec,
+  });
+};
 
 export const createProductSourceBundle = (
   projectId: string,
@@ -430,7 +466,10 @@ export const validateProductPrototype = (
     !isJsonValue(product.mockData) ||
     !Array.isArray(product.capabilities) ||
     !product.capabilities.every(text) ||
-    (product.source !== undefined && !validSource(product.source))
+    (product.source !== undefined && !validSource(product.source)) ||
+    (product.implementation !== undefined &&
+      (!isImplementationSpec(product.implementation) ||
+        product.implementation.projectId !== product.projectId))
   )
     return fail('INVALID_VALUE', '$', 'Product prototype identity and collections are invalid.');
   if (expectedProjectId !== undefined && product.projectId !== expectedProjectId)

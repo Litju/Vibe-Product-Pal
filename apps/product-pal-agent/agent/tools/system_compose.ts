@@ -17,6 +17,107 @@ const endpoint = z.object({
   name,
 });
 
+const identifier = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,39}$/)
+  .describe('snake_case, lowercase letters, digits and underscores, at most 40 characters.');
+
+const entityField = z.object({
+  name: identifier,
+  label: z.string().min(1).max(120),
+  type: z.enum(['text', 'integer', 'number', 'boolean', 'date', 'datetime', 'enum', 'reference']),
+  required: z.boolean(),
+  unique: z.boolean().optional().describe('True when no two rows may share this value.'),
+  values: z
+    .array(z.string().min(1).max(64))
+    .min(1)
+    .max(32)
+    .optional()
+    .describe('enum only: the allowed values, 1 to 32 distinct.'),
+  min: z.number().optional().describe('integer and number only: the smallest allowed value.'),
+  max: z.number().optional().describe('integer and number only: the largest allowed value.'),
+  maxLength: z
+    .number()
+    .int()
+    .min(1)
+    .max(10000)
+    .optional()
+    .describe('text only: the longest allowed string.'),
+  references: identifier
+    .optional()
+    .describe('reference only: the name (not plural) of the entity this field points to.'),
+  onDelete: z
+    .enum(['restrict', 'cascade'])
+    .optional()
+    .describe('reference only: restrict (default) refuses to delete a referenced row; cascade deletes the children.'),
+  defaultValue: z
+    .union([z.string(), z.number(), z.boolean()])
+    .optional()
+    .describe('The value used when a create omits this field. Not allowed on reference fields.'),
+});
+
+const entityInvariant = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('unique-together'),
+    id: identifier,
+    message: boundedText.describe('The sentence shown when the rule fails.'),
+    fields: z.array(identifier).min(2).max(8),
+  }),
+  z.object({
+    kind: z.literal('ordered'),
+    id: identifier,
+    message: boundedText,
+    left: identifier.describe('Must be strictly before/less than right. Same orderable type as right.'),
+    right: identifier,
+  }),
+  z.object({
+    kind: z.literal('no-overlap'),
+    id: identifier,
+    message: boundedText,
+    start: identifier.describe('Start of a half-open [start, end) range. Date, datetime, integer or number.'),
+    end: identifier,
+    scope: z
+      .array(identifier)
+      .max(4)
+      .describe('Fields whose values must match for two rows to collide, for example the room. [] for the whole table.'),
+    ignoreWhen: z
+      .object({ field: identifier, values: z.array(z.string().min(1)).min(1) })
+      .optional()
+      .describe('Rows whose enum field holds one of these values do not occupy the range, for example cancelled bookings.'),
+  }),
+  z.object({
+    kind: z.literal('transitions'),
+    id: identifier,
+    message: boundedText,
+    field: identifier.describe('An enum field.'),
+    initial: z.string().min(1).describe('The value a new row starts at.'),
+    allowed: z
+      .array(z.object({ from: z.string().min(1), to: z.string().min(1) }))
+      .min(1)
+      .max(64)
+      .describe('The only moves an update may make.'),
+  }),
+]);
+
+const dataModelEntity = z.object({
+  name: identifier.describe('Singular snake_case entity name, for example booking.'),
+  plural: identifier.describe('Plural snake_case name used for the table and URL, for example bookings.'),
+  label: boundedText,
+  description: boundedText,
+  fields: z.array(entityField).min(1).max(32),
+  operations: z
+    .array(z.enum(['list', 'read', 'create', 'update', 'delete']))
+    .min(1)
+    .describe('The API operations this entity exposes.'),
+  invariants: z.array(entityInvariant).max(12).describe('Business rules the server enforces. Use [] when there are none.'),
+  seed: z
+    .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])))
+    .max(20)
+    .optional()
+    .describe('Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row.'),
+  traceIds: trace,
+});
+
 export default defineTool({
   description:
     'ACTIVE SYSTEM ARCHITECTURE REQUEST: call this tool when the active arena is System and the user asks for an architecture proposal. Derive it from the accepted Brainstorm brief. Elements are referred to by name; VibeProductPal assigns all identifiers. This produces a proposal for the user to inspect and apply — it does not change the project by itself. Compose an architecture that fits THIS product; never reuse a generic template.',
@@ -178,6 +279,19 @@ export default defineTool({
       )
       .max(24)
       .optional(),
+    dataModel: z
+      .object({
+        entities: z
+          .array(dataModelEntity)
+          .max(16)
+          .describe(
+            'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
+          ),
+      })
+      .optional()
+      .describe(
+        'The executable data model. Entities, fields and invariants become a generated backend with a real database. Every field name, entity name and rule is data here, not prose.',
+      ),
   }),
   execute: (input, ctx) => executeSemanticTool('system_compose', input, ctx),
 });

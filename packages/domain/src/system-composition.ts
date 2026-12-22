@@ -17,6 +17,7 @@ import {
   type SystemStateModel,
   SYSTEM_COMPONENT_KINDS,
 } from './system';
+import { parseSystemDataModel, type SystemDataModel, type SystemEntity } from './system-data-model';
 
 /**
  * A proposed architecture, as authored by Product Pal.
@@ -38,6 +39,19 @@ export interface SystemArchitectureDraft {
   readonly stateModels?: readonly DraftStateModel[];
   readonly constraints?: readonly DraftConstraint[];
   readonly failureModes?: readonly DraftFailureMode[];
+  /**
+   * The executable model. Replaces any previous model; omitting it leaves the System
+   * without one, exactly as composing a new architecture replaces everything else.
+   */
+  readonly dataModel?: DraftDataModel;
+}
+
+/** A model entity as authored: traces are named `traceIds` and verified against the accepted decisions. */
+export type DraftDataEntity = Omit<SystemEntity, 'brainstormRefs'> & {
+  readonly traceIds?: readonly string[];
+};
+export interface DraftDataModel {
+  readonly entities: readonly DraftDataEntity[];
 }
 
 interface DraftBase {
@@ -533,9 +547,16 @@ export const composeSystemArchitecture = (
       ].join(', ')}.`,
     );
 
+  // Replaces the previous model rather than merging with it: a data model is part of the
+  // architecture it was composed for, so an omitted one must not survive a recomposition.
+  const { dataModel: _previousModel, ...carried } = payload;
+  void _previousModel;
+  const model = composeDataModel(draft.dataModel, acceptedIds);
+  if (!model.ok) return model;
+
   return parseSystemPayload(
     {
-      ...payload,
+      ...carried,
       actors,
       responsibilities,
       capabilities,
@@ -546,7 +567,44 @@ export const composeSystemArchitecture = (
       stateModels,
       constraints,
       failureModes,
+      ...(model.value === undefined ? {} : { dataModel: model.value }),
     },
     projectId,
   );
+};
+
+const composeDataModel = (
+  draft: DraftDataModel | undefined,
+  acceptedIds: ReadonlySet<string>,
+): SystemResult<SystemDataModel | undefined> => {
+  if (draft === undefined) return { ok: true, value: undefined };
+  if (
+    draft === null ||
+    typeof draft !== 'object' ||
+    !Array.isArray((draft as DraftDataModel).entities)
+  )
+    return fail(
+      'INVALID_SYSTEM_OPERATION',
+      'dataModel must be an object with an "entities" array.',
+    );
+  const entities: SystemEntity[] = [];
+  for (const [index, entry] of draft.entities.entries()) {
+    const at = `dataModel.entities[${index}]`;
+    if (entry === null || typeof entry !== 'object')
+      return fail('INVALID_SYSTEM_OPERATION', `${at} must be an object.`);
+    const { traceIds, ...rest } = entry;
+    if (traceIds !== undefined && !Array.isArray(traceIds))
+      return fail('INVALID_SYSTEM_OPERATION', `${at}.traceIds must be a list of decision ids.`);
+    const unknown = (traceIds ?? []).filter((id) => !acceptedIds.has(id));
+    if (unknown.length > 0)
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        `Entity "${String(rest.name)}" traces decisions that the accepted Brainstorm Snapshot does not contain: ${unknown.join(', ')}.`,
+      );
+    entities.push({ ...rest, brainstormRefs: [...(traceIds ?? [])] } as SystemEntity);
+  }
+  const parsed = parseSystemDataModel({ entities });
+  if (!parsed.ok)
+    return fail('INVALID_SYSTEM_OPERATION', `dataModel ${parsed.path}: ${parsed.message}`);
+  return { ok: true, value: parsed.value };
 };

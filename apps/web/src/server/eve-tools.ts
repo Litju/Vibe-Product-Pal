@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
 import {
   ARENAS,
+  parseWorkspaceOperations,
   sha256CanonicalJson,
   successorArena,
   systemPayloadForAcceptedBrief,
@@ -451,6 +452,8 @@ const runTool = async (
         ...(typeof input.text === 'string' ? { text: input.text } : {}),
         ...(isRecord(input.frame) ? { frame: input.frame as never } : {}),
         ...(isRecord(input.style) ? { style: input.style as never } : {}),
+        ...(isRecord(input.binding) ? { binding: input.binding as never } : {}),
+        ...(isRecord(input.action) ? { action: input.action as never } : {}),
       }),
       'Design',
     );
@@ -529,6 +532,24 @@ const runTool = async (
         });
       return applyMutation(
         prototypeApplicationService.inspectPrototype({ ...prototypeContext, request }),
+        'Product',
+      );
+    }
+    if (toolName === 'prototype_patch' && Array.isArray(input.operations)) {
+      const parsed = parseWorkspaceOperations(input.operations);
+      if (!parsed.ok)
+        return failed({
+          success: false,
+          error: {
+            code: parsed.error.code,
+            message: `${parsed.error.path === '' ? '' : `${parsed.error.path}: `}${parsed.error.message}`,
+          },
+        });
+      return applyMutation(
+        prototypeApplicationService.patchPrototypeWorkingTree({
+          ...prototypeContext,
+          operations: parsed.value,
+        }),
         'Product',
       );
     }

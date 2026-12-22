@@ -18,3 +18,31 @@ export const safeStyle = z.strictObject({
   locked: z.boolean().optional(),
   visible: z.boolean().optional(),
 });
+
+const bindingName = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
+
+/**
+ * Connects a Design node to the accepted data model. Names are snake_case
+ * entity and field names from the System; an unknown name is reported as a gap
+ * when the app is generated, not rejected here.
+ */
+export const designBinding = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('collection'), entity: bindingName }),
+  z.strictObject({ kind: z.literal('form'), entity: bindingName, mode: z.enum(['create', 'edit']) }),
+  z.strictObject({ kind: z.literal('field'), field: bindingName }),
+  z.strictObject({ kind: z.literal('detail'), entity: bindingName }),
+  z.strictObject({
+    kind: z.literal('metric'),
+    entity: bindingName,
+    op: z.enum(['count', 'sum', 'avg']),
+    field: bindingName.optional(),
+  }),
+  z.strictObject({ kind: z.literal('filter'), entity: bindingName, field: bindingName }),
+]);
+
+export const designAction = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('navigate'), targetScreenId: id }),
+  z.object({ type: z.literal('setState'), key: id, value: z.json() }),
+  z.object({ type: z.literal('submitInput'), key: id }),
+  z.object({ type: z.literal('noop') }),
+]);

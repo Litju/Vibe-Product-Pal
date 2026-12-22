@@ -1,0 +1,121 @@
+# Verification of generated fullstack repositories
+
+This describes how a generated `fullstack-hono-pglite.v1` repository is checked,
+and what a passing result does and does not prove. The contract the generator
+must meet is [GENERATED_FULLSTACK_PROFILE.md](GENERATED_FULLSTACK_PROFILE.md).
+
+## Two independent checks
+
+1. **Generated tests** (`packages/domain/src/fullstack/tests*.ts`). The generator
+   emits `tests/api.test.ts`, `tests/persistence.test.ts` and `tests/ui.test.tsx`,
+   with one test per acceptance predicate. Every test title starts with the
+   predicate id in brackets, for example `[p-booking-no-overlap] ...`, so a report
+   can trace each predicate to the test that exercised it. The tests run through
+   `createApp(db).request(...)` against a fresh PGlite directory per test.
+2. **External qualifier** (`scripts/qualify-generated-repository.mjs`). It takes an
+   exported folder and treats it as a black box. It copies the folder to a fresh
+   temp directory, runs with a scrubbed environment (no `VPP_*`, `DATABASE_URL`,
+   `OPENCODE_*` or token variables), installs with `pnpm install --frozen-lockfile
+--ignore-scripts`, runs the repository's own checks, then drives the served app
+   over HTTP and in headless Chrome. It shares no assertion code with the generated
+   tests. Its sample values, status expectations and browser steps are written
+   separately.
+
+The qualifier discovers the API from the served `/api/openapi.json` and the spec's
+data model. Browser steps find form controls by their visible labels and links by
+their text.
+
+## Report model
+
+`packages/domain/src/verification.ts` defines `VerificationReport` with one
+`VerificationCheck` per kind: `install`, `typecheck`, `build`, `unit`, `api`,
+`persistence`, `ui`, `clean-room`. Each check has a status of `passed`, `failed`,
+`not-run`, `unsupported` or `invalid`, plus its command, exit code, duration, the
+source and spec fingerprints it was produced against, and a redacted output tail.
+
+- `summarizePredicates(spec, vitestJson)` maps each predicate to `passed`,
+  `failed` or `not-covered`. A predicate with no test is never passed. If the test
+  file that should carry it failed to load, the predicate is `invalid`. Skipped,
+  pending or todo tests do not count.
+- `isStale(report, sourceFingerprint, specFingerprint)` is true when either
+  fingerprint, at report or check level, no longer matches.
+- `verdict(report)` returns `verified` only when every applicable check passed,
+  there is at least one check, and every predicate passed. A passing scaffold does
+  not make a product verified.
+
+## Running the qualifier
+
+```sh
+node scripts/qualify-generated-repository.mjs <folder> \
+  --spec <spec.json> [--postgres] [--json out.json] [--pnpm <path to pnpm.cjs>]
+```
+
+- The folder must not contain `node_modules`, `.git`, `data/` or `.env`, and must
+  not contain symlinks. A `.vpp/SHA256SUMS.txt` manifest is verified when present.
+- `--spec` accepts a full `ImplementationSpecV1` or a bare `SystemDataModel`.
+  Without a spec, only the health, OpenAPI, unknown-path, restart and browser load
+  checks run; entity checks are recorded as `not-run`.
+- `CHROME_PATH` selects the browser. Otherwise a standard Chrome or Edge install is
+  used.
+- `--postgres` repeats the API checks against a disposable `postgres:18.7-alpine`
+  container named `vpp-qualify-<random>`, on a random loopback port with a
+  throwaway password. It also runs a parallel-overlap race: four concurrent
+  overlapping bookings must produce exactly one `201` and three `409`. The
+  container is removed in a `finally`, and removal is verified.
+
+Every step is a receipt with its command, exit code, duration and status. A step
+whose prerequisite did not pass is `not-run`, never `failed`. The process exits 0
+only when every receipt passed.
+
+## Mutation controls
+
+`scripts/qualify/mutation-controls.mjs` applies named defects to a clean export of a
+known-good repository. Each mutation must match its anchor exactly once in the
+source, and the mutant must typecheck. Otherwise the mutant is `invalid` and never
+counted as killed. Each valid mutant is judged twice: by the generated suite, and by
+the qualifier. The qualifier counts as having killed a mutant only when a failing
+receipt is a black-box step (API, persistence, browser, restart), not one of the
+repository's own static checks.
+
+```sh
+node scripts/qualify/mutation-controls.mjs --repo <clean export> --spec <spec.json> \
+  --deps <dir containing node_modules> --pnpm <path to pnpm.cjs> [--only <name>] [--json out.json]
+```
+
+The known-good repository is also judged, as a baseline. It must not be killed.
+
+## What a pass does not prove
+
+- PGlite is one exclusive connection. A pass proves a single-process app. The
+  `--postgres` run is the only evidence for concurrency, and it covers one race
+  shape.
+- Authentication, roles and tenancy are not generated. The qualifier does not
+  test them.
+- The browser checks cover one headless Chrome, three widths, and axe-core's
+  serious and critical rules. They do not prove visual design or every accessible
+  name.
+- Predicates of kinds `ui-navigation` and `ui-form-submit` have no generated test.
+  The qualifier exercises them, but its evidence is not yet mapped back to
+  predicate ids, so `verdict` reports them as not covered.
+- The qualifier's sample values are simple. An invariant that only fails for
+  unusual data can pass.
+- The process check confirms the server's port is released and its pid is gone. It
+  does not enumerate every descendant process.
+
+## Contract points the profile leaves open
+
+These were found by running the generated output. Each needs a decision in the
+profile.
+
+- `runMigrations` and `openDatabase`: the profile does not fix the signature of
+  `runMigrations`. Generated server code takes the opened handle, and
+  `createApp` takes the database. The generated test helper now passes the handle.
+- `limit` above 200: "at most 200" does not say whether the server clamps or
+  refuses. The qualifier accepts either, and generated output currently refuses
+  with `422`.
+- Screen routes: the profile does not say what route an entity's screen uses or what
+  it must render, so the generated UI test assumes `/<plural>` and that the screen
+  requests `/api/<plural>`.
+- The PostgreSQL driver for `DATABASE_URL` is not pinned in the profile list.
+- Generated `tsconfig.json` uses `NodeNext`, which requires explicit extensions on
+  relative imports. The generated client does not follow that rule.
