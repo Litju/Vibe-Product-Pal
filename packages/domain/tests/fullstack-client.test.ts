@@ -269,4 +269,15 @@ describe('contrast correction', () => {
     const white = { r: 255, g: 255, b: 255 };
     expect(ensureContrast({ r: 0, g: 0, b: 0 }, white, 4.5)).toEqual({ r: 0, g: 0, b: 0 });
   });
+
+  it('never gives a form heading the id of one of its fields', () => {
+    const files = generateClientFiles(spec(model), design());
+    const forms = files.filter((file) => file.path.startsWith('src/entities/'));
+    expect(forms.length).toBeGreaterThan(0);
+    for (const form of forms) {
+      // Field ids are uid + '-' + a snake_case name, which can never start with a dash.
+      expect(form.content).toContain("<h2 id={uid + '--heading'}>");
+      expect(form.content).not.toMatch(/<h2 id=\{uid \+ '-[a-z]/u);
+    }
+  });
 });
