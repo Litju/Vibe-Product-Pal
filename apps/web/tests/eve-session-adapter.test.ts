@@ -138,6 +138,64 @@ describe('browser Eve session adapter', () => {
     expect(order).toEqual(['bind', 'send', 'bind', 'send']);
   });
 
+  it('says when the token allowance is used up, and starts fresh on the next message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{}', { status: 200 })),
+    );
+    const limited = {
+      [Symbol.asyncIterator]: async function* () {
+        yield { type: 'turn.started', data: { turnId: 'turn-1' }, meta: { id: 'a' } };
+        yield {
+          type: 'input.requested',
+          data: { turnId: 'turn-1', requests: [{ kind: 'session-limit', requestId: 'r' }] },
+          meta: { id: 'b' },
+        };
+        yield { type: 'session.waiting', data: {}, meta: { id: 'c' } };
+      },
+    };
+    let created = 0;
+    const create = vi.fn(async () => {
+      created += 1;
+      const session = created;
+      return {
+        response: turnEvents('bootstrap'),
+        session: {
+          state: { sessionId: `wrun-${session}` },
+          send: async () => (session === 1 ? limited : turnEvents('turn-2')),
+        },
+      };
+    });
+    const adapter = new BrowserEveProductPalSessionAdapter({
+      health: async () => ({ ok: true }),
+      sessions: { create, attach: vi.fn() },
+    } as never);
+    const opened = await adapter.openOrResumeSession({ projectId: 'p-1', requestId: 'open' });
+    let text = '';
+    const types: string[] = [];
+    adapter.subscribe({ projectId: 'p-1', sessionId: opened.sessionId }, (event) => {
+      types.push(event.type);
+      if (event.type === 'text.delta') text += event.delta;
+    });
+    const input = {
+      projectId: 'p-1',
+      sessionId: opened.sessionId,
+      arena: 'Product' as const,
+      expectedWorkingRevision: 1,
+      message: 'Add a count',
+      idempotencyKey: 'one',
+      requestId: 'one',
+      messageId: 'one',
+    };
+    await adapter.startTurn(input);
+    await vi.waitFor(() => expect(types).toContain('turn.completed'));
+    expect(text).toContain('length limit');
+    await expect(
+      adapter.startTurn({ ...input, idempotencyKey: 'two', requestId: 'two', messageId: 'two' }),
+    ).resolves.toMatchObject({ turnId: 'turn-2' });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it('does not send the user turn at the initial bootstrap waiting snapshot', async () => {
     vi.stubGlobal(
       'fetch',

@@ -39,15 +39,35 @@ const model: SystemDataModel = {
       label: 'Loan',
       description: 'A tool someone borrowed.',
       fields: [
-        { name: 'shelf_id', label: 'Shelf', type: 'reference', required: true, references: 'shelf', onDelete: 'restrict' },
+        {
+          name: 'shelf_id',
+          label: 'Shelf',
+          type: 'reference',
+          required: true,
+          references: 'shelf',
+          onDelete: 'restrict',
+        },
         { name: 'borrower', label: 'Borrower', type: 'text', required: true, maxLength: 60 },
         { name: 'from_day', label: 'From', type: 'date', required: true },
         { name: 'until_day', label: 'Until', type: 'date', required: true },
       ],
       operations: ['list', 'read', 'create', 'update', 'delete'],
       invariants: [
-        { kind: 'ordered', id: 'span', left: 'from_day', right: 'until_day', message: 'Return comes after pickup.' },
-        { kind: 'no-overlap', id: 'free', start: 'from_day', end: 'until_day', scope: ['shelf_id'], message: 'Already lent then.' },
+        {
+          kind: 'ordered',
+          id: 'span',
+          left: 'from_day',
+          right: 'until_day',
+          message: 'Return comes after pickup.',
+        },
+        {
+          kind: 'no-overlap',
+          id: 'free',
+          start: 'from_day',
+          end: 'until_day',
+          scope: ['shelf_id'],
+          message: 'Already lent then.',
+        },
       ],
       brainstormRefs: ['core-use-cases'],
     },
@@ -67,8 +87,20 @@ const repository = () => {
     dependencySnapshotIds: [],
     payload: {
       decisions: [
-        { id: 'product-direction', label: 'Direction', value: 'Toolshed lends tools.', status: 'Confirmed', lineage: [] },
-        { id: 'core-use-cases', label: 'Use cases', value: 'Lend and return tools.', status: 'Confirmed', lineage: [] },
+        {
+          id: 'product-direction',
+          label: 'Direction',
+          value: 'Toolshed lends tools.',
+          status: 'Confirmed',
+          lineage: [],
+        },
+        {
+          id: 'core-use-cases',
+          label: 'Use cases',
+          value: 'Lend and return tools.',
+          status: 'Confirmed',
+          lineage: [],
+        },
       ],
       directions: [],
       unresolvedItems: [],
@@ -76,7 +108,10 @@ const repository = () => {
     },
   });
   if (!system.ok) throw new Error(system.error.message);
-  const design = createDesignSceneArtifact(projectId, 's-1', { productName: 'Toolshed', dataModel: model });
+  const design = createDesignSceneArtifact(projectId, 's-1', {
+    productName: 'Toolshed',
+    dataModel: model,
+  });
   const artifact = createFullstackProductArtifact(
     deriveImplementationSpec({
       projectId,
@@ -98,41 +133,64 @@ afterAll(async () => {
   if (enabled && sandbox !== undefined) await port.destroy(sandbox);
 }, 120_000);
 
-describe.skipIf(!enabled)('a generated full-stack app in the container sandbox', { timeout: 900_000 }, () => {
-  it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
-    const files = repository();
-    const binding = { canonicalRevision: 1, workspaceFingerprint: workspaceFingerprintFor(files) };
-    sandbox = await port.ensurePrototypeSession({ projectId: 'container-fullstack', sessionId: randomUUID() });
-    await port.syncCanonicalWorkspace({ sandbox, projectId: 'container-fullstack', ...binding, files });
-    for (const task of ['install_dependencies', 'typecheck', 'test', 'build'] as const) {
-      const result = await port.executeTask({ sandbox, ...binding, task: { task } });
-      expect(result.ok, `${task}\n${result.output.slice(-2500)}`).toBe(true);
-    }
-    // Running the checks must not look like a source change waiting for approval.
-    expect((await port.extractWorkingTreeDiff({ sandbox, ...binding })).files).toEqual([]);
-
-    const started = await port.preview({ sandbox, ...binding, action: 'start' });
-    const call = async (method: string, path: string, body?: unknown) => {
-      const response = await fetch(`${started.url}${path}`, {
-        method,
-        headers: { 'content-type': 'application/json' },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+describe.skipIf(!enabled)(
+  'a generated full-stack app in the container sandbox',
+  { timeout: 900_000 },
+  () => {
+    it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
+      const files = repository();
+      const binding = {
+        canonicalRevision: 1,
+        workspaceFingerprint: workspaceFingerprintFor(files),
+      };
+      sandbox = await port.ensurePrototypeSession({
+        projectId: 'container-fullstack',
+        sessionId: randomUUID(),
       });
-      const parsed = response.status === 204 ? {} : await response.json();
-      return { status: response.status, body: parsed as Record<string, unknown> };
-    };
-    const shelf = await call('POST', '/api/shelves', { name: 'Drills' });
-    expect(shelf.status).toBe(201);
-    const loan = { shelf_id: shelf.body.id, borrower: 'Sam', from_day: '2027-01-04', until_day: '2027-01-08' };
-    expect((await call('POST', '/api/loans', loan)).status).toBe(201);
-    expect((await call('POST', '/api/loans', { ...loan, borrower: 'Ari' })).status).toBe(409);
-    expect((await call('DELETE', `/api/shelves/${shelf.body.id}`)).status).toBe(409);
-    const page = await fetch(`${started.url}/`);
-    expect(page.headers.get('content-type')).toContain('text/html');
+      await port.syncCanonicalWorkspace({
+        sandbox,
+        projectId: 'container-fullstack',
+        ...binding,
+        files,
+      });
+      for (const task of ['install_dependencies', 'typecheck', 'test', 'build'] as const) {
+        const result = await port.executeTask({ sandbox, ...binding, task: { task } });
+        expect(result.ok, `${task}\n${result.output.slice(-2500)}`).toBe(true);
+      }
+      // Running the checks must not look like a source change waiting for approval.
+      expect((await port.extractWorkingTreeDiff({ sandbox, ...binding })).files).toEqual([]);
 
-    const restarted = await port.preview({ sandbox, ...binding, action: 'restart' });
-    const after = (await (await fetch(`${restarted.url}/api/loans`)).json()) as { total: number; items: unknown[] };
-    expect(after.total).toBe(1);
-    expect(after.items).toEqual([expect.objectContaining({ borrower: 'Sam' })]);
-  });
-});
+      const started = await port.preview({ sandbox, ...binding, action: 'start' });
+      const call = async (method: string, path: string, body?: unknown) => {
+        const response = await fetch(`${started.url}${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        const parsed = response.status === 204 ? {} : await response.json();
+        return { status: response.status, body: parsed as Record<string, unknown> };
+      };
+      const shelf = await call('POST', '/api/shelves', { name: 'Drills' });
+      expect(shelf.status).toBe(201);
+      const loan = {
+        shelf_id: shelf.body.id,
+        borrower: 'Sam',
+        from_day: '2027-01-04',
+        until_day: '2027-01-08',
+      };
+      expect((await call('POST', '/api/loans', loan)).status).toBe(201);
+      expect((await call('POST', '/api/loans', { ...loan, borrower: 'Ari' })).status).toBe(409);
+      expect((await call('DELETE', `/api/shelves/${shelf.body.id}`)).status).toBe(409);
+      const page = await fetch(`${started.url}/`);
+      expect(page.headers.get('content-type')).toContain('text/html');
+
+      const restarted = await port.preview({ sandbox, ...binding, action: 'restart' });
+      const after = (await (await fetch(`${restarted.url}/api/loans`)).json()) as {
+        total: number;
+        items: unknown[];
+      };
+      expect(after.total).toBe(1);
+      expect(after.items).toEqual([expect.objectContaining({ borrower: 'Sam' })]);
+    });
+  },
+);

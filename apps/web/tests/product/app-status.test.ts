@@ -34,7 +34,14 @@ const model = {
       fields: [
         { name: 'room_id', label: 'Room', type: 'reference', required: true, references: 'room' },
         { name: 'seats', label: 'Seats', type: 'integer', required: true, min: 1, max: 10 },
-        { name: 'status', label: 'Status', type: 'enum', required: true, values: ['open', 'closed'], defaultValue: 'open' },
+        {
+          name: 'status',
+          label: 'Status',
+          type: 'enum',
+          required: true,
+          values: ['open', 'closed'],
+          defaultValue: 'open',
+        },
       ],
       invariants: [
         {
@@ -59,14 +66,23 @@ const model = {
 
 describe('app profile detection', () => {
   it('reads the full-stack profile from the spec, or from package.json when the spec has none', () => {
-    expect(isFullStackProduct({ implementation: { profile: FULLSTACK_PROFILE } } as never)).toBe(true);
-    const manifest = { path: 'package.json', content: JSON.stringify({ vpp: { profile: FULLSTACK_PROFILE } }) };
+    expect(isFullStackProduct({ implementation: { profile: FULLSTACK_PROFILE } } as never)).toBe(
+      true,
+    );
+    const manifest = {
+      path: 'package.json',
+      content: JSON.stringify({ vpp: { profile: FULLSTACK_PROFILE } }),
+    };
     expect(isFullStackProduct({ source: { files: [manifest] } } as never)).toBe(true);
   });
 
   it('treats a V1 product, an unreadable manifest, and no artifact as not full-stack', () => {
-    expect(isFullStackProduct({ implementation: undefined, source: { files: [] } } as never)).toBe(false);
-    expect(isFullStackProduct({ source: { files: [{ path: 'package.json', content: '{' }] } } as never)).toBe(false);
+    expect(isFullStackProduct({ implementation: undefined, source: { files: [] } } as never)).toBe(
+      false,
+    );
+    expect(
+      isFullStackProduct({ source: { files: [{ path: 'package.json', content: '{' }] } } as never),
+    ).toBe(false);
     expect(isFullStackProduct(null)).toBe(false);
   });
 });
@@ -96,7 +112,11 @@ describe('preview address', () => {
 
 describe('plan status', () => {
   const implementation = {
-    upstream: { brainstormSnapshotId: 'b', systemSnapshotId: 'system-1', designSnapshotId: 'design-1' },
+    upstream: {
+      brainstormSnapshotId: 'b',
+      systemSnapshotId: 'system-1',
+      designSnapshotId: 'design-1',
+    },
   } as never;
 
   it('is behind when the accepted System or Design moved on, and names which', () => {
@@ -130,12 +150,9 @@ describe('checks', () => {
       'test',
       'build',
     ]);
-    expect(checkPlanFor('app', ['package.json', 'pnpm-lock.yaml']).steps.map((step) => step.task)).toEqual([
-      'install_dependencies',
-      'typecheck',
-      'test',
-      'build',
-    ]);
+    expect(
+      checkPlanFor('app', ['package.json', 'pnpm-lock.yaml']).steps.map((step) => step.task),
+    ).toEqual(['install_dependencies', 'typecheck', 'test', 'build']);
   });
 
   it('keeps the V1 steps and says only that types were checked', () => {
@@ -160,9 +177,15 @@ describe('checks', () => {
 
 describe('data model in plain words', () => {
   it('describes a field by its type, its requirement and its limits', () => {
-    expect(describeField(model.entities[0]!.fields[0]!, model)).toBe('Name: text, required, up to 60 characters.');
-    expect(describeField(model.entities[1]!.fields[1]!, model)).toBe('Seats: whole number, required, from 1 to 10.');
-    expect(describeField(model.entities[1]!.fields[0]!, model)).toBe('Room: an item from Room, required.');
+    expect(describeField(model.entities[0]!.fields[0]!, model)).toBe(
+      'Name: text, required, up to 60 characters.',
+    );
+    expect(describeField(model.entities[1]!.fields[1]!, model)).toBe(
+      'Seats: whole number, required, from 1 to 10.',
+    );
+    expect(describeField(model.entities[1]!.fields[0]!, model)).toBe(
+      'Room: an item from Room, required.',
+    );
     expect(describeField(model.entities[1]!.fields[2]!, model)).toBe(
       'Status: one of open, closed, required, starts as open.',
     );
@@ -173,7 +196,9 @@ describe('data model in plain words', () => {
     expect(rows[1]!.rules[0]!).toBe(
       'Status moves only along these steps: open → closed. A new one starts as open. Rule message: "Bookings close once and stay closed."',
     );
-    expect(rows[1]!.rules[1]!).toMatch(/^Seats must come before Seats\. Rule message: "Order matters\."$/);
+    expect(rows[1]!.rules[1]!).toMatch(
+      /^Seats must come before Seats\. Rule message: "Order matters\."$/,
+    );
     expect(rows[0]!.description).toBe('A bookable room.');
   });
 

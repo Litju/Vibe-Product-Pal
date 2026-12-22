@@ -66,7 +66,9 @@ export const checkPlanFor = (
 export const isFullStackProduct = (
   artifact: {
     readonly implementation?: { readonly profile?: unknown } | null;
-    readonly source?: { readonly files?: readonly { readonly path: string; readonly content: string }[] } | null;
+    readonly source?: {
+      readonly files?: readonly { readonly path: string; readonly content: string }[];
+    } | null;
   } | null,
 ): boolean => {
   if (artifact === null) return false;
@@ -117,9 +119,17 @@ export const planStatusFor = (
   const arenas: ('System' | 'Design')[] = [];
   const system = project.arenas.System?.currentAcceptedSnapshotId;
   const design = project.arenas.Design?.currentAcceptedSnapshotId;
-  if (system !== undefined && system !== null && system !== implementation.upstream.systemSnapshotId)
+  if (
+    system !== undefined &&
+    system !== null &&
+    system !== implementation.upstream.systemSnapshotId
+  )
     arenas.push('System');
-  if (design !== undefined && design !== null && design !== implementation.upstream.designSnapshotId)
+  if (
+    design !== undefined &&
+    design !== null &&
+    design !== implementation.upstream.designSnapshotId
+  )
     arenas.push('Design');
   return { behind: arenas.length > 0, arenas };
 };
@@ -182,11 +192,19 @@ export const describeRule = (
 ): string => {
   const summary =
     invariant.kind === 'unique-together'
-      ? 'No two ' + entityLabel + ' rows may share the same ' + invariant.fields.map(fieldLabel).join(' and ') + '.'
+      ? 'No two ' +
+        entityLabel +
+        ' rows may share the same ' +
+        invariant.fields.map(fieldLabel).join(' and ') +
+        '.'
       : invariant.kind === 'ordered'
         ? fieldLabel(invariant.left) + ' must come before ' + fieldLabel(invariant.right) + '.'
         : invariant.kind === 'no-overlap'
-          ? 'Time ranges from ' + fieldLabel(invariant.start) + ' to ' + fieldLabel(invariant.end) + ' may not overlap.'
+          ? 'Time ranges from ' +
+            fieldLabel(invariant.start) +
+            ' to ' +
+            fieldLabel(invariant.end) +
+            ' may not overlap.'
           : fieldLabel(invariant.field) +
             ' moves only along these steps: ' +
             invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
@@ -212,7 +230,9 @@ export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =
       entity: entity.label,
       description: entity.description,
       fields: entity.fields.map((field) => describeField(field, model)),
-      rules: entity.invariants.map((invariant) => describeRule(invariant, entity.label, fieldLabel)),
+      rules: entity.invariants.map((invariant) =>
+        describeRule(invariant, entity.label, fieldLabel),
+      ),
     };
   });
 

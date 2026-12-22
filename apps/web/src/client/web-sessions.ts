@@ -901,7 +901,6 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
 
   public noop = (): void => undefined;
 
-
   public prepare = (
     _expectedRevision?: number,
     profile: 'complete-project' | 'clean-source' = 'complete-project',
@@ -1086,7 +1085,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   };
 
   private setCheckStatus = (task: CheckTask, status: CheckStepStatus): void => {
-    this.checkSteps = this.checkSteps.map((step) => (step.task === task ? { ...step, status } : step));
+    this.checkSteps = this.checkSteps.map((step) =>
+      step.task === task ? { ...step, status } : step,
+    );
     this.refreshFromAuthority();
   };
 

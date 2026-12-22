@@ -70,7 +70,10 @@ describe('the full-stack app preview', () => {
   });
 
   it('shows the server’s own words when the app fails to start, and offers a retry', () => {
-    const callbacks = renderPreview({}, { status: 'failed', error: 'Dependencies could not be installed.' });
+    const callbacks = renderPreview(
+      {},
+      { status: 'failed', error: 'Dependencies could not be installed.' },
+    );
     expect(screen.getByRole('alert')).toHaveTextContent('Dependencies could not be installed.');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(callbacks.onStart).toHaveBeenCalledWith('start');
@@ -155,7 +158,9 @@ describe('the data model a person approves', () => {
         description: '',
         operations: ['list', 'read', 'create', 'update', 'delete'],
         brainstormRefs: [],
-        fields: [{ name: 'room_id', label: 'Room', type: 'reference', required: true, references: 'room' }],
+        fields: [
+          { name: 'room_id', label: 'Room', type: 'reference', required: true, references: 'room' },
+        ],
         invariants: [
           {
             kind: 'transitions',
@@ -197,7 +202,12 @@ describe('a prepared change with several files', () => {
           { path: 'src/App.tsx', baseSha256: 'a', currentSha256: 'b', content: 'new app' },
           { path: 'src/new.ts', baseSha256: null, currentSha256: 'c', content: 'fresh' },
           { path: 'src/gone.ts', baseSha256: 'd', currentSha256: null, content: null },
-          { path: 'src/moved.ts', baseSha256: null, currentSha256: 'hash-of-moved', content: 'moved bytes' },
+          {
+            path: 'src/moved.ts',
+            baseSha256: null,
+            currentSha256: 'hash-of-moved',
+            content: 'moved bytes',
+          },
           { path: 'src/old.ts', baseSha256: 'hash-of-moved', currentSha256: null, content: null },
           { path: 'src/same.ts', baseSha256: 'e', currentSha256: 'e', content: 'untouched' },
         ],
@@ -214,7 +224,11 @@ describe('a prepared change with several files', () => {
     ]);
     expect(prepared?.files[0]).toMatchObject({ before: 'old app', after: 'new app' });
     expect(prepared?.files[1]).toMatchObject({ before: 'removed', after: '' });
-    expect(prepared?.files[2]).toMatchObject({ from: 'src/old.ts', before: 'moved bytes', after: 'moved bytes' });
+    expect(prepared?.files[2]).toMatchObject({
+      from: 'src/old.ts',
+      before: 'moved bytes',
+      after: 'moved bytes',
+    });
     expect(prepared?.files[3]).toMatchObject({ before: '', after: 'fresh' });
     expect(prepared?.promotion).toBe(promotion);
   });
@@ -224,7 +238,11 @@ describe('a prepared change with several files', () => {
       {
         data: {
           promotion: {
-            diff: { files: [{ path: 'src/App.tsx', baseSha256: 'a', currentSha256: 'b', content: 'changed' }] },
+            diff: {
+              files: [
+                { path: 'src/App.tsx', baseSha256: 'a', currentSha256: 'b', content: 'changed' },
+              ],
+            },
           },
         },
       },
@@ -233,7 +251,22 @@ describe('a prepared change with several files', () => {
     expect(one?.summary).toBe('Product Pal prepared a change to src/App.tsx.');
     expect(
       preparedSourceChangeFrom(
-        { data: { promotion: { diff: { files: [{ path: 'src/same.ts', baseSha256: 'e', currentSha256: 'e', content: 'untouched' }] } } } },
+        {
+          data: {
+            promotion: {
+              diff: {
+                files: [
+                  {
+                    path: 'src/same.ts',
+                    baseSha256: 'e',
+                    currentSha256: 'e',
+                    content: 'untouched',
+                  },
+                ],
+              },
+            },
+          },
+        },
         current,
       ),
     ).toBeNull();

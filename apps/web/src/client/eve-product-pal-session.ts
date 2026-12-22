@@ -177,6 +177,9 @@ const drainSessionBootstrap = async (
  * Eve owns session durability, streaming, model selection, and tool execution;
  * this class only binds VPP identity and normalizes the official stream.
  */
+export const SESSION_ALLOWANCE_NOTICE =
+  'This conversation has reached its length limit, so I stopped here. Everything already saved in the project is safe. Send your request again and I will pick it up in a fresh conversation.';
+
 export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort {
   public readonly adapterId = 'web-eve-product-pal-session-v1';
   private readonly sessions = new Map<string, SessionState>();
@@ -717,6 +720,27 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
         this.emitPendingCompletion(state, active);
         break;
       }
+      case 'input.requested':
+        // The runtime pauses a session that used up its token allowance and waits
+        // for an answer this surface has no control for. Left alone, every later
+        // message comes back blank. The project is canonical and saved, so the next
+        // message simply starts a new session.
+        if (event.data.requests.some((request) => request.kind === 'session-limit')) {
+          const notice = `${active.text === '' ? '' : '\n\n'}${SESSION_ALLOWANCE_NOTICE}`;
+          active.text += notice;
+          this.emit(state, {
+            type: 'text.delta',
+            eventId: `eve-${event.meta.id}`,
+            projectId: active.handle.projectId,
+            sessionId: active.handle.sessionId,
+            turnId: active.handle.turnId,
+            requestId: active.handle.requestId,
+            arena: active.handle.arena,
+            delta: notice,
+          });
+          this.forgetEveSession(state, active.handle.projectId);
+        }
+        break;
       case 'turn.completed':
         active.pendingCompletionEventId = `eve-${event.meta.id}`;
         this.emitPendingCompletion(state, active);

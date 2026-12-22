@@ -69,10 +69,7 @@ import {
 import { arenaLabel, type PresentationArena } from './JourneyRail';
 import { verificationHeadline } from '../studio/app-status';
 import type { ProductSessionSnapshot } from '../studio/arena-sessions';
-import {
-  describeWorkspaceChanges,
-  type ProposedFileChange,
-} from '../studio/workspace-tree';
+import { describeWorkspaceChanges, type ProposedFileChange } from '../studio/workspace-tree';
 import type { SystemArenaSession } from '../studio/arena-sessions';
 import type { DesignArenaSession } from '../studio/arena-sessions';
 import type { ProductArenaSession } from '../studio/arena-sessions';
@@ -756,7 +753,8 @@ export const preparedSourceChangeFrom = (
       },
     ];
   });
-  const sourceText = (path: string) => currentSource.find((file) => file.path === path)?.content ?? '';
+  const sourceText = (path: string) =>
+    currentSource.find((file) => file.path === path)?.content ?? '';
   const files = describeWorkspaceChanges(proposed).flatMap((change): PreparedFileChange[] => {
     const before = sourceText(change.from ?? change.path);
     const after = proposed.find((item) => item.path === change.path)?.content ?? '';
@@ -2750,12 +2748,18 @@ export const ProductPalRail = ({
                     preview={
                       <ol className="pal-change-files" aria-label="Files in this change">
                         {preparedChange.files.map((file, index) => (
-                          <li key={`${file.kind}:${file.path}`} className="pal-change-file" data-kind={file.kind}>
+                          <li
+                            key={`${file.kind}:${file.path}`}
+                            className="pal-change-file"
+                            data-kind={file.kind}
+                          >
                             <details open={index === 0 && preparedChange.files.length <= 2}>
                               <summary>
                                 <strong>{PREPARED_KIND_WORDS[file.kind]}</strong>
                                 <code className="pal-diff-path">
-                                  {file.kind === 'renamed' ? `${file.from ?? ''} → ${file.path}` : file.path}
+                                  {file.kind === 'renamed'
+                                    ? `${file.from ?? ''} → ${file.path}`
+                                    : file.path}
                                 </code>
                               </summary>
                               {file.kind === 'renamed' && file.before === file.after ? (

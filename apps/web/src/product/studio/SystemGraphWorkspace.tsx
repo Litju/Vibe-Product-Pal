@@ -390,7 +390,9 @@ const ProposalSheet = ({ proposal }: { readonly proposal: SystemProposalView }) 
           </ul>
         </details>
       ))}
-      {proposal.dataModel ? <DataModelView model={proposal.dataModel} heading="Data model" /> : null}
+      {proposal.dataModel ? (
+        <DataModelView model={proposal.dataModel} heading="Data model" />
+      ) : null}
     </div>
     <footer className="proposal-sheet-actions">
       <button

@@ -101,8 +101,8 @@ describe('container sandbox containment contract (fake runtime)', () => {
     expect(pairs('--user')).toEqual(['1000:1000']);
     expect(pairs('--network')).toEqual(['none']);
     expect(pairs('--pids-limit')).toEqual(['256']);
-    expect(pairs('--memory')).toEqual(['1g']);
-    expect(pairs('--memory-swap')).toEqual(['1g']);
+    expect(pairs('--memory')).toEqual(['2g']);
+    expect(pairs('--memory-swap')).toEqual(['2g']);
     expect(pairs('--cpus')).toEqual(['1']);
     expect(pairs('--tmpfs')[0]).toMatch(/^\/tmp:rw,noexec,nosuid,nodev/u);
 

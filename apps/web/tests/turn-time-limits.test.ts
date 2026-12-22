@@ -3,8 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PRODUCT_PAL_TURN_LEASE_MS } from '@vibeproductpal/application';
 
-const read = (...path: string[]) =>
-  readFileSync(join(import.meta.dirname, '..', ...path), 'utf8');
+const read = (...path: string[]) => readFileSync(join(import.meta.dirname, '..', ...path), 'utf8');
 const minutes = (source: string, name: RegExp): number => {
   const match = name.exec(source);
   if (match === null) throw new Error(`No limit matches ${name.source}.`);

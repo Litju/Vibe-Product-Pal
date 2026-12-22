@@ -52,7 +52,12 @@ import {
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import type { ProductArenaSession, ProductSessionSnapshot } from './arena-sessions';
-import { isFullStackProduct, notBuiltLines, planStatusFor, verificationHeadline } from './app-status';
+import {
+  isFullStackProduct,
+  notBuiltLines,
+  planStatusFor,
+  verificationHeadline,
+} from './app-status';
 import { CodeMirrorSourceEditor } from './CodeMirrorSourceEditor';
 import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
@@ -265,9 +270,14 @@ export const FullStackPreview = ({
   const starting = preview.status === 'starting';
   const stopping = preview.status === 'stopping';
   const busy = starting || stopping;
-  const planWords = planArenas.map((arena) => (arena === 'System' ? 'System' : 'Design')).join(' and ');
+  const planWords = planArenas
+    .map((arena) => (arena === 'System' ? 'System' : 'Design'))
+    .join(' and ');
   return (
-    <section className="canvas-well-shell product-dominant-preview app-preview-shell" aria-label="Working app preview">
+    <section
+      className="canvas-well-shell product-dominant-preview app-preview-shell"
+      aria-label="Working app preview"
+    >
       <div className="well preview-well">
         <div className="preview-browser-bar">
           <span className="preview-address">
@@ -287,12 +297,7 @@ export const FullStackPreview = ({
                     : 'Stopped'}
           </span>
           {running || starting ? (
-            <button
-              type="button"
-              className="button button-sm"
-              disabled={stopping}
-              onClick={onStop}
-            >
+            <button type="button" className="button button-sm" disabled={stopping} onClick={onStop}>
               <Square aria-hidden="true" />
               Stop the app
             </button>
@@ -341,7 +346,12 @@ export const FullStackPreview = ({
                 that do not conflict and names the files it could not merge.
               </span>
             </div>
-            <button type="button" className="button button-sm" disabled={regenerating} onClick={onRegenerate}>
+            <button
+              type="button"
+              className="button button-sm"
+              disabled={regenerating}
+              onClick={onRegenerate}
+            >
               <RotateCw aria-hidden="true" />
               {regenerating ? 'Rebuilding…' : 'Rebuild from the new plan'}
             </button>
@@ -352,9 +362,13 @@ export const FullStackPreview = ({
           <div className="alert canvas-alert" role="status">
             <CircleAlert aria-hidden="true" />
             <div>
-              <strong>Your edits were kept in {regeneration.conflicts.length} file{regeneration.conflicts.length === 1 ? '' : 's'}</strong>
+              <strong>
+                Your edits were kept in {regeneration.conflicts.length} file
+                {regeneration.conflicts.length === 1 ? '' : 's'}
+              </strong>
               <span>
-                The plan also changed these files, so your version stays. Check them against the new plan:
+                The plan also changed these files, so your version stays. Check them against the new
+                plan:
               </span>
               <ul className="regen-conflicts">
                 {regeneration.conflicts.map((path) => (
@@ -401,7 +415,11 @@ export const FullStackPreview = ({
           ) : (
             <div className="app-preview-empty">
               <p>Start the app to try it in a browser. It runs from your current source.</p>
-              <button type="button" className="button button-accent" onClick={() => onStart('start')}>
+              <button
+                type="button"
+                className="button button-accent"
+                onClick={() => onStart('start')}
+              >
                 <Play aria-hidden="true" />
                 Start the app
               </button>

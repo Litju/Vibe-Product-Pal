@@ -28,7 +28,9 @@ export const DataModelView = ({
             <ChevronRight aria-hidden="true" />
             <strong>{row.entity}</strong>
           </summary>
-          {row.description.trim() === '' ? null : <p className="data-model-description">{row.description}</p>}
+          {row.description.trim() === '' ? null : (
+            <p className="data-model-description">{row.description}</p>
+          )}
           <p className="data-model-label">Fields</p>
           <ul className="data-model-list">
             {row.fields.map((text, index) => (
