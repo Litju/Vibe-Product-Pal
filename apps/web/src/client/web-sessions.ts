@@ -589,6 +589,36 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     return this.pending('Saving the plan change…');
   };
 
+  public applyDiscovery = (request: Readonly<Record<string, unknown>>): { ok: boolean } => {
+    if (this.arena !== 'Brainstorm') return this.reject('That change is not available here.');
+    void this.track(
+      this.controller
+        .mutateResult('Brainstorm', '/commands/brainstorm', { ...request, action: 'discovery' })
+        .then(({ ok, body }) => {
+          // The server says what is wrong in words the person can act on, so pass them on.
+          const message = this.isRecord(body.error) ? body.error.message : undefined;
+          this.error = ok
+            ? null
+            : typeof message === 'string'
+              ? message
+              : 'That change could not be saved.';
+          this.outcome = ok ? 'Change saved.' : 'Nothing changed.';
+          return ok;
+        })
+        .catch((error: unknown) => {
+          this.captureError(error);
+          return false;
+        }),
+    );
+    return this.pending('Saving the plan change…');
+  };
+
+  public keepParts = (partIds: readonly string[]): { ok: boolean } => {
+    if (this.arena !== 'System') return this.reject('That change is not available here.');
+    void this.track(this.send('System', '/commands/system', { action: 'review', partIds }));
+    return this.pending('Saving the structure…');
+  };
+
   /**
    * Product Pal's desktop component calls this method for user-directed tool actions.
    * Keep the web adapter on the same command boundary while retaining the server as

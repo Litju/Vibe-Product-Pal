@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
 import { ArrowRight } from 'lucide-react';
+import { planReadiness } from '@vibeproductpal/domain';
 import { BrainstormWorkspace } from '../studio/BrainstormWorkspace';
 import type { BrainstormArenaSession } from '../studio/arena-sessions';
 import { SystemGraphWorkspace } from '../studio/SystemGraphWorkspace';
@@ -179,13 +180,8 @@ export const ArenaWorkspace = ({
     ) : (
       <ExportWorkspace session={exportSession} onOpenProjects={onOpenProjects} />
     );
-  const planDecisions = brainstorm.getSnapshot().payload.decisions;
   const canNavigate =
-    arena !== 'Brainstorm' ||
-    (planDecisions.length > 0 &&
-      planDecisions.every(
-        (decision) => decision.value.trim() !== '' && decision.status === 'Confirmed',
-      ));
+    arena !== 'Brainstorm' || planReadiness(brainstorm.getSnapshot().payload).ready;
 
   return (
     <StageSlotContext.Provider value={slots}>

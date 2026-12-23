@@ -162,6 +162,7 @@ export const acceptingSessions = (): ArenaSessions => {
         pendingConfirmation: null,
       }),
       applyBrainstorm: ok,
+      applyDiscovery: ok,
       continueToSystem: () => true,
     },
     system: {
@@ -169,6 +170,7 @@ export const acceptingSessions = (): ArenaSessions => {
       arena: 'System',
       getSnapshot: stable({ ...snapshot, payload: null, suggestions: [], acceptedSnapshot: null }),
       reopenBrainstorm: ok,
+      keepParts: ok,
       continueToDesign: () => true,
     },
     design: {

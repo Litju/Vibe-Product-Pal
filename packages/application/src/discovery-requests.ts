@@ -295,7 +295,8 @@ export const planDiscoveryChanges = (
   }
 
   for (const entry of request.change ?? []) {
-    const id = BRIEF_FIELD_IDS[entry.id] ?? entry.id;
+    // The plan's messages name a line in plain words, so "primary user" is an id too.
+    const id = BRIEF_FIELD_IDS[entry.id] ?? entry.id.trim().toLowerCase().replace(/\s+/gu, '-');
     const said = textOf(entry.said);
     const why = textOf(entry.why);
     if (lineIds.includes(id)) {

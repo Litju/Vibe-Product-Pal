@@ -100,6 +100,26 @@ Each arrow is a control the person presses. An arena with no accepted
 predecessor has nothing to offer, and says so rather than opening on empty
 state that looks like progress.
 
+### What is behind the Plan
+
+The Brainstorm artifact holds the eight brief lines and an optional `discovery`
+part: people, evidence, needs, alternatives, requirements, their acceptance
+criteria, assumptions, open questions, decisions and contradictions
+(`packages/domain/src/product-discovery.ts`). A plan saved before it existed has
+none and behaves as it always did.
+
+- **An id never changes meaning.** Each change adds a version and keeps the
+  earlier words. Removing an item records a retirement, so ids are never reused.
+- **Every change says who stands behind it:** the person, Product Pal, or nobody
+  yet. Product Pal can only claim the person said something when their words are
+  in the conversation (`packages/application/src/person-words.ts`).
+- **`planReadiness` checks the plan.** Only an unsettled contradiction or an
+  empty first version stops approval. The rest is told and carried along.
+- **Later steps read the accepted snapshot.** First-version requirements reach
+  the System authority and the implementation spec with their versions and
+  criteria. When the plan changes, `staleParts` names the System parts that
+  trace what changed, and no others.
+
 ## Product Pal, and who is allowed to change things
 
 Product Pal is a persistent assistant that carries accepted context across every

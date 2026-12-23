@@ -706,3 +706,42 @@ describe('the person editing the plan directly', () => {
     expect((await talk.project()).arenas.Brainstorm.acceptedSnapshots).toHaveLength(0);
   });
 });
+
+describe('a plan saved before discovery existed', () => {
+  it('keeps every word and its old rule, and takes its first item without losing anything', async () => {
+    const projectId = 'discovery-old-plan';
+    const talk = conversation(projectId);
+    await talk.person('It is for climbers. Plans get lost. Save the plan for climbers.');
+    const line = (text: string) => `${text} for climbers`;
+    succeed(
+      await talk.tool('brainstorm_update', {
+        changes: {
+          productDirection: line('A route log'),
+          problem: line('Plans get lost'),
+          audience: line('Partners'),
+          valueProposition: line('One log'),
+          coreUseCases: line('Log a route'),
+          constraints: line('Works on a phone'),
+          successCriteria: line('Nothing is lost'),
+          notes: line('Nothing open'),
+        },
+      }),
+    );
+    const old = structuredClone((await talk.plan()).payload) as Record<string, unknown>;
+    expect(old).not.toHaveProperty('discovery');
+    const seen = succeed(await talk.tool('inspect_workspace', { arena: 'Brainstorm' }));
+    expect(seen.artifact).toEqual(old);
+    expect(seen.readiness).toEqual({ ready: true, mustSettle: [], weak: [] });
+
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [{ kind: 'question', text: 'Who may see the log?', links: ['problem'] }],
+      }),
+    );
+    const { discovery, ...rest } = (await talk.plan()).payload as Record<string, unknown>;
+    expect(rest).toEqual(old);
+    expect(discovery).toMatchObject({ schemaVersion: 1, items: [{ id: 'question-001' }] });
+    // Eight confirmed lines were enough before, and one open question does not change that.
+    succeed(await talk.tool('navigate_arena', { target: 'System' }));
+  });
+});

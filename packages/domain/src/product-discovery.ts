@@ -149,6 +149,11 @@ const CHOICES: Partial<Record<ContentKey, readonly string[]>> = {
 
 export const discoveryFieldsFor = (kind: DiscoveryKind): readonly string[] =>
   KIND_RULES[kind].fields;
+export const discoveryDefaultsFor = (kind: DiscoveryKind): Partial<DiscoveryContent> =>
+  KIND_RULES[kind].defaults;
+/** Kinds an item may link to. `line` is one of the eight brief lines. */
+export const discoveryLinkKindsFor = (kind: DiscoveryKind): readonly (DiscoveryKind | 'line')[] =>
+  KIND_RULES[kind].linksTo;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);

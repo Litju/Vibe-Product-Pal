@@ -116,6 +116,12 @@ export const planReadiness = (payload: unknown): PlanReadiness => {
   const active = activeDiscoveryItems(discovery);
   const byId = new Map(active.map((item) => [item.id, item]));
   const of = (kind: DiscoveryItem['kind']) => active.filter((item) => item.kind === kind);
+  const every = new Map(discovery.items.map((item) => [item.id, item]));
+  /** An item in its own words, or a brief line by its plain name. */
+  const named = (id: string): string => {
+    const item = every.get(id);
+    return item === undefined ? id.replace(/-/gu, ' ') : quoted(item);
+  };
   const requirements = of('requirement');
   const mvp = requirements.filter(({ content }) => content.scope === 'mvp');
   const criteria = of('criterion');
@@ -125,7 +131,7 @@ export const planReadiness = (payload: unknown): PlanReadiness => {
       add(
         'blocker',
         'CONTRADICTION_UNRESOLVED',
-        `Settle the contradiction ${quoted(item)}. ${(item.content.links ?? []).join(' and ')} cannot both hold.`,
+        `Settle the contradiction ${quoted(item)} between ${(item.content.links ?? []).map(named).join(' and ')}.`,
         [item.id, ...(item.content.links ?? [])],
       );
   // Eight confirmed lines were always enough on their own, and still are.
@@ -219,7 +225,7 @@ export const planReadiness = (payload: unknown): PlanReadiness => {
     add(
       'warning',
       'LINE_NOT_SETTLED',
-      `These brief lines are not confirmed: ${unsettled.join(', ')}.`,
+      `These brief lines are not confirmed: ${unsettled.map(named).join(', ')}.`,
       unsettled,
     );
   return done();
