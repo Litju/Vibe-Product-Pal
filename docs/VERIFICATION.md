@@ -89,7 +89,7 @@ contract from the specification and works out again what each role may do. It ex
 - `runAuthSteps({ ledger, prefix, base, spec, tag, requires })`: visitors, cookies, uniform sign-in
   errors, session fixation and revocation, forged origins, invitations, members, the last
   administrator, the limit on guesses, every role with every entity, own rows, guards, and a second
-  organization that tries to reach the first. It signs up about 15 organizations, and the app allows
+  organization that tries to reach the first. It signs up about 20 organizations, and the app allows
   30 from one address in an hour.
 - `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation } })`: expiry, and the limits on signing
   up and on guessing links. It uses the limits up, so give it a server and database of its own, started
@@ -131,7 +131,8 @@ list for the Roomly application.
 
 The API predicates share one file, `tests/api.test.ts`. Migrations run once per test file
 into a template database, which is copied for each test, so every test has its own fresh
-database. Splitting the file over four was measured and removed: with one worker it only
+database. An app with sign-in has about twice as many tests, so each of its files opens one
+database and empties every table before each test. Splitting the file over four was measured and removed: with one worker it only
 starts the database more often (114 s against 91 s for the same 23 tests on Windows).
 
 `pnpm test` runs `tests/run.ts`, which uses one worker. A file's database takes about
