@@ -1,0 +1,276 @@
+{
+  "id": "claimwell",
+  "title": "Claimwell",
+  "brief": [
+    ["product-direction", "Claimwell, expense claims for small companies."],
+    ["primary-user", "Employees who pay for things, and the finance lead who pays them back."],
+    ["problem", "Claims arrive by email and nobody knows which were approved."],
+    ["value-proposition", "Every claim in one place, with one clear answer."],
+    [
+      "core-use-cases",
+      "Send a claim, approve or reject it, mark it as paid, and set a budget for each category."
+    ],
+    [
+      "constraints-and-boundaries",
+      "People sign in with an email and a password. Employees can only see their own claims. Only the finance lead or an administrator can approve a claim. Each company's claims are private to it."
+    ],
+    ["success-signals", "A month in which every claim got an answer."],
+    ["open-decisions", "None."]
+  ],
+  "architecture": {
+    "actors": [
+      { "name": "Employee", "summary": "Sends claims.", "traceIds": ["primary-user"] },
+      {
+        "name": "Finance lead",
+        "summary": "Answers and pays claims.",
+        "traceIds": ["primary-user"]
+      }
+    ],
+    "capabilities": [
+      {
+        "name": "Send a claim",
+        "outcome": "A claim is saved and the finance lead can answer it.",
+        "traceIds": ["core-use-cases"],
+        "components": ["Claimwell app", "Claimwell API"]
+      }
+    ],
+    "responsibilities": [
+      {
+        "name": "Answer claims",
+        "description": "Approves, rejects and pays claims.",
+        "owner": "Finance lead",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Send a claim"]
+      }
+    ],
+    "components": [
+      {
+        "name": "Claimwell app",
+        "boundary": "What people open.",
+        "kind": "Client",
+        "technology": "React",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Send a claim"]
+      },
+      {
+        "name": "Claimwell API",
+        "boundary": "Reads and writes claims, categories and budgets.",
+        "kind": "API",
+        "technology": "HTTP",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Send a claim"]
+      },
+      {
+        "name": "Accounts",
+        "boundary": "Sign-in, roles and invitations.",
+        "kind": "Auth",
+        "technology": "Sessions",
+        "traceIds": ["constraints-and-boundaries"]
+      }
+    ],
+    "relationships": [
+      {
+        "name": "App calls API",
+        "relationshipType": "request",
+        "from": { "kind": "component", "name": "Claimwell app" },
+        "to": { "kind": "component", "name": "Claimwell API" },
+        "description": "Saves and reads claims.",
+        "traceIds": ["core-use-cases"]
+      }
+    ],
+    "dataModel": {
+      "entities": [
+        {
+          "name": "category",
+          "plural": "categories",
+          "label": "Category",
+          "description": "A kind of expense.",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": "text",
+              "required": true,
+              "unique": true,
+              "maxLength": 60
+            },
+            {
+              "name": "needs_receipt",
+              "label": "Needs a receipt",
+              "type": "boolean",
+              "required": true,
+              "defaultValue": true
+            }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [],
+          "seed": [{ "name": "Travel" }, { "name": "Office", "needs_receipt": false }],
+          "traceIds": ["core-use-cases"]
+        },
+        {
+          "name": "budget",
+          "plural": "budgets",
+          "label": "Budget",
+          "description": "What may be spent in one category during a period.",
+          "fields": [
+            {
+              "name": "category_id",
+              "label": "Category",
+              "type": "reference",
+              "references": "category",
+              "onDelete": "cascade",
+              "required": true
+            },
+            {
+              "name": "amount",
+              "label": "Amount",
+              "type": "number",
+              "required": true,
+              "min": 0,
+              "max": 1000000
+            },
+            { "name": "starts_on", "label": "Starts on", "type": "date", "required": true },
+            { "name": "ends_on", "label": "Ends on", "type": "date", "required": true }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [
+            {
+              "kind": "ordered",
+              "id": "period",
+              "left": "starts_on",
+              "right": "ends_on",
+              "message": "A budget must end after it starts."
+            },
+            {
+              "kind": "no-overlap",
+              "id": "single",
+              "start": "starts_on",
+              "end": "ends_on",
+              "scope": ["category_id"],
+              "message": "This category already has a budget then."
+            }
+          ],
+          "traceIds": ["core-use-cases"]
+        },
+        {
+          "name": "claim",
+          "plural": "claims",
+          "label": "Claim",
+          "description": "Money an employee spent and wants back.",
+          "fields": [
+            {
+              "name": "title",
+              "label": "Title",
+              "type": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            {
+              "name": "category_id",
+              "label": "Category",
+              "type": "reference",
+              "references": "category",
+              "onDelete": "restrict",
+              "required": true
+            },
+            {
+              "name": "amount",
+              "label": "Amount",
+              "type": "number",
+              "required": true,
+              "min": 0.01,
+              "max": 100000
+            },
+            { "name": "spent_on", "label": "Spent on", "type": "date", "required": true },
+            {
+              "name": "status",
+              "label": "Status",
+              "type": "enum",
+              "required": true,
+              "values": ["draft", "sent", "approved", "rejected", "paid"],
+              "defaultValue": "draft"
+            }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [
+            {
+              "kind": "transitions",
+              "id": "flow",
+              "field": "status",
+              "initial": "draft",
+              "allowed": [
+                { "from": "draft", "to": "sent" },
+                { "from": "sent", "to": "draft" },
+                { "from": "sent", "to": "approved" },
+                { "from": "sent", "to": "rejected" },
+                { "from": "approved", "to": "paid" },
+                { "from": "rejected", "to": "draft" }
+              ],
+              "message": "That status change is not allowed."
+            }
+          ],
+          "seed": [
+            {
+              "title": "Train to Lyon",
+              "category_id": 1,
+              "amount": 84.5,
+              "spent_on": "2026-03-02",
+              "status": "sent"
+            }
+          ],
+          "traceIds": ["core-use-cases"]
+        }
+      ],
+      "access": {
+        "roles": [
+          { "name": "admin", "label": "Administrator" },
+          { "name": "finance", "label": "Finance lead" },
+          { "name": "member", "label": "Employee" }
+        ],
+        "entities": [
+          {
+            "entity": "category",
+            "allow": {
+              "list": ["admin", "finance", "member"],
+              "read": ["admin", "finance", "member"],
+              "create": ["admin", "finance"],
+              "update": ["admin", "finance"],
+              "delete": ["admin"]
+            }
+          },
+          {
+            "entity": "budget",
+            "allow": {
+              "list": ["admin", "finance"],
+              "read": ["admin", "finance"],
+              "create": ["admin", "finance"],
+              "update": ["admin", "finance"],
+              "delete": ["admin", "finance"]
+            }
+          },
+          {
+            "entity": "claim",
+            "allow": {
+              "list": ["admin", "finance", "member"],
+              "read": ["admin", "finance", "member"],
+              "create": ["admin", "finance", "member"],
+              "update": ["admin", "finance", "member"],
+              "delete": ["admin", "member"]
+            },
+            "ownRows": { "roles": ["member"], "operations": ["read", "update", "delete"] },
+            "guards": [
+              {
+                "id": "answer",
+                "field": "status",
+                "values": ["approved", "rejected", "paid"],
+                "roles": ["admin", "finance"],
+                "message": "Only the finance lead or an administrator can answer a claim."
+              }
+            ]
+          }
+        ],
+        "traceIds": ["primary-user", "constraints-and-boundaries"]
+      }
+    }
+  }
+}

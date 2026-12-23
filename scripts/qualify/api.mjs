@@ -8,7 +8,7 @@ const failure = (message) => {
   throw new Error(message);
 };
 
-const counter = () => {
+export const counter = () => {
   let count = 0;
   const check = (condition, message) => {
     count += 1;
@@ -73,7 +73,7 @@ const involvedFields = (entity) => {
 };
 
 /** Builds valid bodies from field definitions, creating referenced parents first. */
-class Sampler {
+export class Sampler {
   constructor(client, entities, tag) {
     this.client = client;
     this.entities = entities;
@@ -182,10 +182,18 @@ const expectEnvelope = (c, reply, status, code) => {
 
 /**
  * Run every API step for the spec. Returns the sampler so the caller can check
- * the same rows after a restart.
+ * the same rows after a restart. An app with sign-in needs a `client` that is signed in as an
+ * administrator, such as signUpClient in auth.mjs.
  */
-export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires }) => {
-  const client = makeClient(base);
+export const runApiSteps = async ({
+  ledger,
+  prefix,
+  base,
+  spec,
+  tag,
+  requires,
+  client = makeClient(base),
+}) => {
   const entities = spec?.dataModel?.entities ?? [];
   const sampler = new Sampler(client, entities, tag);
   const states = new Map();
@@ -732,8 +740,14 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
 };
 
 /** After a restart: every row created during the run must still be readable. */
-export const checkPersistence = async ({ ledger, prefix, base, sampler, requires }) => {
-  const client = makeClient(base);
+export const checkPersistence = async ({
+  ledger,
+  prefix,
+  base,
+  sampler,
+  requires,
+  client = makeClient(base),
+}) => {
   await ledger.step({
     id: `${prefix}:persistence`,
     name: 'rows survive a restart',
