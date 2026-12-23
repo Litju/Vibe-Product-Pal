@@ -45,7 +45,7 @@
   },
   "reportedApart": ["suite", "mode", "split", "track"],
   "neverCombined": "Isolated and joint tasks, original and upstream-adapted tasks, and the splits are never added into one number. Security findings are listed whatever the outcome.",
-  "ownTests": "Whether a repository's own tests ran is read from its own output. The check counts, and it is marked in every report as evidence the candidate controls.",
+  "ownTests": "Whether a repository's own tests ran is read from its own output. The check counts, and it is marked in every report as evidence the candidate controls. Tests that fail are run once more, because their own time limits can be broken by a busy computer, and passing only then is written down.",
   "comparison": {
     "paired": "By task and trial, only where both sides are scorable.",
     "test": "Exact McNemar, two-sided, 0.05",

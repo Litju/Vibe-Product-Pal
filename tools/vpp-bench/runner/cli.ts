@@ -1,6 +1,6 @@
 /** The commands of VPPBench. Each ends with 0 only when what it says it checks is true. */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { judge } from '../oracles/index.ts';
@@ -21,6 +21,7 @@ const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
     hermetic: { type: 'boolean', default: false },
+    resume: { type: 'boolean', default: false },
     tasks: { type: 'string' },
     containers: { type: 'string', default: '4' },
     out: { type: 'string' },
@@ -79,9 +80,12 @@ const summary = (matrix: Matrix, corpus: Corpus): string[] => {
 };
 const runControls = async (corpus: Corpus, only?: string): Promise<Matrix> => {
   const images = await checkDocker();
+  mkdirSync(join(BENCH, 'runs'), { recursive: true });
   const pattern = only === undefined ? undefined : new RegExp(only, 'u');
   const matrix = await runMatrix(corpus, images, {
     report: printRow,
+    journal: join(BENCH, 'runs', 'controls.jsonl'),
+    resume: values.resume,
     only: (task) => pattern === undefined || pattern.test(task.id),
   });
   const left = await leftovers();
@@ -200,7 +204,8 @@ const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
   images                         build the two container images
   matrix [--tasks <pattern>]     run controls and show them; --out writes them.
                                  --containers <n>: at most so many at once (4)
-  qualify [--hermetic]           everything above, tests, and all controls
+  qualify [--hermetic]           everything above, tests, and all controls.
+                                 --resume: go on after an interruption
   list                           the tasks, by suite and split
   give <task> <folder>           write what an agent may see, and nothing else
   judge <task> <folder>          judge what an agent handed over

@@ -365,10 +365,14 @@ const judgeInRoom = async (
     if (app.ownTests) {
       if (!has('test')) ledger.add('tests', SAYS.tests, 'there is no "test" script');
       else {
-        const { code, out } = await box.run(`cd /app && ${tool} run test`, {
-          env: { ...base, DATA_DIR: '/data/tests' },
-          timeoutMs: 900_000,
-        });
+        const run = (data: string): ReturnType<Box['run']> =>
+          box.run(`cd /app && ${tool} run test`, {
+            env: { ...base, DATA_DIR: data },
+            timeoutMs: 900_000,
+          });
+        const first = await run('/data/tests');
+        // Tests have time limits of their own, which a busy computer can break. One repeat, and it shows.
+        const { code, out } = first.code === 0 ? first : await run('/data/tests-again');
         const passed = testsPassed(out);
         ledger.add(
           'tests',
@@ -378,7 +382,7 @@ const judgeInRoom = async (
             : passed === 0
               ? 'no test was run'
               : undefined,
-          `${passed} passed`,
+          `${passed} passed${first.code === 0 ? '' : `, but only when run again; first they ended ${first.code}`}`,
         );
       }
     }

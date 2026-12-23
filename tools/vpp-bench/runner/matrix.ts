@@ -5,7 +5,8 @@
 import { controlsOf, type Control } from '../controls/index.ts';
 import { judge } from '../oracles/index.ts';
 import type { Task } from '../spec/types.ts';
-import { treeHash, type Tree } from './files.ts';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { sha256, stable, treeHash, type Tree } from './files.ts';
 import { type Corpus, evaluatorVersion, fingerprint } from './tasks.ts';
 
 export interface MatrixRow {
@@ -20,6 +21,8 @@ export interface MatrixRow {
   /** Every check that was not met. Those besides `at` followed from the same defect. */
   readonly notMet: readonly string[];
   readonly reason?: string;
+  /** Why the first try was invalid, when this row is the one repeat it is allowed. */
+  readonly repeatedAfter?: string;
   readonly files: string;
   readonly ok: boolean;
 }
@@ -77,6 +80,25 @@ export const runControl = async (task: Task, control: Control): Promise<MatrixRo
   }
 };
 
+/** The same key only for the same control of the same task under the same judge and images. */
+export const controlKey = (
+  task: Task,
+  control: Control,
+  evaluator: string,
+  images: Readonly<Record<string, string>>,
+): string => sha256(stable([evaluator, images, fingerprint(task), control]));
+/** Rows of an earlier, interrupted run that did what they should. The others are run again. */
+const earlier = (journal: string): Map<string, MatrixRow> => {
+  const rows = new Map<string, MatrixRow>();
+  if (!existsSync(journal)) return rows;
+  for (const line of readFileSync(journal, 'utf8').split('\n').filter(Boolean)) {
+    const { key, row } = JSON.parse(line) as { key: string; row: MatrixRow };
+    if (row.ok) rows.set(key, row);
+    else rows.delete(key);
+  }
+  return rows;
+};
+
 export const runMatrix = async (
   corpus: Corpus,
   images: Record<string, string>,
@@ -84,9 +106,15 @@ export const runMatrix = async (
     only = () => true,
     atOnce = 8,
     report = () => undefined,
+    journal,
+    resume = false,
   }: {
     only?: (task: Task, control: Control) => boolean;
     atOnce?: number;
+    /** Each row is written here as soon as it is known. */
+    journal?: string;
+    /** Takes over what the journal already has for exactly these controls. */
+    resume?: boolean;
     report?: (row: MatrixRow, done: number, total: number) => void;
   } = {},
 ): Promise<Matrix> => {
@@ -96,6 +124,8 @@ export const runMatrix = async (
       .map((control) => ({ task, control })),
   );
   const rows: MatrixRow[] = new Array<MatrixRow>(jobs.length);
+  const evaluator = evaluatorVersion();
+  const known = resume && journal !== undefined ? earlier(journal) : new Map<string, MatrixRow>();
   let next = 0;
   let done = 0;
   await Promise.all(
@@ -104,7 +134,23 @@ export const runMatrix = async (
         const index = next;
         next += 1;
         const { task, control } = jobs[index]!;
-        rows[index] = await runControl(task, control);
+        const key = controlKey(task, control, evaluator, images);
+        const before = known.get(key);
+        if (before !== undefined) {
+          rows[index] = before;
+          done += 1;
+          continue;
+        }
+        const first = await runControl(task, control);
+        rows[index] =
+          first.outcome === 'INVALID'
+            ? {
+                ...(await runControl(task, control)),
+                repeatedAfter: first.reason ?? 'no reason given',
+              }
+            : first;
+        if (journal !== undefined)
+          appendFileSync(journal, `${JSON.stringify({ key, row: rows[index] })}\n`);
         done += 1;
         report(rows[index], done, jobs.length);
       }
@@ -112,7 +158,7 @@ export const runMatrix = async (
   );
   return {
     schema: 'vppbench.matrix.v1',
-    evaluator: evaluatorVersion(),
+    evaluator,
     images,
     tasks: Object.fromEntries(corpus.tasks.map((task) => [task.id, fingerprint(task)])),
     rows,
