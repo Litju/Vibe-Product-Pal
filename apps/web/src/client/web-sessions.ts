@@ -891,6 +891,10 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     const request = ++this.previewRequest;
     this.appPreviewStatus = action === 'stop' ? 'stopping' : 'starting';
     this.previewError = null;
+    if (action === 'stop') {
+      this.stopApp(request);
+      return success();
+    }
     this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
     this.refreshFromAuthority();
     const ask = () =>
@@ -915,15 +919,6 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       .then((result) => {
         if (request !== this.previewRequest) return;
         const data = this.isRecord(result.body.data) ? result.body.data : {};
-        if (action === 'stop') {
-          this.appPreviewStatus = result.ok ? 'idle' : 'failed';
-          this.previewAddress = null;
-          this.previewError = result.ok
-            ? null
-            : (errorMessageOf(result.body) ?? 'The app did not stop. Try again.');
-          this.outcome = result.ok ? 'App stopped.' : 'The app did not stop.';
-          return;
-        }
         const address = result.ok ? appPreviewUrl(data.url) : null;
         if (address === null || data.ready === false) {
           this.appPreviewStatus = 'failed';
@@ -946,6 +941,63 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       })
       .finally(() => this.refreshFromAuthority());
     return success();
+  };
+
+  /**
+   * Stopping changes nothing in the project, so it is not queued behind saves or behind the
+   * start it may be cancelling, and it works from Export and from a page that is behind.
+   */
+  private stopApp = (request: number): void => {
+    this.refreshFromAuthority();
+    const notStopped = (reason: string | null) => {
+      // It may well still run, so the page goes on offering to stop it.
+      this.appPreviewStatus = this.previewAddress === null ? 'failed' : 'running';
+      this.previewError = reason ?? 'The app did not stop. Try again.';
+      this.outcome = 'The app did not stop.';
+    };
+    void this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'stop' })
+      .then((result) => {
+        if (request !== this.previewRequest) return;
+        if (!result.ok) {
+          notStopped(errorMessageOf(result.body));
+          return;
+        }
+        this.appPreviewStatus = 'idle';
+        this.previewAddress = null;
+        this.outcome = 'App stopped.';
+      })
+      .catch(() => {
+        if (request === this.previewRequest) notStopped(null);
+      })
+      .finally(() => this.refreshFromAuthority());
+  };
+
+  /**
+   * An app outlives the page that started it. A page that is reloaded, or that is on a later
+   * step, asks what runs, so the person can still stop it.
+   */
+  public findRunningApp = async (): Promise<void> => {
+    const status = this.appPreviewStatus;
+    if (status === 'starting' || status === 'stopping' || status === 'preparing') return;
+    const request = this.previewRequest;
+    const result = await this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'status' })
+      .catch(() => null);
+    if (result?.ok !== true || request !== this.previewRequest) return;
+    const data = this.isRecord(result.body.data) ? result.body.data : {};
+    const address = data.status === 'running' ? appPreviewUrl(data.url) : null;
+    if (address !== null) {
+      this.appPreviewStatus = 'running';
+      this.previewAddress = address;
+      this.previewFingerprint =
+        typeof data.sourceFingerprint === 'string' ? data.sourceFingerprint : null;
+    } else if (data.status === 'stopped' && this.appPreviewStatus === 'running') {
+      this.appPreviewStatus = 'ended';
+      this.previewAddress = null;
+      this.previewError = 'The app is no longer running. Start it again to keep trying it.';
+    } else return;
+    this.refreshFromAuthority();
   };
 
   /** Sets this computer up to run apps, because the person asked, then starts the app. */

@@ -178,7 +178,7 @@ export const ArenaWorkspace = ({
         {...(onPreviewFocusChange === undefined ? {} : { onFocusChange: onPreviewFocusChange })}
       />
     ) : (
-      <ExportWorkspace session={exportSession} onOpenProjects={onOpenProjects} />
+      <ExportWorkspace session={exportSession} product={product} onOpenProjects={onOpenProjects} />
     );
   const canNavigate =
     arena !== 'Brainstorm' || planReadiness(brainstorm.getSnapshot().payload).ready;

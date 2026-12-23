@@ -26,4 +26,7 @@ export * from './discovery-requests';
 export * from './person-words';
 export * from './execution-sandbox-port';
 export * from './visual-context';
+export * from './app-browser';
+export * from './running-app-service';
 export * from './prototype-application-service';
+export { observeRequirements } from './acceptance/observe.mjs';

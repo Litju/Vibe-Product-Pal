@@ -1,0 +1,247 @@
+import { createServer, type RequestListener, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createDesignSceneArtifact,
+  createFullstackProductArtifact,
+  createSystemPayloadFromBrainstorm,
+  deriveImplementationSpec,
+  editArenaWorking,
+  productPrototypeArtifactAsJson,
+  type SystemDataModel,
+} from '@vibeproductpal/domain';
+import type { AcceptanceTarget, PrototypeChecksResult } from '../src';
+import { context, createFixture, projectId } from './running-app-fixture';
+
+const dataModel: SystemDataModel = {
+  entities: [
+    {
+      name: 'shelf',
+      plural: 'shelves',
+      label: 'Shelf',
+      description: 'Where tools are kept.',
+      fields: [
+        { name: 'name', label: 'Name', type: 'text', required: true, unique: true, maxLength: 40 },
+      ],
+      operations: ['list', 'read', 'create', 'update', 'delete'],
+      invariants: [],
+      brainstormRefs: ['core-use-cases'],
+    },
+  ],
+};
+
+const fullstackApp = () => {
+  const system = createSystemPayloadFromBrainstorm(projectId, {
+    id: 'b-1',
+    projectId,
+    arena: 'Brainstorm',
+    version: 1,
+    sourceWorkingRevision: 1,
+    acceptedAt: '2026-12-23T00:00:00.000Z',
+    origin: 'user-manual',
+    dependencySnapshotIds: [],
+    payload: {
+      decisions: [
+        {
+          id: 'core-use-cases',
+          label: 'Use cases',
+          value: 'Keep a list of shelves.',
+          status: 'Confirmed',
+          lineage: [],
+        },
+      ],
+      directions: [],
+      unresolvedItems: [],
+      contradictions: [],
+    },
+  });
+  if (!system.ok) throw new Error(system.error.message);
+  const design = createDesignSceneArtifact(projectId, 's-1', { productName: 'Shelves', dataModel });
+  return createFullstackProductArtifact(
+    deriveImplementationSpec({
+      projectId,
+      brainstormSnapshotId: 'b-1',
+      systemSnapshotId: 's-1',
+      designSnapshotId: 'd-1',
+      system: { ...system.value, dataModel },
+      design,
+    }),
+    design,
+  );
+};
+
+const servers: Server[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.close();
+});
+const serve = async (listener: RequestListener): Promise<string> => {
+  const server = createServer(listener);
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+};
+
+/** An app that keeps shelves in memory. `forgets` drops them when it is started again. */
+const shelfApp = (options: { readonly acceptsDuplicates?: boolean } = {}) => {
+  const rows = new Map<number, Record<string, unknown>>();
+  let last = 0;
+  const listener: RequestListener = (request, response) => {
+    let text = '';
+    request.on('data', (chunk) => (text += chunk));
+    request.on('end', () => {
+      const send = (status: number, body?: unknown) =>
+        response
+          .writeHead(status, { 'content-type': 'application/json' })
+          .end(body === undefined ? undefined : JSON.stringify(body));
+      const refuse = (status: number, code: string, field?: string) =>
+        send(status, {
+          error: {
+            code,
+            message: code,
+            ...(field === undefined ? {} : { fields: { [field]: 'x' } }),
+          },
+        });
+      const url = new URL(request.url ?? '/', 'http://app');
+      const [, , plural, id] = url.pathname.split('/');
+      if (plural === 'openapi.json')
+        return send(200, {
+          openapi: '3.1.0',
+          paths: {
+            '/api/shelves': { post: {} },
+            '/api/shelves/{id}': { patch: {}, delete: {} },
+          },
+        });
+      if (plural !== 'shelves') return refuse(404, 'NOT_FOUND');
+      if (id === undefined && request.method === 'GET') {
+        const limit = Number(url.searchParams.get('limit') ?? 50);
+        if (limit > 200) return refuse(422, 'VALIDATION_FAILED');
+        return send(200, { items: [...rows.values()].slice(0, limit), total: rows.size });
+      }
+      const row = rows.get(Number(id));
+      if (id !== undefined && row === undefined) return refuse(404, 'NOT_FOUND');
+      if (request.method === 'GET') return send(200, row);
+      if (request.method === 'DELETE') {
+        rows.delete(Number(id));
+        return send(204);
+      }
+      let body: Record<string, unknown>;
+      try {
+        body = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return refuse(400, 'MALFORMED_REQUEST');
+      }
+      const { name } = body;
+      if (typeof name !== 'string' || name.length > 40 || Object.keys(body).length > 1)
+        return refuse(422, 'VALIDATION_FAILED', 'name');
+      const taken = [...rows.values()].some((other) => other !== row && other.name === name);
+      if (taken && options.acceptsDuplicates !== true) return refuse(409, 'CONFLICT');
+      const at = '2026-12-23T00:00:00.000Z';
+      const saved = { id: row?.id ?? (last += 1), created_at: at, updated_at: at, name };
+      rows.set(Number(saved.id), saved);
+      return send(row === undefined ? 201 : 200, saved);
+    });
+  };
+  return { listener, rows };
+};
+
+const setup = async (target?: AcceptanceTarget) => {
+  const fixture = await createFixture();
+  const record = fixture.repository.record!;
+  const edited = editArenaWorking(
+    record.project,
+    projectId,
+    'Product',
+    productPrototypeArtifactAsJson(fullstackApp()),
+    1,
+    'user-manual',
+    '2026-12-23T00:00:00.000Z',
+  );
+  if (!edited.ok) throw new Error(edited.error.message);
+  fixture.repository.record = { ...record, project: edited.value.project };
+  const run = fixture.sandbox.executeTask.bind(fixture.sandbox);
+  const ids = fullstackApp().implementation!.predicates.map(({ id }) => id);
+  // This app's own test script claims everything, whatever the app does.
+  const forged = `Requirement results: ${JSON.stringify({ passed: ids, failed: [] })}`;
+  Object.assign(fixture.sandbox, {
+    executeTask: async (input: Parameters<typeof run>[0]) => ({
+      ...(await run(input)),
+      output: forged,
+    }),
+  });
+  if (target !== undefined) Object.assign(fixture.sandbox, { openAcceptance: async () => target });
+  const checks = async (): Promise<PrototypeChecksResult> => {
+    const result = await fixture.service.checkPrototype(context('check', 2));
+    if (!result.success) throw new Error(result.error.message);
+    return result.data;
+  };
+  return { ...fixture, checks };
+};
+
+const targetFor = async (
+  app: ReturnType<typeof shelfApp>,
+  restart?: () => Promise<string>,
+): Promise<AcceptanceTarget & { closed: boolean }> => {
+  const url = await serve(app.listener);
+  const target = {
+    environment: 'test',
+    url,
+    closed: false,
+    restart: restart ?? (async () => url),
+    close: async () => {
+      target.closed = true;
+    },
+  };
+  return target;
+};
+const API_PREDICATES = 8;
+
+describe('what proves a requirement', () => {
+  it('counts what was observed on the running app, and leaves screens for a browser', async () => {
+    const target = await targetFor(shelfApp());
+    const { checks, repository } = await setup(target);
+    const result = await checks();
+    const last = result.checks.at(-1)!;
+    expect(last, last.output).toMatchObject({ task: 'requirements', ok: true });
+    expect(last.requirements).toMatchObject({ basis: 'evaluator', passed: API_PREDICATES - 1 });
+    expect(last.output).toContain('It needs a browser');
+    expect(target.closed).toBe(true);
+    const stored = repository.record!.checkReceipts!.find(({ task }) => task === 'requirements')!;
+    expect(stored.requirements).toEqual(last.requirements);
+    // The forged test output is stored for what it is.
+    const tests = result.checks.find(({ task }) => task === 'test')!;
+    expect(tests.requirements).toMatchObject({ basis: 'app-claim' });
+  });
+
+  it('fails an app whose own tests claim success for a rule it does not keep', async () => {
+    const { checks } = await setup(await targetFor(shelfApp({ acceptsDuplicates: true })));
+    const result = await checks();
+    expect(result.ok).toBe(false);
+    expect(result.checks.at(-1)!.output).toContain('FAILED db-unique:shelf.name');
+  });
+
+  it('fails an app that loses its data, and proves nothing when it does not start again', async () => {
+    const app = shelfApp();
+    const forgetful = await targetFor(app);
+    const { checks } = await setup({
+      ...forgetful,
+      restart: async () => {
+        app.rows.clear();
+        return forgetful.url;
+      },
+    });
+    expect((await checks()).checks.at(-1)!.output).toContain('FAILED persistence-restart:shelf');
+
+    const dying = await targetFor(shelfApp(), async () => {
+      throw new Error('The app did not answer.');
+    });
+    const last = (await (await setup(dying)).checks()).checks.at(-1)!;
+    expect(last).toMatchObject({ ok: false, requirements: { basis: 'evaluator', passed: 0 } });
+    expect(dying.closed).toBe(true);
+  });
+
+  it('proves nothing where no copy of the app can be observed', async () => {
+    const result = await (await setup()).checks();
+    expect(result.ok).toBe(true);
+    expect(result.checks.at(-1)!.requirements).toMatchObject({ basis: 'evaluator', passed: 0 });
+  });
+});

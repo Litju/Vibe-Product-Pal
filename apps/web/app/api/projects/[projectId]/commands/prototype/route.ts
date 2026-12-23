@@ -52,6 +52,9 @@ const taskNames = new Set([
   'verify_checksums',
 ]);
 
+const prototypeSessionId = (body: Readonly<Record<string, unknown>>): string =>
+  requiredString(body, 'sessionId') ?? 'web-prototype-session';
+
 const prototypeContextFor = (
   body: Readonly<Record<string, unknown>>,
   projectId: string,
@@ -62,7 +65,7 @@ const prototypeContextFor = (
     projectId,
     commandId,
     idempotencyKey: requiredString(body, 'idempotencyKey') ?? commandId,
-    sessionId: requiredString(body, 'sessionId') ?? 'web-prototype-session',
+    sessionId: prototypeSessionId(body),
     expectedWorkingRevision,
     authority: {
       classification: 'user-directed' as const,
@@ -87,10 +90,18 @@ export async function POST(
   const action = requiredString(body, 'action');
   if (action === null) return badRequest('Prototype commands require an action.');
   try {
-    const record = await openWebProject(projectId);
     const prototypeApplicationService = prototypeApplicationServiceForRequest(
       request.headers.get('x-vercel-oidc-token') ?? undefined,
     );
+    // Asking about or stopping a running app needs the project and a member who may change it,
+    // nothing else: not the active step, and not the current revision.
+    if (action === 'preview' && body.previewAction === 'stop')
+      return mutationResponse(await prototypeApplicationService.stopRunningApps(projectId));
+    if (action === 'preview' && body.previewAction === 'status')
+      return mutationResponse(
+        await prototypeApplicationService.runningApp(projectId, prototypeSessionId(body)),
+      );
+    const record = await openWebProject(projectId);
     const currentRevision = record.project.arenas.Product.workingRevision;
     const expectedWorkingRevision =
       requiredNumber(body, 'expectedWorkingRevision') ?? currentRevision;
@@ -196,8 +207,8 @@ export async function POST(
     }
     if (action === 'preview') {
       const previewAction = requiredString(body, 'previewAction');
-      if (previewAction !== 'start' && previewAction !== 'restart' && previewAction !== 'stop')
-        return badRequest('Prototype preview requires start, restart, or stop.');
+      if (previewAction !== 'start' && previewAction !== 'restart')
+        return badRequest('Prototype preview requires start, restart, stop, or status.');
       return mutationResponse(
         await prototypeApplicationService.previewPrototype({ ...command, action: previewAction }),
       );

@@ -205,6 +205,7 @@ export const acceptingSessions = (): ArenaSessions => {
       startAppPreview: ok,
       setUpComputer: ok,
       checkAppPreview: async () => undefined,
+      findRunningApp: async () => undefined,
       regenerateProduct: async () => ok(),
       promoteSourceChange: async () => ok(),
       applyUserDirectedSourceSet: async () => ok(),

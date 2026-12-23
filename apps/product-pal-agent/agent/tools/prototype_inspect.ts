@@ -8,7 +8,8 @@ export default defineTool({
   inputSchema: z.union([
     z.object({
       operation: z.literal('read'),
-      paths: z.array(z.string().min(1).max(240)).min(1).max(20),
+      // Loose on purpose: a path that cannot exist is answered on its own, beside the others.
+      paths: z.array(z.string().max(1_000)).min(1).max(20),
     }),
     z.object({ operation: z.literal('read'), path: z.string().min(1).max(240) }),
     z.object({ operation: z.literal('glob'), pattern: z.string().min(1).max(240) }),

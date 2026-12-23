@@ -18,6 +18,7 @@ import {
   type CleanroomQualificationResult,
   type ExecutionSandboxPort,
   type PrototypeSandboxIdentity,
+  type RunningApp,
   type SandboxDiagnostics,
   type SandboxHandle,
   type SandboxInspectionRequest,
@@ -26,6 +27,7 @@ import {
   type SandboxTaskResult,
   type SandboxWorkingTreeDiff,
   normalizeSandboxPath,
+  workspaceFingerprintFor,
 } from '@vibeproductpal/application';
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -45,6 +47,9 @@ interface LocalPreview {
   logs: string;
   /** Null while the server runs; the exit code once it has stopped on its own. */
   exitCode: number | null;
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly sourceFingerprint: string;
 }
 
 /**
@@ -426,7 +431,16 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
         env: environment,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const preview: LocalPreview = { child, port, plan, logs: '', exitCode: null };
+      const preview: LocalPreview = {
+        child,
+        port,
+        plan,
+        logs: '',
+        exitCode: null,
+        runId: randomUUID(),
+        startedAt: new Date().toISOString(),
+        sourceFingerprint: workspaceFingerprintFor(this.currentFiles(state)),
+      };
       const append = (chunk: Buffer): void => {
         preview.logs = redact((preview.logs + chunk.toString('utf8')).slice(-MAX_OUTPUT_BYTES));
       };
@@ -454,6 +468,36 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
         ready: true,
       };
     });
+  }
+
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    return [...this.prototypes.values()].flatMap(({ handle, preview }) =>
+      handle.projectId !== projectId || preview === null || preview.exitCode !== null
+        ? []
+        : [
+            {
+              runId: preview.runId,
+              sandboxId: handle.id,
+              sessionId: handle.sessionId,
+              url: `http://127.0.0.1:${preview.port}`,
+              sourceFingerprint: preview.sourceFingerprint,
+              startedAt: preview.startedAt,
+            },
+          ],
+    );
+  }
+
+  public async stopApps(projectId: string): Promise<number> {
+    let stopped = 0;
+    for (const state of [...this.prototypes.values()])
+      if (state.handle.projectId === projectId)
+        await this.serialized(state.handle.id, async () => {
+          if (state.preview === null) return;
+          if (state.preview.exitCode === null) stopped += 1;
+          killProcessTree(state.preview.child);
+          state.preview = null;
+        });
+    return stopped;
   }
 
   public async readDiagnostics(input: {

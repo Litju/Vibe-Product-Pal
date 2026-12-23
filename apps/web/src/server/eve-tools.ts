@@ -602,6 +602,13 @@ const runTool = async (
   if (toolName.startsWith('prototype_')) {
     const prototypeApplicationService = prototypeApplicationServiceForRequest(requestOidcToken);
     const prototypeContext = { ...context, sessionId };
+    // Stopping is not a change to the project, so it works from any step and moves none.
+    if (toolName === 'prototype_preview' && input.action === 'stop') {
+      const stopped = await prototypeApplicationService.stopRunningApps(binding.projectId);
+      return stopped.success
+        ? ok(binding.arena, record.project.revision, [], stopped.data)
+        : failed(stopped);
+    }
     if (toolName === 'prototype_inspect') {
       const operation = typeof input.operation === 'string' ? input.operation : 'runtime';
       const request =
@@ -683,7 +690,7 @@ const runTool = async (
     }
     if (
       toolName === 'prototype_preview' &&
-      (input.action === 'start' || input.action === 'restart' || input.action === 'stop')
+      (input.action === 'start' || input.action === 'restart')
     )
       return applyMutation(
         prototypeApplicationService.previewPrototype({ ...prototypeContext, action: input.action }),

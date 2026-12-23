@@ -235,6 +235,8 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
   readonly setUpComputer: () => SessionOutcome;
   /** Asks the server whether the app shown as running still is. */
   readonly checkAppPreview: () => Promise<void>;
+  /** Asks the server whether this project runs an app, also one this page did not start. */
+  readonly findRunningApp: () => Promise<void>;
   /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
   readonly regenerateProduct: () => Promise<SessionOutcome>;
   readonly stageSourceEdit: (path: string, content: string) => void;

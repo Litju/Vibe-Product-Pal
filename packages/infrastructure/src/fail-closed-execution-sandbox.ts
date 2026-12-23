@@ -2,6 +2,7 @@ import type {
   CleanroomQualificationResult,
   ExecutionSandboxPort,
   PrototypeSandboxIdentity,
+  RunningApp,
   SandboxHandle,
 } from '@vibeproductpal/application';
 
@@ -30,6 +31,13 @@ export class FailClosedExecutionSandboxPort implements ExecutionSandboxPort {
   }
   public async preview(_input: Parameters<ExecutionSandboxPort['preview']>[0]) {
     return unavailable();
+  }
+  /** No app was ever started here, so there is nothing to list or stop. */
+  public async runningApps(_projectId: string): Promise<readonly RunningApp[]> {
+    return [];
+  }
+  public async stopApps(_projectId: string): Promise<number> {
+    return 0;
   }
   public async readDiagnostics(_input: Parameters<ExecutionSandboxPort['readDiagnostics']>[0]) {
     return unavailable();

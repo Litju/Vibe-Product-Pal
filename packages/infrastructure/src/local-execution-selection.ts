@@ -1,8 +1,10 @@
 import type {
+  AcceptanceTarget,
   CanonicalSourceFile,
   CleanroomQualificationResult,
   ExecutionSandboxPort,
   PrototypeSandboxIdentity,
+  RunningApp,
   SandboxHandle,
   SandboxInspectionRequest,
   SandboxInspectionResult,
@@ -82,6 +84,13 @@ export class UnavailableLocalExecutionSandboxPort implements ExecutionSandboxPor
     readonly action: 'start' | 'restart' | 'stop';
   }): Promise<{ readonly status: string; readonly url?: string }> {
     return this.refuse();
+  }
+  /** No app was ever started here, so there is nothing to list or stop. */
+  public async runningApps(_projectId: string): Promise<readonly RunningApp[]> {
+    return [];
+  }
+  public async stopApps(_projectId: string): Promise<number> {
+    return 0;
   }
   public async readDiagnostics(_input: {
     readonly sandbox: SandboxHandle;
@@ -177,10 +186,17 @@ export const selectLocalExecutionSandbox = async (
 /**
  * An ExecutionSandboxPort that resolves its selection on first use. The
  * platforms need a synchronous port, and the Docker probe is asynchronous.
+ *
+ * A backend that opened a sandbox owns its containers, networks and volumes, and only it can
+ * remove them. So a working container backend is never replaced, and one that is replaced
+ * ends everything it holds first.
  */
 export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   private selection: Promise<LocalExecutionSelection> | null = null;
-  private preparing: Promise<string> | null = null;
+  private preparing: Promise<LocalExecutionProbe> | null = null;
+  /** Projects that ever had a sandbox here; asking about any other must not start a check. */
+  private readonly projects = new Set<string>();
+  private readonly opening = new Set<Promise<unknown>>();
 
   public constructor(
     private readonly environment: NodeJS.ProcessEnv = process.env,
@@ -202,16 +218,33 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   }
 
   /** One-time setup, only when a person asks for it: downloads and builds the runtime image. */
-  public async prepare(): Promise<LocalExecutionProbe> {
-    this.preparing ??= ContainerExecutionSandboxPort.prepareImage(this.runtimeFactory()).finally(
-      () => {
-        this.preparing = null;
-      },
-    );
-    await this.preparing;
-    // A check that began before the image existed must not answer for after.
-    this.selection = null;
-    return (await this.selected()).probe;
+  public prepare(): Promise<LocalExecutionProbe> {
+    return (this.preparing ??= this.prepareOnce().finally(() => {
+      this.preparing = null;
+    }));
+  }
+
+  private async prepareOnce(): Promise<LocalExecutionProbe> {
+    await ContainerExecutionSandboxPort.prepareImage(this.runtimeFactory());
+    // Also waits for a check that was already under way, so two backends are never both in use.
+    let current: LocalExecutionSelection | null = null;
+    while (this.selection !== null && current?.isolation !== 'trusted-unisolated') {
+      current = await this.selected().catch(() => null);
+      if (current?.isolation === 'container') return current.port.probe();
+    }
+    // Asked again: a check that began before the image existed must not answer for after.
+    const next = selectLocalExecutionSandbox(this.environment, this.runtimeFactory());
+    if (current?.isolation !== 'trusted-unisolated') {
+      this.selection = next;
+      return (await this.selected()).probe;
+    }
+    // The unisolated runner keeps serving until a container is ready to take over from it.
+    const selection = await next;
+    if (selection.isolation !== 'container') return selection.probe;
+    this.selection = next;
+    await Promise.allSettled(this.opening);
+    for (const projectId of [...this.projects]) await current.port.stopPrototypeSession(projectId);
+    return selection.probe;
   }
 
   private async port(): Promise<ExecutionSandboxPort> {
@@ -222,7 +255,26 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     return (await this.port()).probe();
   }
   public async ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle> {
-    return (await this.port()).ensurePrototypeSession(input);
+    const port = await this.port();
+    this.projects.add(input.projectId);
+    const opening = port.ensurePrototypeSession(input);
+    this.opening.add(opening);
+    try {
+      return await opening;
+    } finally {
+      this.opening.delete(opening);
+    }
+  }
+  public async openAcceptance(
+    input: Parameters<NonNullable<ExecutionSandboxPort['openAcceptance']>>[0],
+  ): Promise<AcceptanceTarget | null> {
+    return (await (await this.port()).openAcceptance?.(input)) ?? null;
+  }
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    return this.projects.has(projectId) ? (await this.port()).runningApps(projectId) : [];
+  }
+  public async stopApps(projectId: string): Promise<number> {
+    return this.projects.has(projectId) ? (await this.port()).stopApps(projectId) : 0;
   }
   public async syncCanonicalWorkspace(
     input: Parameters<ExecutionSandboxPort['syncCanonicalWorkspace']>[0],

@@ -9,9 +9,11 @@ import {
   sha256FileContent,
   workspaceFingerprintFor,
   type CanonicalSourceFile,
+  type AcceptanceTarget,
   type CleanroomQualificationResult,
   type ExecutionSandboxPort,
   type PrototypeSandboxIdentity,
+  type RunningApp,
   type SandboxDiagnostics,
   type SandboxHandle,
   type SandboxInspectionRequest,
@@ -269,14 +271,19 @@ export const createWorkspaceTar = (
 /* Port                                                                       */
 /* -------------------------------------------------------------------------- */
 
-interface Preview {
-  readonly plan: PreviewPlan;
+interface ServedApp {
   readonly network: string;
   readonly app: string;
   readonly forwarder: string;
   readonly hostPort: number;
+}
+
+interface Preview extends ServedApp {
+  readonly plan: PreviewPlan;
   readonly watchdog: ReturnType<typeof setTimeout>;
   readonly startedAt: string;
+  /** What it was built from, prepared changes included. Later edits do not change it. */
+  readonly sourceFingerprint: string;
 }
 
 interface ContainerSession {
@@ -775,13 +782,51 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         await this.destroy(session.handle);
   }
 
+  /** Waits its turn: a start still under way would create containers nobody owns afterwards. */
   public async destroy(handle: SandboxHandle): Promise<void> {
-    const session = this.sessions.get(handle.id);
-    if (session === undefined) return;
-    await this.stopPreview(session);
-    this.sessions.delete(handle.id);
-    for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
-    await this.removeHandleResources(handle.id);
+    await this.serialized(handle.id, async () => {
+      const session = this.sessions.get(handle.id);
+      if (session === undefined) return;
+      // Everything the handle owns is removed below, including an app that would not stop.
+      await this.stopPreview(session).catch(() => undefined);
+      this.sessions.delete(handle.id);
+      for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
+      await this.removeHandleResources(handle.id);
+    });
+  }
+
+  private sessionsOf(projectId: string): readonly ContainerSession[] {
+    return [...this.sessions.values()].filter(
+      ({ handle }) => handle.projectId === projectId && handle.kind === 'prototype',
+    );
+  }
+
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    const apps: RunningApp[] = [];
+    for (const { handle, preview } of this.sessionsOf(projectId))
+      if (preview !== null && (await this.isRunning(preview.app)))
+        apps.push({
+          runId: preview.app,
+          sandboxId: handle.id,
+          sessionId: handle.sessionId,
+          url: `http://127.0.0.1:${preview.hostPort}`,
+          sourceFingerprint: preview.sourceFingerprint,
+          startedAt: preview.startedAt,
+        });
+    return apps.sort((left, right) => (left.startedAt < right.startedAt ? -1 : 1));
+  }
+
+  public async stopApps(projectId: string): Promise<number> {
+    let stopped = 0;
+    for (const session of this.sessionsOf(projectId))
+      await this.serialized(session.handle.id, async () => {
+        const { preview } = session;
+        if (preview === null) return;
+        const wasRunning = await this.isRunning(preview.app);
+        await this.stopPreview(session);
+        if (wasRunning) stopped += 1;
+      });
+    return stopped;
   }
 
   /* ----------------------------- install & run --------------------------- */
@@ -1019,8 +1064,40 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     readonly profile: string;
     readonly ready: boolean;
   }> {
-    const plan = previewPlanFor([...session.files].map(([path, content]) => ({ path, content })));
+    const source = [...session.files].map(([path, content]) => ({ path, content }));
+    const plan = previewPlanFor(source);
+    const sourceFingerprint = workspaceFingerprintFor(source);
     session.previewState = 'starting';
+    try {
+      await this.buildFor(session, plan);
+      await this.ensureVolume(session, this.dataVolume(session), 'data');
+      const served = await this.serve(session, plan, { data: this.dataVolume(session) });
+      const watchdog = setTimeout(() => {
+        void this.stopPreviewLocked(session.handle.id).catch(() => undefined);
+      }, PREVIEW_MAX_LIFETIME_MS);
+      watchdog.unref();
+      session.preview = {
+        plan,
+        ...served,
+        watchdog,
+        startedAt: new Date().toISOString(),
+        sourceFingerprint,
+      };
+      session.previewState = 'ready';
+      session.previewExitCode = null;
+      return {
+        status: 'running',
+        url: `http://127.0.0.1:${served.hostPort}`,
+        profile: plan.profile,
+        ready: true,
+      };
+    } catch (caught) {
+      session.previewState = 'idle';
+      throw caught;
+    }
+  }
+
+  private async buildFor(session: ContainerSession, plan: PreviewPlan): Promise<void> {
     if (!session.installed) {
       const install = await this.installPackages(session);
       if (install.exitCode !== 0 || install.timedOut)
@@ -1029,19 +1106,30 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         );
       session.installed = true;
     }
-    if (plan.buildScript !== null) {
-      const build = await this.runScript(session, plan.buildScript, BUILD_TIMEOUT_MS);
-      if (!build.ok) {
-        session.previewState = 'idle';
-        throw new Error(`Preview build failed: ${build.output}`);
-      }
-    }
+    if (plan.buildScript === null) return;
+    const build = await this.runScript(session, plan.buildScript, BUILD_TIMEOUT_MS);
+    if (!build.ok) throw new Error(`Preview build failed: ${build.output}`);
+  }
+
+  private async unserve(served: ServedApp): Promise<void> {
+    await this.removeContainer(served.forwarder);
+    await this.removeContainer(served.app);
+    await this.invoke(['network', 'rm', served.network], { timeoutMs: 30_000 }).catch(
+      () => undefined,
+    );
+  }
+
+  /** Starts the built app on its own network and waits until it answers. */
+  private async serve(
+    session: ContainerSession,
+    plan: PreviewPlan,
+    options: { readonly data: string; readonly sourceReadOnly?: boolean },
+  ): Promise<ServedApp> {
     const port = plan.kind === 'fullstack' ? 3000 : 4173;
     const token = randomUUID().slice(0, 8);
     const network = `${session.prefix}-net-${token}`;
     const app = `${session.prefix}-app-${token}`;
     const forwarder = `${session.prefix}-fwd-${token}`;
-    await this.ensureVolume(session, this.dataVolume(session), 'data');
     await this.ensureNetwork(session, network, 'preview', true);
     const env =
       plan.kind === 'fullstack'
@@ -1051,11 +1139,6 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       plan.kind === 'fullstack'
         ? ['node', 'server/index.ts']
         : ['pnpm', 'run', plan.script ?? 'dev', '--', '--host', '0.0.0.0', '--port', String(port)];
-    const dispose = async (): Promise<void> => {
-      await this.removeContainer(forwarder);
-      await this.removeContainer(app);
-      await this.invoke(['network', 'rm', network], { timeoutMs: 30_000 }).catch(() => undefined);
-    };
     try {
       await this.must(
         runArguments({
@@ -1065,8 +1148,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           network,
           aliases: ['app'],
           volumes: [
-            `${this.workVolume(session, session.generation)}:/workspace`,
-            `${this.dataVolume(session)}:/data`,
+            `${this.workVolume(session, session.generation)}:/workspace${options.sourceReadOnly === true ? ':ro' : ''}`,
+            `${options.data}:/data`,
           ],
           env,
           // PGlite peaks near 1.1 GB while it creates a new database, then settles near 650 MB.
@@ -1125,32 +1208,60 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           `Preview did not answer ${plan.healthPath} before the readiness timeout (${state.stdout.trim()}). ${redactSandboxOutput(`${logs.stdout}${logs.stderr}`)}`,
         );
       }
-      const watchdog = setTimeout(() => {
-        void this.stopPreviewLocked(session.handle.id);
-      }, PREVIEW_MAX_LIFETIME_MS);
-      watchdog.unref();
-      session.preview = {
-        plan,
-        network,
-        app,
-        forwarder,
-        hostPort,
-        watchdog,
-        startedAt: new Date().toISOString(),
-      };
-      session.previewState = 'ready';
-      session.previewExitCode = null;
-      return {
-        status: 'running',
-        url: `http://127.0.0.1:${hostPort}`,
-        profile: plan.profile,
-        ready: true,
-      };
+      return { network, app, forwarder, hostPort };
     } catch (caught) {
-      session.previewState = 'idle';
-      await dispose();
+      await this.unserve({ network, app, forwarder, hostPort: 0 });
       throw caught;
     }
+  }
+
+  /**
+   * A second copy of the app for the evaluator: a fresh build, a new empty database and a
+   * read-only source, next to any app a person has open. Its containers and data carry the
+   * session's label, so they go with the session even when nobody closes it.
+   */
+  public async openAcceptance(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<AcceptanceTarget> {
+    return this.serialized(input.sandbox.id, async () => {
+      const session = this.session(input.sandbox);
+      this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+      const plan = previewPlanFor([...session.files].map(([path, content]) => ({ path, content })));
+      await this.buildFor(session, plan);
+      const data = `${session.prefix}-acceptance-${randomUUID().slice(0, 8)}`;
+      await this.ensureVolume(session, data, 'acceptance');
+      let served: ServedApp | null = null;
+      const close = async (): Promise<void> => {
+        if (served !== null) await this.unserve(served);
+        served = null;
+        await this.invoke(['volume', 'rm', '-f', data], { timeoutMs: 30_000 });
+      };
+      const open = async (): Promise<string> => {
+        served = await this.serve(session, plan, { data, sourceReadOnly: true });
+        return `http://127.0.0.1:${served.hostPort}`;
+      };
+      try {
+        return {
+          environment: `container ${RUNTIME_IMAGE_TAG}`,
+          url: await open(),
+          restart: async () => {
+            if (served !== null) {
+              // Asked to stop first, so what is checked is what a normal restart keeps.
+              await this.invoke(['stop', '--time', '10', served.app], { timeoutMs: 30_000 });
+              await this.unserve(served);
+              served = null;
+            }
+            return open();
+          },
+          close,
+        };
+      } catch (caught) {
+        await close();
+        throw caught;
+      }
+    });
   }
 
   private async stopPreviewLocked(handleId: string): Promise<void> {
@@ -1163,11 +1274,14 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   private async stopPreview(session: ContainerSession): Promise<void> {
     const preview = session.preview;
     if (preview === null) return;
+    await this.removeContainer(preview.forwarder);
+    await this.removeContainer(preview.app);
+    // Forgetting a container that is still up would leave it running with no owner.
+    if (await this.isRunning(preview.app))
+      throw new Error('The app container is still running. Docker did not stop it. Try again.');
     clearTimeout(preview.watchdog);
     session.preview = null;
     session.previewState = 'stopped';
-    await this.removeContainer(preview.forwarder);
-    await this.removeContainer(preview.app);
     await this.invoke(['network', 'rm', preview.network], { timeoutMs: 30_000 }).catch(
       () => undefined,
     );

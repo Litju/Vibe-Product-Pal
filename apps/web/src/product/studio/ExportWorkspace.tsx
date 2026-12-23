@@ -15,6 +15,8 @@ import {
   Check,
   Package,
   RotateCw,
+  Square,
+  TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -28,7 +30,11 @@ import {
   StageStatus,
   type MarkKind,
 } from '../components/atelier/Atelier';
-import type { ExportMaterializationProfile, ExportArenaSession } from './arena-sessions';
+import type {
+  ExportMaterializationProfile,
+  ExportArenaSession,
+  ProductArenaSession,
+} from './arena-sessions';
 import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
 const PROFILE_LABELS: Readonly<Record<ExportMaterializationProfile, string>> = {
@@ -85,11 +91,50 @@ const ReadinessRow = ({
   );
 };
 
+/** The app started in Preview goes on running here, so it must also be possible to stop it here. */
+const RunningAppNotice = ({ product }: { readonly product: ProductArenaSession }) => {
+  const { appPreview } = useSyncExternalStore(
+    product.subscribe,
+    product.getSnapshot,
+    product.getSnapshot,
+  );
+  useEffect(() => {
+    void product.findRunningApp();
+    const timer = setInterval(() => void product.findRunningApp(), 15_000);
+    return () => clearInterval(timer);
+  }, [product]);
+  const stopping = appPreview.status === 'stopping';
+  if (appPreview.status !== 'running' && !stopping) return null;
+  return (
+    <div className="alert canvas-alert" role="status">
+      <TriangleAlert aria-hidden="true" />
+      <div>
+        <strong>Your app is still running</strong>
+        <span>
+          {appPreview.error ??
+            'It was started in Preview and uses this project’s sandbox. Exporting does not need it.'}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="button button-sm"
+        disabled={stopping}
+        onClick={() => product.startAppPreview('stop')}
+      >
+        <Square aria-hidden="true" />
+        {stopping ? 'Stopping…' : 'Stop the app'}
+      </button>
+    </div>
+  );
+};
+
 export const ExportWorkspace = ({
   session,
+  product,
   onOpenProjects,
 }: {
   readonly session: ExportArenaSession;
+  readonly product: ProductArenaSession;
   readonly onOpenProjects?: (() => void) | undefined;
 }) => {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
@@ -194,6 +239,7 @@ export const ExportWorkspace = ({
             {saved.written ? 'Written to a folder you chose' : 'Downloaded as one package file'}
           </p>
         </header>
+        <RunningAppNotice product={product} />
         <section className="canvas-well-shell export-saved-shell" aria-label="Export saved">
           <div className="panel-plane export-saved">
             <span className="export-seal" aria-hidden="true">
@@ -269,6 +315,7 @@ export const ExportWorkspace = ({
           Choose the files, confirm readiness, then write them to a folder
         </p>
       </header>
+      <RunningAppNotice product={product} />
 
       {errorText && (
         <div className="alert canvas-alert" role="alert">

@@ -261,12 +261,13 @@ describe('running app preview', () => {
   });
 
   it('lets a stop overtake a start that is still waiting, and ignores that start’s late answer', async () => {
-    const { session, mutateResult } = setup();
+    const { session, mutateResult, queryResult } = setup();
     let finishStart: (value: unknown) => void = () => undefined;
     mutateResult.mockImplementationOnce(
       () => new Promise((resolve) => (finishStart = resolve)) as never,
     );
-    mutateResult.mockResolvedValueOnce(ok({ status: 'stopped' }));
+    // Not queued with the start, or it could only be sent once the start had finished.
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped', stopped: 1 }));
     session.startAppPreview('start');
     expect(session.startAppPreview('start').ok).toBe(false);
     expect(session.startAppPreview('stop').ok).toBe(true);
@@ -323,6 +324,34 @@ describe('running app preview', () => {
     queryResult.mockRejectedValueOnce(new Error('offline'));
     await session.checkAppPreview();
     expect(session.getSnapshot().appPreview.status).toBe('running');
+  });
+
+  it('goes on offering to stop an app that did not stop', async () => {
+    const { session, queryResult } = await runningApp();
+    queryResult.mockResolvedValueOnce(refused('The app container is still running.'));
+    expect(session.startAppPreview('stop').ok).toBe(true);
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
+    expect(session.getSnapshot().appPreview.error).toMatch(/still running/);
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped', stopped: 1 }));
+    session.startAppPreview('stop');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('idle'));
+    expect(session.getSnapshot().appPreview).toMatchObject({ url: null, error: null });
+  });
+
+  it('finds an app this page did not start, and notices when it is gone', async () => {
+    const { session, queryResult } = setup();
+    queryResult.mockResolvedValueOnce(
+      ok({ status: 'running', url: 'http://127.0.0.1:4321', sourceFingerprint: 'source-0' }),
+    );
+    await session.findRunningApp();
+    expect(session.getSnapshot().appPreview).toMatchObject({
+      status: 'running',
+      url: 'http://127.0.0.1:4321/',
+      outOfDate: true,
+    });
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped' }));
+    await session.findRunningApp();
+    expect(session.getSnapshot().appPreview).toMatchObject({ status: 'ended', url: null });
   });
 
   it('refuses to stop an app that is not running', () => {

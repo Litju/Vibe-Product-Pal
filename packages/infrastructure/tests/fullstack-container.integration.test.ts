@@ -7,7 +7,12 @@ import {
   deriveImplementationSpec,
   type SystemDataModel,
 } from '@vibeproductpal/domain';
-import { workspaceFingerprintFor, type SandboxHandle } from '@vibeproductpal/application';
+import {
+  observeRequirements,
+  sha256FileContent,
+  workspaceFingerprintFor,
+  type SandboxHandle,
+} from '@vibeproductpal/application';
 import {
   ContainerExecutionSandboxPort,
   createVercelSandboxFactory,
@@ -143,7 +148,10 @@ const repository = () => {
     }),
     design,
   );
-  return artifact.source!.files.map(({ path, content }) => ({ path, content }));
+  return {
+    files: artifact.source!.files.map(({ path, content }) => ({ path, content })),
+    spec: artifact.implementation!,
+  };
 };
 
 for (const { name, enabled, port, prepare } of hosts)
@@ -155,7 +163,7 @@ for (const { name, enabled, port, prepare } of hosts)
     }, 120_000);
 
     it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
-      const files = repository();
+      const { files, spec } = repository();
       const binding = {
         canonicalRevision: 1,
         workspaceFingerprint: workspaceFingerprintFor(files),
@@ -213,5 +221,49 @@ for (const { name, enabled, port, prepare } of hosts)
       };
       expect(after.total).toBe(1);
       expect(after.items).toEqual([expect.objectContaining({ borrower: 'Sam' })]);
+
+      // The evaluator gets a copy with its own empty data, next to the app a person has open.
+      const observe = async () => {
+        const target = await port.openAcceptance({ sandbox: sandbox!, ...binding });
+        try {
+          expect(target.url).not.toBe(restarted.url);
+          return await observeRequirements({ spec, target });
+        } finally {
+          await target.close();
+        }
+      };
+      const sound = await observe();
+      expect(sound.complete).toBe(true);
+      expect(sound.observations.filter(({ status }) => status === 'failed')).toEqual([]);
+      expect(
+        sound.observations
+          .filter(({ status }) => status === 'not-observed')
+          .every(({ predicateId }) => predicateId.startsWith('ui-')),
+      ).toBe(true);
+      const untouched = await fetch(`${restarted.url}/api/loans`);
+      expect(((await untouched.json()) as { total: number }).total).toBe(1);
+
+      // A defect that compiles is seen in the behaviour, on the prepared source.
+      const path = 'server/routes/loans.ts';
+      const source = files.find((file) => file.path === path)!.content;
+      const anchor = 'if (clash !== undefined) throw';
+      expect(source.split(anchor)).toHaveLength(2);
+      await port.editWorkingTree({
+        sandbox,
+        ...binding,
+        edits: [
+          {
+            path,
+            expectedSha256: sha256FileContent(source),
+            content: source.replace(anchor, 'if (clash !== undefined && clash.id < 0) throw'),
+          },
+        ],
+      });
+      const defective = await observe();
+      expect(
+        defective.observations
+          .filter(({ status }) => status === 'failed')
+          .map(({ predicateId }) => predicateId),
+      ).toEqual(['invariant:loan.free']);
     });
   });

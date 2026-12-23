@@ -45,6 +45,14 @@ import {
   validateSandboxDiffPromotion,
   workspaceFingerprintFor,
 } from './execution-sandbox-port';
+import type { RunningAppBrowserPort } from './app-browser';
+import {
+  RunningAppService,
+  type AppObservation,
+  type ObserveRunningAppCommand,
+  type RunningAppResult,
+  type RunningAppStatus,
+} from './running-app-service';
 
 export const PROTOTYPE_RUN_COMPATIBILITY = Object.freeze({
   status: 'LEGACY_COMPATIBILITY',
@@ -275,6 +283,15 @@ export interface PrototypeReadResult {
   readonly error?: string;
 }
 
+const isSandboxPath = (path: string): boolean => {
+  try {
+    normalizeSandboxPath(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const READ_MANY_LIMIT = 20;
 const READ_MANY_CHARACTERS = 200_000;
 /** A new check does not start after this long, so the caller's request can still be answered. */
@@ -464,11 +481,42 @@ export class PrototypeApplicationService {
     { readonly source: string; readonly results: Map<CheckTask, SandboxTaskResult> }
   >();
 
+  /** Starts that have not finished yet. A stop waits for them, so it always has the last word. */
+  private readonly starting = new Map<string, Set<Promise<unknown>>>();
+  private readonly running: RunningAppService;
+
   public constructor(
     private readonly canonical: CanonicalProjectService,
     private readonly execution: ExecutionSandboxPort,
-    private readonly options: { readonly now: () => string },
-  ) {}
+    private readonly options: {
+      readonly now: () => string;
+      readonly browser?: RunningAppBrowserPort;
+    },
+  ) {
+    this.running = new RunningAppService(canonical, execution, options.browser);
+  }
+
+  /** Needs only the project: any step may be active, and the caller may be behind. */
+  public async stopRunningApps(
+    projectId: string,
+  ): Promise<RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>> {
+    await Promise.allSettled(this.starting.get(projectId) ?? []);
+    return this.running.stop(projectId);
+  }
+
+  public runningApp(
+    projectId: string,
+    sessionId?: string,
+  ): Promise<RunningAppResult<RunningAppStatus>> {
+    return this.running.status(projectId, sessionId);
+  }
+
+  /** Opens the running app in a browser this host controls, and reports what is there. */
+  public observeRunningApp(
+    input: ObserveRunningAppCommand,
+  ): Promise<RunningAppResult<AppObservation>> {
+    return this.running.observe(input);
+  }
 
   /** Sets this computer up to run apps, where that is something a computer needs. */
   public async prepareExecution(): Promise<
@@ -516,7 +564,10 @@ export class PrototypeApplicationService {
     });
   }
 
-  /** One missing file must not hide the others, so each path answers for itself. */
+  /**
+   * One missing or malformed path must not hide the others, so each answers for itself. Only
+   * well-formed paths are sent to the sandbox, which refuses a whole request for one bad path.
+   */
   private async readMany(
     workspace: Workspace,
     requested: readonly string[],
@@ -524,18 +575,22 @@ export class PrototypeApplicationService {
     const paths = [...new Set(requested)];
     if (paths.length === 0 || paths.length > READ_MANY_LIMIT)
       return failure('INVALID_OPERATION', `Read between 1 and ${READ_MANY_LIMIT} files at once.`);
+    const usable = new Set(paths.filter(isSandboxPath));
     const found = new Map(
-      (
-        await this.execution.inspectWorkingTree({
-          sandbox: workspace.sandbox,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          request: { operation: 'read_many', paths },
-        })
-      ).map(({ path, content }) => [path, content]),
+      usable.size === 0
+        ? []
+        : (
+            await this.execution.inspectWorkingTree({
+              sandbox: workspace.sandbox,
+              canonicalRevision: workspace.canonicalRevision,
+              workspaceFingerprint: workspace.workspaceFingerprint,
+              request: { operation: 'read_many', paths: [...usable] },
+            })
+          ).map(({ path, content }) => [path, content]),
     );
     let characters = 0;
     const results = paths.map((path): PrototypeReadResult => {
+      if (!usable.has(path)) return { path, error: 'This is not a path inside the app.' };
       const content = found.get(path);
       if (content === undefined) return { path, error: 'There is no such file.' };
       if (characters > 0 && characters + content.length > READ_MANY_CHARACTERS)
@@ -802,7 +857,9 @@ export class PrototypeApplicationService {
     const spec = workspace.artifact.implementation;
     if (spec === undefined)
       return { ...base, ok: false, exitCode: 2, output: 'This app was not built from a plan.' };
-    if (this.execution.openAcceptance === undefined)
+    const startedAt = this.options.now();
+    const target = (await this.execution.openAcceptance?.(bindingOf(workspace))) ?? null;
+    if (target === null)
       return {
         ...base,
         ok: true,
@@ -810,8 +867,6 @@ export class PrototypeApplicationService {
         output: 'This computer cannot run the app where the evaluator can observe it.',
         requirements: { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' },
       };
-    const startedAt = this.options.now();
-    const target = await this.execution.openAcceptance(bindingOf(workspace));
     let run;
     try {
       run = await observeRequirements({ spec, target });
@@ -846,18 +901,38 @@ export class PrototypeApplicationService {
 
   public async previewPrototype(
     input: PrototypePreviewCommand,
+  ): Promise<
+    | PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>
+    | RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>
+  > {
+    return input.action === 'stop'
+      ? this.stopRunningApps(input.projectId)
+      : this.startPreview(input, input.action);
+  }
+
+  private async startPreview(
+    input: PrototypeCommandContext,
+    action: 'start' | 'restart',
   ): Promise<PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>> {
-    return this.withWorkspace(input, async (workspace) =>
+    const start = this.withWorkspace(input, async (workspace) =>
       this.success(
         workspace,
         await this.execution.preview({
           sandbox: workspace.sandbox,
           canonicalRevision: workspace.canonicalRevision,
           workspaceFingerprint: workspace.workspaceFingerprint,
-          action: input.action,
+          action,
         }),
       ),
     );
+    const waiting = this.starting.get(input.projectId) ?? new Set();
+    this.starting.set(input.projectId, waiting.add(start));
+    try {
+      return await start;
+    } finally {
+      waiting.delete(start);
+      if (waiting.size === 0) this.starting.delete(input.projectId);
+    }
   }
 
   public async inspectPrototypeRuntime(
@@ -1207,8 +1282,7 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<ResultData>> {
     // LEGACY_COMPATIBILITY: preserve prototype_run while callers migrate.
     // DELETION_TRIGGER: remove after execute/preview parity and caller migration are proven.
-    if (input.action === 'refresh-preview')
-      return this.previewPrototype({ ...input, action: 'restart' });
+    if (input.action === 'refresh-preview') return this.startPreview(input, 'restart');
     return this.executePrototype({
       ...input,
       task: { task: input.action === 'run-tests' ? 'test' : 'typecheck' },
