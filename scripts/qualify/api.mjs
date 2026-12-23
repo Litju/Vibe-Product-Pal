@@ -679,6 +679,13 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
       `${label}:delete`,
       async (c) => {
         const reply = await client('DELETE', single(state().row.id));
+        if (!entity.operations.includes('delete')) {
+          // The plan does not allow it: the request must be refused and the row must stay.
+          c.equal([404, 405].includes(reply.status), true, `refusal of a delete (${reply.status})`);
+          const still = await client('GET', single(state().row.id));
+          c.equal(still.status, 200, 'the row must survive an unplanned delete');
+          return;
+        }
         c.equal(reply.status, 204, 'delete status');
         c.equal(
           (await client('GET', single(state().row.id))).status,
