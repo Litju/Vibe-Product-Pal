@@ -80,7 +80,10 @@ describe.runIf(existsSync(electron))('a hidden window', { timeout: 120_000 }, ()
     expect(report.used.blank).toBeUndefined();
     expect(report.used.image).toMatchObject({ mediaType: 'image/png', width: 360, height: 740 });
     expect(report.used.page.consoleErrors).toEqual(['shelf missing']);
-    expect(report.used.page.horizontalOverflow.overflowing).toBe(true);
+    expect(report.used.page.horizontalOverflow).toMatchObject({
+      overflowing: true,
+      viewportWidth: 360,
+    });
     expect(report.used.page.accessibility.join()).toMatch(/button-name/u);
     expect(report.blank.blank.kind).toBe('empty-page');
   });

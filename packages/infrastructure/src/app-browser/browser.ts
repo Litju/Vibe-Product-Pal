@@ -128,6 +128,8 @@ class Visit {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    // They would take 15 pixels off the width on one host and none on another.
+    await this.send('Emulation.setScrollbarsHidden', { hidden: true });
     await this.send('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
     });

@@ -16,6 +16,7 @@ export const APP_BROWSER_METHODS = [
   'DOM.scrollIntoViewIfNeeded',
   'Emulation.setDeviceMetricsOverride',
   'Emulation.setEmulatedMedia',
+  'Emulation.setScrollbarsHidden',
   'Fetch.continueRequest',
   'Fetch.enable',
   'Fetch.failRequest',

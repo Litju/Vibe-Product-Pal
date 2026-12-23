@@ -47,8 +47,11 @@ const persistTurn = async (
 
 /** A screenshot is advisory; it never delays a turn for long. */
 const VISUAL_CAPTURE_TIMEOUT_MS = 3_000;
-/** A browser is started to look at the running app, which takes a few seconds. */
-const APP_CAPTURE_TIMEOUT_MS = 15_000;
+/**
+ * A browser is started to look at the running app, which takes a few seconds. The rail gives
+ * up on the whole message after 15, so this ends well before that.
+ */
+const APP_CAPTURE_TIMEOUT_MS = 10_000;
 
 export const WebVppShell = ({
   projectId,
