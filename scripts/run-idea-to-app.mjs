@@ -22,6 +22,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -419,7 +420,14 @@ try {
   });
   await shot('export');
   writeFileSync(join(out, 'project.json'), JSON.stringify(await project()));
-  if (!existsSync(join(exported, 'package.json'))) throw new Error('EXPORT_NOT_WRITTEN');
+  // The product creates a named folder inside the one the person picked.
+  const folder = existsSync(exported)
+    ? ['.', ...readdirSync(exported)].find((name) =>
+        existsSync(join(exported, name, 'package.json')),
+      )
+    : undefined;
+  if (folder === undefined) throw new Error('EXPORT_NOT_WRITTEN');
+  receipt.exportFolder = join('exported', folder);
   receipt.outcome = 'exported';
 } catch (error) {
   receipt.outcome = error instanceof RunEnded ? error.outcome : 'harness-error';
