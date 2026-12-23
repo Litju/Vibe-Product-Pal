@@ -1,12 +1,13 @@
 /**
  * The whole life of one application, with no model call.
  *
- *   node scripts/run-app-lifecycle.mjs <app.json> --out <dir> [--page-host localhost]
+ *   node scripts/run-app-lifecycle.mjs <app.json> --out <dir> [--page-host localhost] [--desktop]
  *
  * Requirements, architecture and design go through the product's own HTTP commands,
  * the ones the editor and Product Pal use. The running app, the change, the checks,
  * the approval and the export are driven in the real page. The host is the production
- * standalone build with the fixture model, so this never reaches a provider.
+ * standalone build with the fixture model, so this never reaches a provider. With
+ * --desktop it is the packaged Windows application and its own window.
  *
  * Nothing here repairs what the product produced. The first step that is not true
  * ends the run as a failure, and the receipt keeps what was seen.
@@ -26,7 +27,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { chromeExecutable, sleep, startWebHost } from './twin-parity.mjs';
+import { chromeExecutable, sleep, startDesktopHost, startWebHost } from './twin-parity.mjs';
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -42,11 +43,13 @@ if (appPath === undefined || appPath.startsWith('--') || out === undefined) {
 const app = JSON.parse(readFileSync(resolve(appPath), 'utf8'));
 const pageHost = option('--page-host', '127.0.0.1');
 const until = option('--until');
+const desktop = args.includes('--desktop');
 mkdirSync(out, { recursive: true });
 
 const started = Date.now();
 const receipt = {
   app: app.id,
+  host: desktop ? (process.env.VPP_PACKAGED_APP ?? 'packaged build') : 'web',
   commit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   dirty: execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim() !== '',
   providerRequests: 0,
@@ -78,7 +81,34 @@ const expect = (condition, message) => {
 
 const hostToken = randomBytes(32).toString('hex');
 const dataRoot = mkdtempSync(join(tmpdir(), 'vpp-app-lifecycle-'));
-const host = await startWebHost(dataRoot, hostToken);
+/** The packaged app brings its own server, window and host token. */
+const openDesktop = async () => {
+  const started = await startDesktopHost(dataRoot);
+  const connected = await puppeteer.connect({
+    browserURL: `http://127.0.0.1:${started.debugPort}`,
+    defaultViewport: null,
+    protocolTimeout: 600_000,
+  });
+  for (let wait = 0; wait < 240; wait += 1) {
+    for (const candidate of await connected.pages()) {
+      const token = await candidate
+        .evaluate(() => (location.protocol === 'http:' ? window.vppHost?.hostToken : undefined))
+        .catch(() => undefined);
+      if (token === undefined) continue;
+      return {
+        origin: new URL(candidate.url()).origin,
+        headers: { 'content-type': 'application/json', 'x-vpp-desktop-host-token': token },
+        stop: started.stop,
+        browser: connected,
+        page: candidate,
+      };
+    }
+    await sleep(500);
+  }
+  await started.stop();
+  throw new Error('DESKTOP_WINDOW_DID_NOT_OPEN');
+};
+const host = desktop ? await openDesktop() : await startWebHost(dataRoot, hostToken);
 const origin = host.origin.replace('127.0.0.1', pageHost);
 const api = async (path, init = {}) => {
   const response = await fetch(`${host.origin}${path}`, { ...init, headers: host.headers });
@@ -109,13 +139,15 @@ const accept = (arena) => send('checkpoints', arena, { arena, advance: true, rea
 const start = (arena) => send('commands/start', arena, { arena });
 const productFiles = async () => (await workspace('Product')).artifact.source.files;
 
-const browser = await puppeteer.launch({
-  executablePath: chromeExecutable(),
-  headless: true,
-  protocolTimeout: 600_000,
-  args: ['--no-first-run', '--window-size=1440,960'],
-  defaultViewport: { width: 1440, height: 960 },
-});
+const browser =
+  host.browser ??
+  (await puppeteer.launch({
+    executablePath: chromeExecutable(),
+    headless: true,
+    protocolTimeout: 600_000,
+    args: ['--no-first-run', '--window-size=1440,960'],
+    defaultViewport: { width: 1440, height: 960 },
+  }));
 let page;
 let shots = 0;
 const shot = async (name) => {
@@ -168,7 +200,12 @@ const frameState = async () => {
       .catch((error) => ({ error: String(error).slice(0, 200) })),
     sleep(5000).then(() => ({ error: 'frame did not answer in 5 s' })),
   ]);
-  const image = await element.screenshot({ encoding: 'base64' }).catch(() => null);
+  // Clipped from the page: a screenshot of the element alone never returns in Electron.
+  const box = await element.boundingBox();
+  const image =
+    box === null
+      ? null
+      : await page.screenshot({ encoding: 'base64', clip: box }).catch(() => null);
   const colours =
     image === null
       ? 0
@@ -232,7 +269,7 @@ try {
     };
   });
 
-  page = await browser.newPage();
+  page = host.page ?? (await browser.newPage());
   page.on('console', (message) =>
     observe(`console-${message.type()}`, message.text().slice(0, 300)),
   );
@@ -252,7 +289,8 @@ try {
   await page.evaluateOnNewDocument(
     (token, id) => {
       if (window.top !== window) return;
-      Object.defineProperty(window, 'vppHost', { value: Object.freeze({ hostToken: token }) });
+      if (window.vppHost === undefined)
+        Object.defineProperty(window, 'vppHost', { value: Object.freeze({ hostToken: token }) });
       sessionStorage.setItem('vpp-open-project-id', id);
       window.__longestStall = 0;
       let last = performance.now();

@@ -441,6 +441,21 @@ try {
   await host.stop();
   await gateway.stop();
   const ledger = gateway.ledger();
+  // The agent runtime starts one container per conversation and cannot remove it when its
+  // host is stopped by force. Only the conversations this run's ledger names are removed.
+  for (const session of new Set(ledger.slots.map((slot) => slot.session)))
+    if (/^wrun_[0-9A-Z]+$/u.test(session))
+      try {
+        const ids = execFileSync(
+          'docker',
+          ['ps', '-aq', '--filter', `label=eve.sandbox.tag.sessionId=${session}`],
+          { encoding: 'utf8' },
+        );
+        for (const id of ids.split(/\s+/u).filter(Boolean))
+          execFileSync('docker', ['rm', '-f', id]);
+      } catch {
+        // No Docker on this machine means there is no container to remove.
+      }
   receipt.providerRequests = ledger.used;
   receipt.requestOutcomes = ledger.slots.reduce(
     (counts, { outcome }) => ({ ...counts, [outcome]: (counts[outcome] ?? 0) + 1 }),

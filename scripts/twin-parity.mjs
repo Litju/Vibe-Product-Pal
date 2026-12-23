@@ -49,10 +49,12 @@ const CHROME_CANDIDATES = [
   '/usr/bin/google-chrome',
 ];
 
+/** VPP_PACKAGED_APP names another copy, such as one extracted from the release ZIP. */
 const PACKAGED_APP =
-  process.platform === 'win32'
+  process.env.VPP_PACKAGED_APP ??
+  (process.platform === 'win32'
     ? join(repoRoot, 'apps', 'desktop', 'out', 'VibeProductPal-win32-x64', 'VibeProductPal.exe')
-    : join(repoRoot, 'apps', 'desktop', 'out', 'VibeProductPal-linux-x64', 'VibeProductPal');
+    : join(repoRoot, 'apps', 'desktop', 'out', 'VibeProductPal-linux-x64', 'VibeProductPal'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
