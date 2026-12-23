@@ -6,6 +6,7 @@ import type {
   DesignSceneArtifactV1,
   ProductPrototypeArtifactV1,
 } from '@vibeproductpal/contracts';
+import type { CheckProfile, CheckStep } from './app-status';
 import type {
   AcceptedSnapshot,
   Arena,
@@ -13,6 +14,8 @@ import type {
   ProductProject,
   SystemPayloadV1,
   WorkingChangeOrigin,
+  WorkspaceOperation,
+  RequirementCoverage,
 } from '@vibeproductpal/domain';
 
 /**
@@ -120,6 +123,30 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
+/** `ended` is an app that was running and no longer is, without anyone pressing Stop. */
+export type AppPreviewStatus =
+  | 'idle'
+  | 'preparing'
+  | 'starting'
+  | 'running'
+  | 'stopping'
+  | 'failed'
+  | 'ended';
+
+/** The running app, as the server reported it. `outOfDate` once the source changed under it. */
+export interface AppPreviewState {
+  readonly status: AppPreviewStatus;
+  readonly url: string | null;
+  readonly error: string | null;
+  readonly outOfDate: boolean;
+}
+
+/** What the last rebuild from the approved plan did, and which hand edits it kept. */
+export interface RegenerationOutcome {
+  readonly conflicts: readonly string[];
+  readonly entries: number;
+}
+
 export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   readonly artifact: ProductPrototypeArtifactV1 | null;
   readonly runtime: ProductRuntimeView | null;
@@ -130,6 +157,13 @@ export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   readonly accepting: boolean;
   readonly sourceDrafts: ReadonlyMap<string, string>;
   readonly sourceSaveError: string | null;
+  /** Which checks ran, and each one's result. Full-stack apps run more of them. */
+  readonly checkProfile: CheckProfile;
+  readonly checkSteps: readonly CheckStep[];
+  /** Which of the plan's requirements the app's own tests proved, once they ran. */
+  readonly requirements?: RequirementCoverage | null;
+  readonly appPreview: AppPreviewState;
+  readonly regeneration: RegenerationOutcome | null;
 }
 
 export interface ExportSessionSnapshot extends ArenaSnapshotBase {
@@ -179,6 +213,14 @@ export interface DesignArenaSession extends ArenaSessionBase<DesignSessionSnapsh
 export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnapshot> {
   readonly continueToExport: () => boolean;
   readonly runChecks: () => SessionOutcome;
+  /** Starts, restarts or stops the running app. Starting can take minutes. */
+  readonly startAppPreview: (action: 'start' | 'restart' | 'stop') => SessionOutcome;
+  /** One-time download that lets this computer run apps. Only offered when it is missing. */
+  readonly setUpComputer: () => SessionOutcome;
+  /** Asks the server whether the app shown as running still is. */
+  readonly checkAppPreview: () => Promise<void>;
+  /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
+  readonly regenerateProduct: () => Promise<SessionOutcome>;
   readonly stageSourceEdit: (path: string, content: string) => void;
   readonly flushSourceEdits: () => Promise<boolean>;
   /**
@@ -189,6 +231,14 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
    * person decides whether it becomes the product.
    */
   readonly promoteSourceChange: (promotion: unknown) => Promise<SessionOutcome>;
+  /**
+   * Creates, renames or deletes app files through the save command. Each
+   * operation names the bytes it replaces, so a stale tree is refused rather
+   * than overwritten. Deletion needs the caller to have confirmed with the person.
+   */
+  readonly applyWorkspaceOperations?: (
+    operations: readonly WorkspaceOperation[],
+  ) => Promise<SessionOutcome>;
   readonly applyUserDirectedSourceSet: (
     changes: readonly unknown[],
     expectedWorkingRevision?: number,

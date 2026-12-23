@@ -34,7 +34,10 @@ class FakeMachine implements RemoteSandboxMachine {
   public readonly commands: Parameters<RemoteSandboxMachine['run']>[0][] = [];
   public readonly directories: string[] = [];
   public stopped = false;
-  public constructor(public readonly id: string) {}
+  public constructor(
+    public readonly id: string,
+    private readonly ports: readonly number[] = [],
+  ) {}
   public async writeFiles(entries: readonly { readonly path: string; readonly content: string }[]) {
     for (const entry of entries) this.stored.set(entry.path, entry.content);
   }
@@ -69,7 +72,13 @@ class FakeMachine implements RemoteSandboxMachine {
       .sort();
     const output =
       input.cmd === 'find'
-        ? relativeFiles.join('\n')
+        ? relativeFiles
+            .map((path) =>
+              input.args.includes('sha256sum')
+                ? `${sha(this.stored.get(`${input.cwd}/${path.slice(2)}`) ?? '')}  ${path}`
+                : path,
+            )
+            .join('\n')
         : input.cmd === 'grep'
           ? relativeFiles
               .filter((path) =>
@@ -88,6 +97,8 @@ class FakeMachine implements RemoteSandboxMachine {
     this.policies.push(policy);
   }
   public domain(port: number) {
+    // The real service has a route only for a port that was declared at creation.
+    if (!this.ports.includes(port)) throw new Error(`No route for port ${port}`);
     return `https://sandbox.example.test:${port}`;
   }
   public async stop() {
@@ -100,7 +111,7 @@ class FakeFactory implements RemoteSandboxFactory {
   public readonly inputs: unknown[] = [];
   public async create(input: Parameters<RemoteSandboxFactory['create']>[0]) {
     this.inputs.push(input);
-    const machine = new FakeMachine(`remote-${this.machines.length + 1}`);
+    const machine = new FakeMachine(`remote-${this.machines.length + 1}`, input.ports);
     this.machines.push(machine);
     return machine;
   }
@@ -229,11 +240,63 @@ describe('RemoteProductionSandboxBackend', () => {
         action: 'start',
       }),
     ).toEqual({ status: 'running', url: 'https://sandbox.example.test:4173' });
-    expect(factory.machines[0]!.commands.at(-1)).toMatchObject({
+    // Readiness is now a non-detached probe that runs after the dev server starts, so
+    // the dev server is the last *detached* command rather than the last command.
+    expect(
+      factory.machines[0]!.commands.filter((command) => command.detached).at(-1),
+    ).toMatchObject({
       env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: 'sandbox.example.test' },
     });
     expect((await backend.readDiagnostics({ sandbox, limit: 20 })).status).toBe('running');
     expect(JSON.stringify(factory.inputs)).not.toContain('secret');
+  });
+
+  it('serves a full-stack app on a declared port, installing packages it does not have yet', async () => {
+    const factory = new FakeFactory();
+    const backend = new RemoteProductionSandboxBackend(factory);
+    const canonical = [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          vpp: { profile: 'fullstack-hono-pglite.v1' },
+          scripts: {
+            build: 'vite build',
+            start: 'node server/index.ts',
+            test: 'node tests/run.ts',
+          },
+        }),
+      },
+      { path: 'pnpm-lock.yaml', content: 'lockfileVersion: "9.0"' },
+      { path: 'server/index.ts', content: 'export {};' },
+    ];
+    const fingerprint = workspaceFingerprintFor(canonical);
+    const sandbox = await backend.ensurePrototypeSession({ projectId: 'p-full', sessionId: 's' });
+    const revision = { sandbox, canonicalRevision: 1, workspaceFingerprint: fingerprint };
+    await backend.syncCanonicalWorkspace({ ...revision, projectId: 'p-full', files: canonical });
+    expect((await backend.executeTask({ ...revision, task: { task: 'test' } })).ok).toBe(true);
+    const names = () =>
+      factory.machines[0]!.commands.filter(({ cmd }) => cmd === 'pnpm').map(({ args }) => args[0]);
+    expect(names()).toEqual(['install', 'run']);
+    // Changing what is installed must not let the next check pass on the old packages.
+    await backend.editWorkingTree({
+      ...revision,
+      edits: [
+        {
+          path: 'pnpm-lock.yaml',
+          expectedSha256: sha(canonical[1]!.content),
+          content: 'lockfileVersion: "9.1"',
+        },
+      ],
+    });
+    await backend.executeTask({ ...revision, task: { task: 'test' } });
+    expect(names()).toEqual(['install', 'run', 'install', 'run']);
+    expect(await backend.preview({ ...revision, action: 'start' })).toEqual({
+      status: 'running',
+      url: 'https://sandbox.example.test:3000',
+    });
+    const app = factory.machines[0]!.commands.find(({ detached }) => detached === true);
+    expect(app).toMatchObject({ cmd: 'node', args: ['server/index.ts'] });
+    expect(app!.timeoutMs).toBeGreaterThan(10 * 60_000);
   });
 
   it('keeps generated pnpm locks outside the source diff and clears them on canonical sync', async () => {

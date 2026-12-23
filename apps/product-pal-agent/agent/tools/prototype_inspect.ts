@@ -4,8 +4,12 @@ import { executeSemanticTool } from '../lib/vpp-tool-client.js';
 
 export default defineTool({
   description:
-    'Inspect bounded Prototype source, search results, diagnostics, runtime, or preview information without mutation.',
+    'Inspect bounded Prototype source, search results, diagnostics, runtime, or preview information without mutation. Read every file you need in one call: `operation: "read"` with `paths`.',
   inputSchema: z.union([
+    z.object({
+      operation: z.literal('read'),
+      paths: z.array(z.string().min(1).max(240)).min(1).max(20),
+    }),
     z.object({ operation: z.literal('read'), path: z.string().min(1).max(240) }),
     z.object({ operation: z.literal('glob'), pattern: z.string().min(1).max(240) }),
     z.object({

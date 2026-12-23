@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import type { JsonValue } from '@vibeproductpal/domain';
+import { parseSystemDataModel, type JsonValue } from '@vibeproductpal/domain';
 import {
   systemArchitectureProposalStore,
   type SystemArchitectureProposal,
@@ -195,7 +195,16 @@ export const useSystemArchitectureProposal = ({
     return elements.length === 0 ? [] : [{ collection, heading, elements }];
   });
 
-  return { sections, busy, error, apply: () => void apply(), dismiss };
+  // A malformed model is shown as no model at all; the rest of the proposal still reads.
+  const parsedModel = parseSystemDataModel(prospective.dataModel);
+  return {
+    sections,
+    busy,
+    error,
+    apply: () => void apply(),
+    dismiss,
+    dataModel: parsedModel.ok ? parsedModel.value : null,
+  };
 };
 
 /** Mounts the proposal for the Structure step and shares it with the canvas. */

@@ -4,6 +4,7 @@ import type {
   ArtifactCodecResult,
   JsonValue,
 } from './artifacts';
+import { isImplementationSpec, type ImplementationSpecV1 } from '@vibeproductpal/domain';
 
 export const PRODUCT_PROTOTYPE_ARTIFACT_TYPE = 'product-prototype.v1' as const;
 export const PRODUCT_PROTOTYPE_SCHEMA_VERSION = 1 as const;
@@ -23,7 +24,16 @@ export interface ProductPrototypeScreenV1 {
 }
 export interface ProductSourceFileV1 {
   readonly path: string;
-  readonly language: 'typescript' | 'tsx' | 'css' | 'html' | 'json' | 'markdown';
+  readonly language:
+    | 'typescript'
+    | 'tsx'
+    | 'css'
+    | 'html'
+    | 'json'
+    | 'markdown'
+    | 'sql'
+    | 'yaml'
+    | 'text';
   readonly content: string;
   readonly origin: 'materialized' | 'manual' | 'product-pal-approved';
 }
@@ -45,6 +55,7 @@ export interface ProductPrototypeArtifactV1 {
   readonly mockData: Readonly<Record<string, JsonValue>>;
   readonly capabilities: readonly string[];
   readonly source?: ProductSourceBundleV1;
+  readonly implementation?: ImplementationSpecV1;
 }
 
 type R = Record<string, unknown>;
@@ -74,7 +85,9 @@ const sourcePath = (value: unknown): value is string =>
   value.length <= 180 &&
   !value.startsWith('/') &&
   !value.includes('\\') &&
-  !value.split('/').includes('..');
+  !/^[A-Za-z]:/u.test(value) &&
+  !/[\u0000-\u001f\u007f]/u.test(value) &&
+  value.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 const stringRecord = (value: unknown): value is Readonly<Record<string, string>> =>
   rec(value) && Object.values(value).every(str);
 const jsonValue = (value: unknown, seen = new WeakSet<object>()): value is JsonValue => {
@@ -183,7 +196,7 @@ const parseSource = (v: unknown): ProductSourceBundleV1 | V1Result<never> => {
       !exact(candidate, ['path', 'language', 'content', 'origin']) ||
       !sourcePath(candidate.path) ||
       paths.has(candidate.path) ||
-      !['typescript', 'tsx', 'css', 'html', 'json', 'markdown'].includes(
+      !['typescript', 'tsx', 'css', 'html', 'json', 'markdown', 'sql', 'yaml', 'text'].includes(
         String(candidate.language),
       ) ||
       !str(candidate.content) ||
@@ -222,6 +235,7 @@ export const parseProductPrototypeArtifact = (v: unknown): V1Result<ProductProto
       'mockData',
       'capabilities',
       'source',
+      'implementation',
     ])
   )
     return failure('UNKNOWN_FIELD', '$', 'Product prototype fields are not exact.');
@@ -289,6 +303,11 @@ export const parseProductPrototypeArtifact = (v: unknown): V1Result<ProductProto
     }
   const source = v.source === undefined ? undefined : parseSource(v.source);
   if (source !== undefined && 'ok' in source) return source;
+  if (
+    v.implementation !== undefined &&
+    (!isImplementationSpec(v.implementation) || v.implementation.projectId !== v.projectId)
+  )
+    return failure('INVALID_VALUE', 'implementation', 'Product implementation spec is invalid.');
   return {
     ok: true,
     value: {
@@ -300,6 +319,9 @@ export const parseProductPrototypeArtifact = (v: unknown): V1Result<ProductProto
       mockData: v.mockData as Readonly<Record<string, JsonValue>>,
       capabilities: v.capabilities,
       ...(source === undefined ? {} : { source }),
+      ...(v.implementation === undefined
+        ? {}
+        : { implementation: v.implementation as ImplementationSpecV1 }),
     },
   };
 };

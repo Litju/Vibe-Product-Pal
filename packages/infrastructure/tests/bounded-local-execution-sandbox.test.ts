@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
 import { createHash } from 'node:crypto';
 import { workspaceFingerprintFor, type CanonicalSourceFile } from '@vibeproductpal/application';
 import {
@@ -208,12 +209,12 @@ describe('ExecutionSandboxPort bounded local development backend', { timeout: 60
     ]);
   });
 
-  it('still rejects a working tree with more than 200 actual source files', async () => {
+  it('still rejects a working tree with more than the workspace maxFiles source files', async () => {
     const port = new BoundedLocalExecutionSandboxPort();
     ports.push(port);
     const projectId = 'project-sandbox';
     const sandbox = await port.ensurePrototypeSession({ projectId, sessionId: 'large-source' });
-    const files = Array.from({ length: 201 }, (_, index) => ({
+    const files = Array.from({ length: WORKSPACE_LIMITS.maxFiles + 1 }, (_, index) => ({
       path: `src/value-${index}.txt`,
       content: 'tracked source',
     }));

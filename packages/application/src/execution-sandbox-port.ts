@@ -1,4 +1,8 @@
+import { WORKSPACE_LIMITS, type RequirementCoverage } from '@vibeproductpal/domain';
 import { sha256FileContent } from './export-service';
+
+/** Diff entries a promotion may carry: a rename is two entries, so the budget is twice the operation cap. */
+export const DIFF_ENTRY_LIMIT = WORKSPACE_LIMITS.maxOperations * 2;
 
 export interface CanonicalSourceFile {
   readonly path: string;
@@ -45,6 +49,10 @@ export interface SandboxTaskResult {
   readonly exitCode: number;
   readonly output: string;
   readonly timedOut: boolean;
+  /** Set when this is the recorded pass for the very same source, and nothing was run again. */
+  readonly reused?: true;
+  /** For the tests of a generated app: which of the plan's requirements they proved. */
+  readonly requirements?: RequirementCoverage;
 }
 
 export interface SandboxDiagnostics {
@@ -52,6 +60,10 @@ export interface SandboxDiagnostics {
   readonly canonicalRevision: number | null;
   readonly workspaceFingerprint: string | null;
   readonly lines: readonly string[];
+  /** Optional: preview lifecycle detail added by the containment work. */
+  readonly previewState?: 'idle' | 'starting' | 'ready' | 'crashed' | 'stopped';
+  /** Optional: exit code of a preview server that stopped on its own. */
+  readonly exitCode?: number;
 }
 
 export interface CleanroomQualificationResult {
@@ -65,6 +77,8 @@ export interface CleanroomQualificationResult {
 
 export type SandboxInspectionRequest =
   | { readonly operation: 'read'; readonly path: string }
+  /** Answers only for the files that exist. Read together, because one read costs a container. */
+  | { readonly operation: 'read_many'; readonly paths: readonly string[] }
   | { readonly operation: 'glob'; readonly pattern: string }
   | { readonly operation: 'grep'; readonly pattern: string; readonly path?: string };
 
@@ -89,6 +103,8 @@ export interface SandboxWorkingTreeDiff {
 
 export interface ExecutionSandboxPort {
   probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
+  /** Optional: a one-time setup of this computer, run only when a person asks for it. */
+  prepare?(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
   ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle>;
   syncCanonicalWorkspace(input: {
     readonly sandbox: SandboxHandle;
@@ -108,7 +124,14 @@ export interface ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
-  }): Promise<{ readonly status: string; readonly url?: string }>;
+  }): Promise<{
+    readonly status: string;
+    readonly url?: string;
+    /** Optional: the preview profile that was served, e.g. fullstack-hono-pglite.v1. */
+    readonly profile?: string;
+    /** Optional: true only after the app answered its readiness check. */
+    readonly ready?: boolean;
+  }>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;
@@ -185,7 +208,7 @@ export const validateSandboxDiffPromotion = (input: {
     workspaceFingerprintFor(input.canonicalFiles) !== input.workspaceFingerprint
   )
     throw new Error('Sandbox diff cannot be promoted from a stale canonical base.');
-  if (input.diff.files.length === 0 || input.diff.files.length > 20)
+  if (input.diff.files.length === 0 || input.diff.files.length > DIFF_ENTRY_LIMIT)
     throw new Error('Sandbox diff promotion set is not bounded.');
 
   const files = new Map<string, string>();
@@ -212,6 +235,6 @@ export const validateSandboxDiffPromotion = (input: {
     files.set(path, change.content);
   }
   return [...files]
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([path, content]) => ({ path, content }));
 };

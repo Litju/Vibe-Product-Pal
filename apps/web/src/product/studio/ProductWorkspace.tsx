@@ -10,6 +10,7 @@ import { CSS } from '@dnd-kit/utilities';
 import {
   AppWindow,
   Check,
+  ExternalLink,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -17,15 +18,19 @@ import {
   CircleX,
   FileCode,
   FileJson,
+  FilePlus,
   FileText,
   Folder,
   FolderOpen,
   GitCompare,
   Hash,
   Lock,
+  Pencil,
   Play,
   RotateCw,
   Search,
+  Square,
+  Trash2,
   TriangleAlert,
   X,
   type LucideIcon,
@@ -40,9 +45,21 @@ import {
   StageStatus,
   stageStatusFrom,
 } from '../components/atelier/Atelier';
-import type { ProductSourceFileV1 } from '@vibeproductpal/domain';
+import {
+  sha256Text,
+  validateWorkspacePath,
+  type ProductSourceFileV1,
+  type WorkspaceOperation,
+} from '@vibeproductpal/domain';
 import type { ProductArenaSession, ProductSessionSnapshot } from './arena-sessions';
+import {
+  isFullStackProduct,
+  notBuiltLines,
+  planStatusFor,
+  verificationHeadline,
+} from './app-status';
 import { CodeMirrorSourceEditor } from './CodeMirrorSourceEditor';
+import { buildWorkspaceTree, type WorkspaceTreeNode } from './workspace-tree';
 
 const escapeStyle = (value: string) => value.replaceAll('</style', '<\\/style');
 const previewDocument = (files: readonly ProductSourceFileV1[], nonce: number): string => {
@@ -216,25 +233,273 @@ const SortableSourceTab = ({
   );
 };
 
-/** Files grouped by their top folder: `src/`, `tests/`, then the root. */
-const fileGroups = (files: readonly ProductSourceFileV1[]) => {
-  const folders = new Map<string, ProductSourceFileV1[]>();
-  const root: ProductSourceFileV1[] = [];
-  for (const file of files) {
-    const [first, ...rest] = file.path.split('/');
-    if (rest.length === 0 || first === undefined) root.push(file);
-    else folders.set(first, [...(folders.get(first) ?? []), file]);
-  }
-  const order = (name: string) =>
-    name === 'src' ? 0 : name === 'tests' ? 1 : name.startsWith('.') ? 3 : 2;
-  const byName = (a: ProductSourceFileV1, b: ProductSourceFileV1) =>
-    a.path.localeCompare(b.path, undefined, { sensitivity: 'base' });
-  return {
-    folders: [...folders.entries()]
-      .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
-      .map(([name, children]) => [name, [...children].sort(byName)] as const),
-    root,
-  };
+const CHECK_STATUS_WORDS = {
+  'not-run': 'Not run',
+  running: 'Running',
+  passed: 'Passed',
+  failed: 'Failed',
+} as const;
+
+/**
+ * The full-stack app's own preview. It is the running app, served by the
+ * sandbox on its own origin, never the mock drawn from the source. Starting
+ * can take minutes, so progress is said out loud and stop stays available.
+ */
+export const FullStackPreview = ({
+  preview,
+  outOfDateWithPlan,
+  planArenas,
+  gaps,
+  regeneration,
+  regenerating,
+  onStart,
+  onSetUp,
+  onStop,
+  onRegenerate,
+  onCheck,
+}: {
+  readonly preview: ProductSessionSnapshot['appPreview'];
+  readonly outOfDateWithPlan: boolean;
+  readonly planArenas: readonly ('System' | 'Design')[];
+  readonly gaps: readonly string[];
+  readonly regeneration: ProductSessionSnapshot['regeneration'];
+  readonly regenerating: boolean;
+  readonly onStart: (action: 'start' | 'restart') => void;
+  readonly onSetUp: () => void;
+  readonly onStop: () => void;
+  readonly onRegenerate: () => void;
+  /** Confirms with the server that the app shown here is still running. */
+  readonly onCheck: () => void;
+}) => {
+  const running = preview.status === 'running' && preview.url !== null;
+  // The server says the app answers; only the frame's own load says it is on screen.
+  const [shownUrl, setShownUrl] = useState<string | null>(null);
+  const shown = running && shownUrl === preview.url;
+  const check = useRef(onCheck);
+  useEffect(() => {
+    check.current = onCheck;
+  });
+  // Opening this view reloads the frame, so ask at once, after a source change, and then regularly.
+  useEffect(() => {
+    if (!running) {
+      setShownUrl(null);
+      return undefined;
+    }
+    check.current();
+    const timer = setInterval(() => check.current(), 15_000);
+    return () => clearInterval(timer);
+  }, [running, preview.outOfDate]);
+  const starting = preview.status === 'starting';
+  const stopping = preview.status === 'stopping';
+  const busy = starting || stopping;
+  // The server names this one cause, because here the person can fix it from this page.
+  const needsSetUp =
+    preview.status === 'failed' && (preview.error ?? '').includes('runtime-image-missing');
+  const planWords = planArenas
+    .map((arena) => (arena === 'System' ? 'System' : 'Design'))
+    .join(' and ');
+  return (
+    <section
+      className="canvas-well-shell product-dominant-preview app-preview-shell"
+      aria-label="Working app preview"
+    >
+      <div className="well preview-well">
+        <div className="preview-browser-bar">
+          <span className="preview-address">
+            <Lock aria-hidden="true" />
+            <span className="mono">{running ? preview.url : 'The app is not running'}</span>
+          </span>
+          <span className="runtime-live-state" role="status">
+            <span className="live-dot" aria-hidden="true" />
+            {preview.status === 'preparing'
+              ? 'Setting up'
+              : starting
+                ? 'Starting'
+                : stopping
+                  ? 'Stopping'
+                  : running
+                    ? shown
+                      ? 'Running'
+                      : 'Opening'
+                    : preview.status === 'failed' || preview.status === 'ended'
+                      ? 'Not running'
+                      : 'Stopped'}
+          </span>
+          {running || starting ? (
+            <button type="button" className="button button-sm" disabled={stopping} onClick={onStop}>
+              <Square aria-hidden="true" />
+              Stop the app
+            </button>
+          ) : null}
+          {running ? (
+            <>
+              <button
+                type="button"
+                className="button button-sm"
+                disabled={busy}
+                onClick={() => onStart('restart')}
+              >
+                <RotateCw aria-hidden="true" />
+                Restart the app
+              </button>
+              <a
+                className="button button-sm"
+                href={preview.url ?? undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink aria-hidden="true" />
+                Open in new tab
+              </a>
+            </>
+          ) : null}
+        </div>
+
+        {preview.outOfDate && running ? (
+          <div className="alert canvas-alert" role="status">
+            <TriangleAlert aria-hidden="true" />
+            <div>
+              <strong>The running app is out of date</strong>
+              <span>The source changed after this app started. Restart it to see the change.</span>
+            </div>
+          </div>
+        ) : null}
+
+        {outOfDateWithPlan ? (
+          <div className="alert canvas-alert" role="alert">
+            <TriangleAlert aria-hidden="true" />
+            <div>
+              <strong>This app is behind the approved plan</strong>
+              <span>
+                The {planWords} changed after this app was built. Rebuilding keeps any hand edits
+                that do not conflict and names the files it could not merge.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="button button-sm"
+              disabled={regenerating}
+              onClick={onRegenerate}
+            >
+              <RotateCw aria-hidden="true" />
+              {regenerating ? 'Rebuilding…' : 'Rebuild from the new plan'}
+            </button>
+          </div>
+        ) : null}
+
+        {regeneration !== null && regeneration.conflicts.length > 0 ? (
+          <div className="alert canvas-alert" role="status">
+            <CircleAlert aria-hidden="true" />
+            <div>
+              <strong>
+                Your edits were kept in {regeneration.conflicts.length} file
+                {regeneration.conflicts.length === 1 ? '' : 's'}
+              </strong>
+              <span>
+                The plan also changed these files, so your version stays. Check them against the new
+                plan:
+              </span>
+              <ul className="regen-conflicts">
+                {regeneration.conflicts.map((path) => (
+                  <li key={path} className="mono">
+                    {path}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="product-preview-viewport app-preview-viewport">
+          {running ? (
+            <>
+              {shown ? null : (
+                <p className="app-preview-opening" role="status">
+                  Opening the app…
+                </p>
+              )}
+              <iframe
+                key={preview.url ?? 'app'}
+                className="product-source-preview-frame"
+                title="Running app"
+                src={preview.url ?? undefined}
+                sandbox="allow-scripts allow-forms allow-same-origin"
+                onLoad={() => setShownUrl(preview.url)}
+              />
+            </>
+          ) : starting ? (
+            <div className="app-preview-empty" role="status">
+              <progress aria-label="Starting the app" />
+              <p>
+                Installing, building and starting the app. This can take a few minutes. You can stop
+                it at any time.
+              </p>
+            </div>
+          ) : preview.status === 'preparing' ? (
+            <div className="app-preview-empty" role="status">
+              <progress aria-label="Setting up this computer" />
+              <p>
+                Downloading what apps need to run. This happens once and can take a few minutes.
+              </p>
+            </div>
+          ) : needsSetUp ? (
+            <div className="app-preview-empty">
+              <p>
+                Apps run in an isolated container. This computer needs a one-time download of about
+                100 MB before the first one can start.
+              </p>
+              <button type="button" className="button button-accent" onClick={onSetUp}>
+                Set up this computer
+              </button>
+            </div>
+          ) : preview.status === 'failed' || preview.status === 'ended' ? (
+            <div className="app-preview-empty">
+              <div className="alert" role="alert">
+                <CircleX aria-hidden="true" />
+                <div>
+                  <strong>
+                    {preview.status === 'ended' ? 'The app stopped' : 'The app did not start'}
+                  </strong>
+                  <span>{preview.error ?? 'Try again.'}</span>
+                </div>
+              </div>
+              <button type="button" className="button" onClick={() => onStart('start')}>
+                <Play aria-hidden="true" />
+                {preview.status === 'ended' ? 'Start the app again' : 'Try again'}
+              </button>
+            </div>
+          ) : (
+            <div className="app-preview-empty">
+              <p>Start the app to try it in a browser. It runs from your current source.</p>
+              <button
+                type="button"
+                className="button button-accent"
+                onClick={() => onStart('start')}
+              >
+                <Play aria-hidden="true" />
+                Start the app
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {gaps.length === 0 ? null : (
+        <details className="app-gaps" open={gaps.length <= 3}>
+          <summary>
+            <ChevronRight aria-hidden="true" />
+            <span>Not built</span>
+            <span className="chip">{gaps.length}</span>
+          </summary>
+          <ul>
+            {gaps.map((gap, index) => (
+              <li key={`${index}-${gap}`}>{gap}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
 };
 
 export const ProductWorkspace = ({
@@ -256,6 +521,11 @@ export const ProductWorkspace = ({
   const [sourceQuery, setSourceQuery] = useState('');
   const [changedOnly, setChangedOnly] = useState(false);
   const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
+  const [newPath, setNewPath] = useState('');
+  const [renameTo, setRenameTo] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
   const [view, setView] = useState<'preview' | 'source'>('preview');
   useEffect(() => {
     onFocusChange?.({ view, file: activePath });
@@ -280,14 +550,7 @@ export const ProductWorkspace = ({
   const errorText =
     state.sourceSaveError ?? state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
   const problems = state.diagnostics.length;
-  const problemLabel = `${problems} problem${problems === 1 ? '' : 's'}`;
-  const verificationLabel = {
-    'not-checked': 'Not checked',
-    running: 'Running checks…',
-    passed: 'Ready · no issues',
-    failed: problems > 0 ? problemLabel : 'Checks failed',
-    stale: 'Checks stale',
-  }[state.verification];
+  const requirements = state.requirements ?? null;
   const saveStatus =
     state.sourceSaveError ??
     (state.verification === 'running'
@@ -297,6 +560,16 @@ export const ProductWorkspace = ({
         : (state.lastError ?? state.lastOutcome));
   const workingRevision = state.project.arenas?.Product?.workingRevision;
   const status = stageStatusFrom(state.lastOutcome, state.lastError);
+  const fullStack = isFullStackProduct(state.artifact);
+  const planStatus = planStatusFor(state.artifact?.implementation, state.project);
+  const verificationLabel = verificationHeadline(
+    state.verification,
+    state.checkProfile,
+    problems,
+    requirements,
+    planStatus.behind,
+  );
+  const gapLines = notBuiltLines(state.artifact?.implementation?.gaps);
 
   if (state.artifact === null || source === undefined)
     return (
@@ -375,7 +648,114 @@ export const ProductWorkspace = ({
     setView('source');
     setOpenPaths((current) => (current.includes(path) ? current : [...current, path].slice(-5)));
   };
-  const { folders, root } = fileGroups(visibleFiles);
+  const currentFiles = (): readonly ProductSourceFileV1[] =>
+    session.getSnapshot().artifact?.source?.files ?? [];
+  /**
+   * Saves one file change through the save command. Open editor text is flushed
+   * first, so the base hash names the bytes the person is looking at.
+   */
+  const saveFileChange = async (
+    build: (files: readonly ProductSourceFileV1[]) => WorkspaceOperation | string,
+  ): Promise<boolean> => {
+    if (session.applyWorkspaceOperations === undefined) {
+      setFileNotice('File changes are not available here.');
+      return false;
+    }
+    if (!(await session.flushSourceEdits())) {
+      setFileNotice('Save your open edits before changing files.');
+      return false;
+    }
+    const built = build(currentFiles());
+    if (typeof built === 'string') {
+      setFileNotice(built);
+      return false;
+    }
+    const outcome = await session.applyWorkspaceOperations([built]);
+    if (!outcome.ok) {
+      const reason = session.getSnapshot().lastError ?? 'The file change was not saved.';
+      setFileNotice(reason.replace(/^[A-Z0-9_]+:\s*/u, ''));
+      return false;
+    }
+    setFileNotice(null);
+    return true;
+  };
+  const createFile = async () => {
+    const path = newPath.trim();
+    const saved = await saveFileChange((files) => {
+      const valid = validateWorkspacePath(path);
+      if (!valid.ok) return valid.error.message;
+      if (files.some((file) => file.path === path)) return `${path} already exists.`;
+      return { type: 'create', path, content: '' };
+    });
+    if (saved) {
+      setNewPath('');
+      openFile(path);
+    }
+  };
+  const renameFile = async (from: string) => {
+    const to = renameTo.trim();
+    const saved = await saveFileChange((files) => {
+      if (to === from) return 'Choose a different name.';
+      const valid = validateWorkspacePath(to);
+      if (!valid.ok) return valid.error.message;
+      const current = files.find((file) => file.path === from);
+      if (current === undefined) return `${from} is no longer in the app.`;
+      if (files.some((file) => file.path === to)) return `${to} already exists.`;
+      return { type: 'rename', path: from, to, baseSha256: sha256Text(current.content) };
+    });
+    if (saved) {
+      setRenameTo('');
+      setOpenPaths((current) => current.map((path) => (path === from ? to : path)));
+      setActivePath(to);
+    }
+  };
+  const deleteFile = async (path: string) => {
+    const saved = await saveFileChange((files) => {
+      const current = files.find((file) => file.path === path);
+      if (current === undefined) return `${path} is no longer in the app.`;
+      return { type: 'delete', path, baseSha256: sha256Text(current.content) };
+    });
+    setPendingDelete(null);
+    if (!saved) return;
+    setOpenPaths((current) => current.filter((item) => item !== path));
+    const remaining = currentFiles();
+    if (remaining.length > 0 && activePath === path) setActivePath(remaining[0]!.path);
+  };
+  const renderTree = (
+    nodes: readonly WorkspaceTreeNode<ProductSourceFileV1>[],
+    depth: number,
+  ): React.ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'file') return fileRow(node.file, depth);
+      const closed = closedFolders.has(node.path);
+      return (
+        <li key={`folder:${node.path}`}>
+          <button
+            type="button"
+            className="source-file source-folder"
+            style={{ '--depth': depth } as React.CSSProperties}
+            aria-expanded={!closed}
+            onClick={() =>
+              setClosedFolders((current) => {
+                const next = new Set(current);
+                if (next.has(node.path)) next.delete(node.path);
+                else next.add(node.path);
+                return next;
+              })
+            }
+          >
+            {closed ? (
+              <ChevronRight className="source-folder-chevron" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="source-folder-chevron" aria-hidden="true" />
+            )}
+            {closed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+            <span className="source-file-name">{node.name}</span>
+          </button>
+          {closed ? null : <ol>{renderTree(node.children, depth + 1)}</ol>}
+        </li>
+      );
+    });
   const fileRow = (file: ProductSourceFileV1, depth: number) => {
     const Icon = fileIcon(file.path);
     const issues = issuesFor(file.path);
@@ -447,7 +827,32 @@ export const ProductWorkspace = ({
           </div>
         </div>
       )}
-      {view === 'preview' ? (
+      {view === 'preview' && fullStack ? (
+        <FullStackPreview
+          preview={state.appPreview}
+          outOfDateWithPlan={planStatus.behind}
+          planArenas={planStatus.arenas}
+          gaps={gapLines}
+          regeneration={state.regeneration}
+          regenerating={regenerating}
+          onStart={(action) => {
+            session.startAppPreview(action);
+          }}
+          onSetUp={() => {
+            session.setUpComputer();
+          }}
+          onStop={() => {
+            session.startAppPreview('stop');
+          }}
+          onRegenerate={() => {
+            setRegenerating(true);
+            void session.regenerateProduct().finally(() => setRegenerating(false));
+          }}
+          onCheck={() => {
+            void session.checkAppPreview();
+          }}
+        />
+      ) : view === 'preview' ? (
         <section
           className="canvas-well-shell product-dominant-preview"
           aria-label="Working app preview"
@@ -509,38 +914,95 @@ export const ProductWorkspace = ({
                 onChange={(event) => setSourceQuery(event.currentTarget.value)}
               />
             </label>
-            <ol className="source-tree">
-              {folders.map(([folder, files]) => {
-                const closed = closedFolders.has(folder);
-                return (
-                  <li key={folder}>
+            <form
+              className="source-file-form"
+              aria-label="New app file"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (newPath.trim() !== '') void createFile();
+              }}
+            >
+              <label className="screen-reader-only" htmlFor="new-app-file">
+                New file path
+              </label>
+              <input
+                id="new-app-file"
+                className="input"
+                value={newPath}
+                placeholder="src/features/new-file.tsx"
+                onChange={(event) => setNewPath(event.currentTarget.value)}
+              />
+              <button type="submit" className="button button-sm" disabled={newPath.trim() === ''}>
+                <FilePlus aria-hidden="true" />
+                Create file
+              </button>
+            </form>
+            <ol className="source-tree">{renderTree(buildWorkspaceTree(visibleFiles), 0)}</ol>
+            {activeFile !== undefined ? (
+              <div className="source-file-actions" aria-label="Selected file">
+                <form
+                  className="source-file-form"
+                  aria-label="Rename file"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (renameTo.trim() !== '') void renameFile(activeFile.path);
+                  }}
+                >
+                  <label className="screen-reader-only" htmlFor="rename-app-file">
+                    Rename {activeFile.path} to
+                  </label>
+                  <input
+                    id="rename-app-file"
+                    className="input"
+                    value={renameTo}
+                    placeholder={activeFile.path}
+                    onChange={(event) => setRenameTo(event.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="button button-sm"
+                    disabled={renameTo.trim() === ''}
+                  >
+                    <Pencil aria-hidden="true" />
+                    Rename
+                  </button>
+                </form>
+                {pendingDelete === activeFile.path ? (
+                  <div role="group" aria-label="Confirm deletion" className="source-file-confirm">
+                    <span>Delete {activeFile.path}?</span>
                     <button
                       type="button"
-                      className="source-file source-folder"
-                      aria-expanded={!closed}
-                      onClick={() =>
-                        setClosedFolders((current) => {
-                          const next = new Set(current);
-                          if (next.has(folder)) next.delete(folder);
-                          else next.add(folder);
-                          return next;
-                        })
-                      }
+                      className="button button-sm"
+                      onClick={() => void deleteFile(activeFile.path)}
                     >
-                      {closed ? (
-                        <ChevronRight className="source-folder-chevron" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="source-folder-chevron" aria-hidden="true" />
-                      )}
-                      {closed ? <Folder aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
-                      <span className="source-file-name">{folder}</span>
+                      <Trash2 aria-hidden="true" />
+                      Delete file
                     </button>
-                    {closed ? null : <ol>{files.map((file) => fileRow(file, 1))}</ol>}
-                  </li>
-                );
-              })}
-              {root.map((file) => fileRow(file, 0))}
-            </ol>
+                    <button
+                      type="button"
+                      className="button button-sm"
+                      onClick={() => setPendingDelete(null)}
+                    >
+                      Keep file
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="button button-sm"
+                    onClick={() => setPendingDelete(activeFile.path)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    Delete file
+                  </button>
+                )}
+              </div>
+            ) : null}
+            {fileNotice !== null ? (
+              <p role="status" className="source-file-notice">
+                {fileNotice}
+              </p>
+            ) : null}
           </aside>
 
           <section className="product-code-panel well" aria-label="Focused source editor">
@@ -612,13 +1074,32 @@ export const ProductWorkspace = ({
                 <h2 className="overline">Problems · {problems}</h2>
                 <span>{problems > 0 ? 'from the last check' : verificationLabel}</span>
               </header>
+              {state.checkSteps.length === 0 ? null : (
+                <ol className="check-steps" aria-label="Checks that ran">
+                  {state.checkSteps.map((step) => (
+                    <li key={step.task} data-status={step.status}>
+                      {step.status === 'passed' ? (
+                        <CircleCheck aria-hidden="true" />
+                      ) : step.status === 'failed' ? (
+                        <CircleX aria-hidden="true" />
+                      ) : (
+                        <Mark kind="open" r={4.5} />
+                      )}
+                      <span>{step.label}</span>
+                      <span className="check-step-status">{CHECK_STATUS_WORDS[step.status]}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
               <ol>
                 {problems === 0 ? (
                   <li className={state.verification === 'passed' ? 'success-text' : undefined}>
                     {state.verification === 'passed' ? (
                       <>
                         <CircleCheck aria-hidden="true" />
-                        No issues found.
+                        {state.checkProfile === 'app'
+                          ? `${verificationLabel}. No problems found.`
+                          : 'Types checked. No type problems found. The app was not built or run.'}
                       </>
                     ) : state.verification === 'stale' ? (
                       'Source changed. Run checks again.'

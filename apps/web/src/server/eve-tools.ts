@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
 import {
   ARENAS,
+  parseWorkspaceOperations,
   sha256CanonicalJson,
   successorArena,
   systemPayloadForAcceptedBrief,
@@ -10,6 +11,7 @@ import {
 } from '@vibeproductpal/domain';
 import { isArena, isRecord, requiredNumber, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
+import { productProjectionForAgent } from './product-projection';
 import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
 import {
   activeProductPalTurnForSession,
@@ -110,6 +112,18 @@ const asMutationResult = async (promise: Promise<unknown>, arena: Arena) => {
       result.data,
     );
   return failed(result);
+};
+
+/** The whole repository is not news to the agent that changed it; what was saved is. */
+const savedFilesForAgent = (data: unknown): unknown => {
+  if (!isRecord(data) || !isRecord(data.diff) || !Array.isArray(data.diff.files)) return data;
+  return {
+    canonical: data.canonical,
+    historyReference: data.historyReference,
+    savedFiles: data.diff.files
+      .filter(isRecord)
+      .map(({ path, currentSha256 }) => ({ path, sha256: currentSha256 })),
+  };
 };
 
 const requestedArena = (value: unknown): Arena | null =>
@@ -241,7 +255,12 @@ const runTool = async (
       ...(arena === 'System' && record.pendingArchitectureProposal !== undefined
         ? { pendingProposalId: record.pendingArchitectureProposal.id }
         : {}),
-      artifact: system?.ok === true ? system.value : (area.workingState?.payload ?? null),
+      artifact:
+        system?.ok === true
+          ? system.value
+          : arena === 'Product'
+            ? productProjectionForAgent(area.workingState?.payload ?? null)
+            : (area.workingState?.payload ?? null),
       ...(system?.ok === false ? { briefAuthorityError: system.error.message } : {}),
     });
   }
@@ -255,7 +274,15 @@ const runTool = async (
             arena,
             targetId: selected,
           });
-    if (result.success) return ok(arena, result.canonicalRevision, [], result.data);
+    if (result.success)
+      return ok(
+        arena,
+        result.canonicalRevision,
+        [],
+        selected === undefined && arena === 'Product'
+          ? { ...result.data, artifact: productProjectionForAgent(result.data.artifact) }
+          : result.data,
+      );
     return failed(result);
   }
   if (toolName === 'reopen_brainstorm') {
@@ -451,6 +478,8 @@ const runTool = async (
         ...(typeof input.text === 'string' ? { text: input.text } : {}),
         ...(isRecord(input.frame) ? { frame: input.frame as never } : {}),
         ...(isRecord(input.style) ? { style: input.style as never } : {}),
+        ...(isRecord(input.binding) ? { binding: input.binding as never } : {}),
+        ...(isRecord(input.action) ? { action: input.action as never } : {}),
       }),
       'Design',
     );
@@ -503,6 +532,11 @@ const runTool = async (
       'Export',
     );
   }
+  if (toolName === 'prototype_regenerate')
+    return applyMutation(
+      semanticApplicationService.regenerateProduct({ ...context, arena: 'Product' }),
+      'Product',
+    );
   if (toolName.startsWith('prototype_')) {
     const prototypeApplicationService = prototypeApplicationServiceForRequest(requestOidcToken);
     const prototypeContext = { ...context, sessionId };
@@ -511,17 +545,21 @@ const runTool = async (
       const request =
         operation === 'runtime'
           ? { operation: 'runtime' as const }
-          : operation === 'read' && typeof input.path === 'string'
-            ? { operation: 'read' as const, path: input.path }
-            : operation === 'glob' && typeof input.pattern === 'string'
-              ? { operation: 'glob' as const, pattern: input.pattern }
-              : operation === 'grep' && typeof input.pattern === 'string'
-                ? {
-                    operation: 'grep' as const,
-                    pattern: input.pattern,
-                    ...(typeof input.path === 'string' ? { path: input.path } : {}),
-                  }
-                : null;
+          : operation === 'read' &&
+              Array.isArray(input.paths) &&
+              input.paths.every((path): path is string => typeof path === 'string')
+            ? { operation: 'read_many' as const, paths: input.paths }
+            : operation === 'read' && typeof input.path === 'string'
+              ? { operation: 'read' as const, path: input.path }
+              : operation === 'glob' && typeof input.pattern === 'string'
+                ? { operation: 'glob' as const, pattern: input.pattern }
+                : operation === 'grep' && typeof input.pattern === 'string'
+                  ? {
+                      operation: 'grep' as const,
+                      pattern: input.pattern,
+                      ...(typeof input.path === 'string' ? { path: input.path } : {}),
+                    }
+                  : null;
       if (request === null)
         return failed({
           success: false,
@@ -529,6 +567,24 @@ const runTool = async (
         });
       return applyMutation(
         prototypeApplicationService.inspectPrototype({ ...prototypeContext, request }),
+        'Product',
+      );
+    }
+    if (toolName === 'prototype_patch' && Array.isArray(input.operations)) {
+      const parsed = parseWorkspaceOperations(input.operations);
+      if (!parsed.ok)
+        return failed({
+          success: false,
+          error: {
+            code: parsed.error.code,
+            message: `${parsed.error.path === '' ? '' : `${parsed.error.path}: `}${parsed.error.message}`,
+          },
+        });
+      return applyMutation(
+        prototypeApplicationService.patchPrototypeWorkingTree({
+          ...prototypeContext,
+          operations: parsed.value,
+        }),
         'Product',
       );
     }
@@ -540,6 +596,8 @@ const runTool = async (
         }),
         'Product',
       );
+    if (toolName === 'prototype_execute' && input.task === 'checks')
+      return applyMutation(prototypeApplicationService.checkPrototype(prototypeContext), 'Product');
     if (toolName === 'prototype_execute') {
       const taskName = input.task;
       const task: SandboxTask | null =
@@ -586,14 +644,16 @@ const runTool = async (
         prototypeApplicationService.inspectPrototypeRuntime(prototypeContext),
         'Product',
       );
-    if (toolName === 'prototype_promote' && isRecord(input.promotion))
-      return applyMutation(
+    if (toolName === 'prototype_promote' && isRecord(input.promotion)) {
+      const promoted = await applyMutation(
         prototypeApplicationService.promotePrototypeDiff({
           ...prototypeContext,
           promotion: input.promotion as never,
         }),
         'Product',
       );
+      return promoted.ok ? { ...promoted, data: savedFilesForAgent(promoted.data) } : promoted;
+    }
   }
   if (toolName === 'navigate_arena') {
     const requestedTarget = input.target;
@@ -702,6 +762,13 @@ const recordToolDispatch = (
   if (target === undefined || target.trim() === '') return;
   const arena = isRecord(result) && typeof result.arena === 'string' ? result.arena : 'none';
   const outcome = isRecord(result) && result.ok === false ? 'error' : 'ok';
+  // A refused call without its reason cannot be diagnosed after the run.
+  const reason =
+    isRecord(result) && result.ok === false
+      ? ` code=${String(result.code)} message=${JSON.stringify(
+          String(result.message).replace(/\s+/gu, ' ').slice(0, 240),
+        )}`
+      : '';
   try {
     appendFileSync(
       target,
@@ -716,6 +783,7 @@ const recordToolDispatch = (
         arena +
         ' outcome=' +
         outcome +
+        reason +
         '\n',
       'utf8',
     );

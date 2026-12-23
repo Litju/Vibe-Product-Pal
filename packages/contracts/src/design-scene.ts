@@ -1,3 +1,8 @@
+import {
+  designBindingProblem,
+  designBindingShapeProblem,
+  type DesignBindingV1,
+} from '@vibeproductpal/domain';
 import type {
   ArtifactCodec,
   ArtifactCodecError,
@@ -52,6 +57,7 @@ export interface DesignSceneNodeV1 {
   readonly visible?: boolean;
   readonly action?: DesignNodeActionV1;
   readonly label?: string;
+  readonly binding?: DesignBindingV1;
 }
 export type DesignNodeActionV1 =
   | { readonly type: 'navigate'; readonly targetScreenId: string }
@@ -152,6 +158,7 @@ const parseNode = (v: unknown, path: string): DesignSceneNodeV1 | V1Result<never
     'visible',
     'action',
     'label',
+    'binding',
   ];
   if (!rec(v) || !exact(v, keys))
     return failure('UNKNOWN_FIELD', path, 'Design node fields are not exact.');
@@ -210,6 +217,10 @@ const parseNode = (v: unknown, path: string): DesignSceneNodeV1 | V1Result<never
     return failure('INVALID_VALUE', `${path}.locked`, 'Locked must be boolean.');
   if ('visible' in v && typeof v.visible !== 'boolean')
     return failure('INVALID_VALUE', `${path}.visible`, 'Visible must be boolean.');
+  if ('binding' in v) {
+    const problem = designBindingShapeProblem(v.binding);
+    if (problem !== undefined) return failure('INVALID_VALUE', `${path}.binding`, problem);
+  }
   if ('action' in v) {
     const action = parseAction(v.action, `${path}.action`);
     if (!('type' in action)) return action;
@@ -255,6 +266,13 @@ export const parseDesignSceneArtifact = (v: unknown): V1Result<DesignSceneArtifa
     nodes.push(parsed);
   }
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const bindingProblem = designBindingProblem(nodes);
+  if (bindingProblem !== undefined)
+    return failure(
+      'INVALID_VALUE',
+      `nodes[${bindingProblem.index}].binding`,
+      bindingProblem.message,
+    );
   for (const screen of screens) {
     const root = nodeById.get(screen.rootNodeId);
     if (root === undefined || root.screenId !== screen.id || root.parentId !== null)

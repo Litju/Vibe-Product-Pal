@@ -1725,8 +1725,22 @@ textarea.input {
 }
 
 .web-arena-region {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-width: 0;
+}
+
+/* The workspace takes what is left below a strip above it, such as "Reopen Product Brief". */
+.web-arena-region > .arena-workspace {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.web-arena-region > .button {
+  flex: none;
+  align-self: flex-start;
 }
 
 .vpp-web-shell:not([data-layout='wide']) .web-arena-region,
@@ -7117,4 +7131,223 @@ textarea.input {
 .vpp-web-shell[data-pal='stage'] .web-panel-handle::after {
   left: -1px;
   background: var(--line-2);
+}
+
+/* Full-stack app preview, checks and data model (product and system screens) */
+
+.app-preview-viewport {
+  display: flex;
+  flex-direction: column;
+  min-height: 360px;
+}
+
+.app-preview-viewport .product-source-preview-frame {
+  flex: 1;
+  min-height: 360px;
+  background: var(--vellum);
+}
+
+.app-preview-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px 16px;
+  max-width: 100%;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+.app-preview-empty progress {
+  width: min(280px, 100%);
+}
+
+.app-preview-empty .alert {
+  max-width: 480px;
+  text-align: left;
+}
+
+.app-gaps {
+  margin-top: 12px;
+  max-width: 100%;
+  color: var(--ink-2);
+}
+
+.app-gaps summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.app-gaps ul,
+.regen-conflicts,
+.check-steps,
+.pal-change-files,
+.data-model-list {
+  margin: 8px 0 0;
+  padding: 0 0 0 18px;
+  display: grid;
+  gap: 6px;
+  list-style: disc;
+}
+
+.regen-conflicts {
+  list-style: none;
+  padding-left: 0;
+}
+
+.check-steps {
+  list-style: none;
+  padding-left: 0;
+  margin: 0 0 10px;
+}
+
+.check-steps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+
+.check-steps li[data-status='passed'] {
+  color: var(--ink);
+}
+
+.check-steps li[data-status='failed'] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.check-step-status {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.pal-change-files {
+  list-style: none;
+  padding-left: 0;
+}
+
+.pal-change-file summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.pal-change-file summary code {
+  overflow-wrap: anywhere;
+}
+
+.data-model-view {
+  display: grid;
+  gap: 10px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 12px 0;
+}
+
+.data-model-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.data-model-heading h3 {
+  margin: 0;
+}
+
+.data-model-entity {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--plane);
+}
+
+.data-model-entity summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.data-model-description {
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+
+.data-model-label {
+  margin: 10px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.data-model-list {
+  list-style: disc;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+  .app-preview-empty {
+    padding: 16px 12px;
+  }
+
+  .check-step-status {
+    margin-left: 0;
+  }
+}
+
+/* The app preview stacks its well above the not-built list, and its bar wraps on narrow screens. */
+.app-preview-shell {
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.app-preview-shell > .preview-well {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.app-preview-shell .preview-browser-bar {
+  flex-wrap: wrap;
+  height: auto;
+  row-gap: 8px;
+}
+
+.app-preview-shell .preview-address {
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow: hidden;
+}
+
+.app-preview-shell .preview-address .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-preview-viewport .product-source-preview-frame {
+  background: #ffffff;
+}
+
+.app-preview-opening {
+  padding: 10px 14px;
+  margin: 0;
+  color: var(--ink);
 }

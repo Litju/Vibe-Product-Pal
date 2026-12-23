@@ -211,7 +211,7 @@ const context = (
 });
 
 describe('PrototypeApplicationService', () => {
-  it('leaves sandbox and canonical state intact after a failed direct save, then retries', async () => {
+  it('saves without touching a sandbox, keeps saved state after a failure, then retries', async () => {
     const { repository, service, execution } = await createFixture();
     const before = repository.record;
     repository.failWrites = true;
@@ -230,6 +230,9 @@ describe('PrototypeApplicationService', () => {
       success: true,
       workingRevision: 2,
     });
+    // The next command that needs the sandbox brings it up to the saved source first.
+    expect(execution.files.get('src/App.tsx')).toBeUndefined();
+    await service.inspectPrototypeRuntime({ ...context(), expectedWorkingRevision: 2 });
     expect(execution.files.get('src/App.tsx')).toBe(input.files[0]?.patch);
     const product = repository.record?.project.arenas.Product;
     expect(product?.currentAcceptedSnapshotId).toBeUndefined();
@@ -286,6 +289,45 @@ describe('PrototypeApplicationService', () => {
       error: { code: 'AUTHORITY_REJECTED' },
     });
     expect(repository.persistCount).toBe(1);
+  });
+
+  it('restores bytes left out of a promotion, and refuses a hash it did not prepare', async () => {
+    const { repository, service } = await createFixture();
+    const content = 'export default function App() { return null; }';
+    const patched = await service.patchPrototypeWorkingTree({
+      ...context(),
+      files: [{ path: 'src/App.tsx', patch: content }],
+    });
+    if (!patched.success) throw new Error(patched.error.message);
+    const { promotion } = patched.data;
+    const named = (currentSha256: string | null) =>
+      ({
+        ...promotion,
+        diff: {
+          ...promotion.diff,
+          files: promotion.diff.files.map(({ path, baseSha256 }) => ({
+            path,
+            baseSha256,
+            currentSha256,
+          })),
+        },
+      }) as unknown as typeof promotion;
+    const promote = (id: string, value: typeof promotion) =>
+      service.promotePrototypeDiff({
+        ...context({ commandId: id, idempotencyKey: id }),
+        promotion: value,
+      });
+    const before = repository.record;
+    expect(await promote('forged', named('0'.repeat(64)))).toMatchObject({
+      success: false,
+      error: { code: 'CONFLICT' },
+    });
+    expect(repository.record).toBe(before);
+    expect(await promote('named', named(promotion.diff.files[0]!.currentSha256))).toMatchObject({
+      success: true,
+      workingRevision: 2,
+    });
+    expect(JSON.stringify(repository.record)).toContain(content);
   });
 
   it('promotes through CanonicalProjectService exactly once and rejects stale bases', async () => {

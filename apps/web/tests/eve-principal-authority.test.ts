@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
+import { PRODUCT_PAL_TURN_LEASE_MS } from '@vibeproductpal/application';
 import {
   activeProductPalTurnForProject,
   bindEveSession,
@@ -237,7 +238,9 @@ describe('Product Pal turn lease invariants', () => {
     const replacement = bindingFor(projectId, 'u1', 'turn-2', revision);
     await bindEveSession('session-fresh', {
       ...replacement,
-      boundAt: new Date(Date.parse(replacement.boundAt) + 181_000).toISOString(),
+      boundAt: new Date(
+        Date.parse(replacement.boundAt) + PRODUCT_PAL_TURN_LEASE_MS + 1_000,
+      ).toISOString(),
     });
 
     expect((await activeProductPalTurnForProject(projectId))?.turnId).toBe('turn-2');

@@ -1,3 +1,4 @@
+import type { SystemDataModel } from './system-data-model';
 import { isJsonValue, type JsonValue } from './model';
 
 export const DESIGN_NODE_KINDS = [
@@ -19,6 +20,133 @@ export type DesignNodeActionV1 =
   | { readonly type: 'setState'; readonly key: string; readonly value: JsonValue }
   | { readonly type: 'submitInput'; readonly key: string }
   | { readonly type: 'noop' };
+/**
+ * Connects a Design node to the System data model so a generator can make it
+ * behave. Optional: a V1 scene without bindings is unchanged. Entity and field
+ * names are checked against the model at compile time, not here, so a
+ * reference to something that no longer exists becomes a reported gap.
+ */
+export const DESIGN_BINDING_KINDS = [
+  'collection',
+  'form',
+  'field',
+  'detail',
+  'metric',
+  'filter',
+] as const;
+export type DesignBindingKind = (typeof DESIGN_BINDING_KINDS)[number];
+export type DesignBindingV1 =
+  | { readonly kind: 'collection'; readonly entity: string }
+  | { readonly kind: 'form'; readonly entity: string; readonly mode: 'create' | 'edit' }
+  | { readonly kind: 'field'; readonly field: string }
+  | { readonly kind: 'detail'; readonly entity: string }
+  | {
+      readonly kind: 'metric';
+      readonly entity: string;
+      readonly op: 'count' | 'sum' | 'avg';
+      readonly field?: string;
+    }
+  | { readonly kind: 'filter'; readonly entity: string; readonly field: string };
+
+/** Which node kinds may carry each binding kind. */
+export const DESIGN_BINDING_NODE_KINDS: Readonly<
+  Record<DesignBindingKind, readonly DesignNodeKind[]>
+> = Object.freeze({
+  collection: ['Frame', 'Container', 'Card'],
+  form: ['Frame', 'Container', 'Card'],
+  detail: ['Frame', 'Container', 'Card'],
+  field: ['Input', 'Text'],
+  metric: ['Text', 'Card'],
+  filter: ['Input'],
+});
+
+const bindingName = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z][a-z0-9_]{0,62}$/.test(value);
+
+/**
+ * Shape of one binding, without looking at the rest of the scene. Returns the
+ * reason it is invalid, or undefined when it is well formed.
+ */
+export const designBindingShapeProblem = (value: unknown): string | undefined => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return 'Binding must be a plain object.';
+  const binding = value as Record<string, unknown>;
+  const allowed: Readonly<Record<string, readonly string[]>> = {
+    collection: ['kind', 'entity'],
+    form: ['kind', 'entity', 'mode'],
+    field: ['kind', 'field'],
+    detail: ['kind', 'entity'],
+    metric: ['kind', 'entity', 'op', 'field'],
+    filter: ['kind', 'entity', 'field'],
+  };
+  const keys = typeof binding.kind === 'string' ? allowed[binding.kind] : undefined;
+  if (keys === undefined) return 'Binding kind is not supported.';
+  if (!Object.keys(binding).every((key) => keys.includes(key)))
+    return 'Binding has fields its kind does not allow.';
+  if ('entity' in binding && !bindingName(binding.entity))
+    return 'Binding entity must be a snake_case name.';
+  if ('field' in binding && binding.kind !== 'metric' && !bindingName(binding.field))
+    return 'Binding field must be a snake_case name.';
+  if (binding.kind === 'form' && !['create', 'edit'].includes(String(binding.mode)))
+    return 'Form binding mode must be create or edit.';
+  if (binding.kind === 'metric') {
+    if (!['count', 'sum', 'avg'].includes(String(binding.op)))
+      return 'Metric operation must be count, sum or avg.';
+    if ('field' in binding && !bindingName(binding.field))
+      return 'Metric field must be a snake_case name.';
+    if (binding.op !== 'count' && !('field' in binding))
+      return 'Sum and average metrics need a field.';
+  }
+  return undefined;
+};
+
+/**
+ * Checks each bound node against its kind and its ancestors. A field binding
+ * on an Input needs the nearest bound ancestor to be a form; on a Text it needs
+ * a collection or a detail. Returns the first problem as an index into `nodes`.
+ */
+export const designBindingProblem = (
+  nodes: readonly Pick<DesignSceneNodeV1, 'id' | 'kind' | 'parentId' | 'binding'>[],
+): { readonly index: number; readonly message: string } | undefined => {
+  const byId = new Map(nodes.map((node) => [node.id, node] as const));
+  for (const [index, node] of nodes.entries()) {
+    if (node.binding === undefined) continue;
+    const kinds = DESIGN_BINDING_NODE_KINDS[node.binding.kind];
+    if (!kinds.includes(node.kind))
+      return {
+        index,
+        message: `A ${node.binding.kind} binding cannot be applied to a ${node.kind} node.`,
+      };
+    if (node.binding.kind !== 'field') continue;
+    let ancestor = node.parentId === null ? undefined : byId.get(node.parentId);
+    const seen = new Set<string>([node.id]);
+    while (
+      ancestor !== undefined &&
+      ancestor.binding?.kind !== 'form' &&
+      ancestor.binding?.kind !== 'collection' &&
+      ancestor.binding?.kind !== 'detail'
+    ) {
+      if (seen.has(ancestor.id)) break;
+      seen.add(ancestor.id);
+      ancestor = ancestor.parentId === null ? undefined : byId.get(ancestor.parentId);
+    }
+    const wanted = node.kind === 'Input' ? 'form' : ['collection', 'detail'];
+    const actual = ancestor?.binding?.kind;
+    const ok = Array.isArray(wanted)
+      ? actual !== undefined && wanted.includes(actual)
+      : actual === wanted;
+    if (!ok)
+      return {
+        index,
+        message:
+          node.kind === 'Input'
+            ? 'A field bound to an Input needs a form ancestor.'
+            : 'A field bound to a Text needs a collection or detail ancestor.',
+      };
+  }
+  return undefined;
+};
+
 export interface DesignSceneScreenV1 {
   readonly id: string;
   readonly name: string;
@@ -51,6 +179,7 @@ export interface DesignSceneNodeV1 {
   readonly visible?: boolean;
   readonly action?: DesignNodeActionV1;
   readonly label?: string;
+  readonly binding?: DesignBindingV1;
 }
 export interface DesignSceneArtifactV1 {
   readonly projectId: string;
@@ -105,6 +234,429 @@ const fail = (
   path: string,
   message: string,
 ): DesignSceneResult => ({ ok: false, error: { code, path, message } });
+const sceneSlug = (value: string): string => value.replace(/[^A-Za-z0-9-]/g, '-');
+
+/**
+ * Reads the optional data model off a System payload. Lenient on purpose: the
+ * System payload carries it as an optional field, and anything that does not
+ * have the shape a scaffold needs is treated as absent rather than as an error.
+ */
+export const dataModelFromSystemPayload = (payload: unknown): SystemDataModel | undefined => {
+  if (payload === null || typeof payload !== 'object') return undefined;
+  const model = (payload as { readonly dataModel?: unknown }).dataModel;
+  if (
+    model === null ||
+    typeof model !== 'object' ||
+    !Array.isArray((model as { entities?: unknown }).entities)
+  )
+    return undefined;
+  const entities = (model as SystemDataModel).entities.filter(
+    (entity): entity is SystemDataModel['entities'][number] =>
+      entity !== null &&
+      typeof entity === 'object' &&
+      typeof entity.name === 'string' &&
+      typeof entity.plural === 'string' &&
+      typeof entity.label === 'string' &&
+      Array.isArray(entity.fields) &&
+      entity.fields.every(
+        (field) =>
+          field !== null &&
+          typeof field === 'object' &&
+          typeof field.name === 'string' &&
+          typeof field.label === 'string' &&
+          typeof field.type === 'string',
+      ),
+  );
+  return entities.length === 0 ? undefined : { entities };
+};
+
+/**
+ * The opening scaffold when the System has a data model: an overview with one
+ * count per entity and a navigation rail, then one screen per entity with a
+ * bound collection and a bound create form. Every word is an entity label,
+ * a field label, or a structural word such as "Overview".
+ */
+const createBoundDesignScene = (
+  projectId: string,
+  upstreamSystemSnapshotId: string,
+  context: {
+    readonly productName?: string;
+    readonly capabilitySummary?: string;
+    readonly headline?: string;
+    readonly primaryAction?: string;
+    readonly dataModel?: SystemDataModel;
+  },
+): DesignSceneArtifactV1 => {
+  const model = context.dataModel as SystemDataModel;
+  const placeholder = (value: string | undefined, fallback: string, limit: number): string => {
+    const trimmed = value?.trim();
+    if (trimmed === undefined || trimmed === '') return fallback;
+    return trimmed.length > limit ? `${trimmed.slice(0, limit - 1)}…` : trimmed;
+  };
+  const used = new Set<string>(['overview']);
+  const entityScreens = model.entities.map((entity, index) => {
+    let part = sceneSlug(entity.plural || entity.name);
+    if (part === '' || used.has(part)) part = `${part || 'entity'}-${index}`;
+    used.add(part);
+    return { entity, part };
+  });
+  const screens: DesignSceneScreenV1[] = [];
+  const nodes: DesignSceneNodeV1[] = [];
+  const navItems = [
+    { screenId: 'screen-overview', label: 'Overview' },
+    ...entityScreens.map(({ entity, part }) => ({
+      screenId: `screen-${part}`,
+      label: entity.label,
+    })),
+  ];
+  const buildScreen = (
+    screenId: string,
+    name: string,
+    route: string,
+    body: (rootId: string) => void,
+  ) => {
+    const rootNodeId = `node-${screenId.slice('screen-'.length)}-root`;
+    screens.push({ id: screenId, name, route, rootNodeId });
+    nodes.push({
+      id: rootNodeId,
+      screenId,
+      parentId: null,
+      order: 0,
+      kind: 'Screen',
+      x: 0,
+      y: 0,
+      width: 1024,
+      height: 768,
+      label: name,
+      backgroundColor: '#0d0f11',
+      layout: 'free',
+    });
+    body(rootNodeId);
+  };
+  const add = (node: DesignSceneNodeV1) => {
+    nodes.push(node);
+  };
+  const orderOf = (parentId: string) => nodes.filter((node) => node.parentId === parentId).length;
+  const addNavigation = (screenId: string, rootId: string, active: string) => {
+    const navId = `${screenId}-nav`;
+    add({
+      id: navId,
+      screenId,
+      parentId: rootId,
+      order: orderOf(rootId),
+      kind: 'Navigation',
+      x: 24,
+      y: 24,
+      width: 224,
+      height: 720,
+      label: 'Project navigation',
+      backgroundColor: '#121417',
+      borderRadius: 10,
+      padding: 20,
+    });
+    add({
+      id: `${screenId}-brand`,
+      screenId,
+      parentId: navId,
+      order: 0,
+      kind: 'Text',
+      x: 22,
+      y: 28,
+      width: 176,
+      height: 56,
+      label: 'Product name',
+      text: placeholder(context.productName, 'Product name', 44),
+      color: '#e7e9ea',
+      fontSize: 15,
+      fontWeight: 600,
+    });
+    navItems.forEach((item, index) => {
+      add({
+        id: `${screenId}-nav-${index}`,
+        screenId,
+        parentId: navId,
+        order: index + 1,
+        kind: 'Button',
+        x: 16,
+        y: 96 + index * 48,
+        width: 192,
+        height: 40,
+        label: `Go to ${item.label}`,
+        text: item.label,
+        color: item.screenId === active ? '#0d0f11' : '#e7e9ea',
+        backgroundColor: item.screenId === active ? '#f5f5f6' : '#121417',
+        borderRadius: 8,
+        fontSize: 14,
+        fontWeight: 500,
+        action: { type: 'navigate', targetScreenId: item.screenId },
+      });
+    });
+  };
+  const addContent = (screenId: string, rootId: string, id: string) => {
+    const contentId = `${id}-content`;
+    add({
+      id: contentId,
+      screenId,
+      parentId: rootId,
+      order: orderOf(rootId),
+      kind: 'Container',
+      x: 272,
+      y: 24,
+      width: 728,
+      height: 720,
+      label: 'Main content',
+      backgroundColor: '#121417',
+      borderRadius: 10,
+      padding: 48,
+    });
+    return contentId;
+  };
+
+  // Overview: headline, a primary action into the first entity, and one count per entity.
+  buildScreen('screen-overview', 'Overview', '/', (rootId) => {
+    addNavigation('screen-overview', rootId, 'screen-overview');
+    const contentId = addContent('screen-overview', rootId, 'overview');
+    add({
+      id: 'overview-eyebrow',
+      screenId: 'screen-overview',
+      parentId: contentId,
+      order: 0,
+      kind: 'Text',
+      x: 48,
+      y: 46,
+      width: 420,
+      height: 24,
+      label: 'Eyebrow',
+      text: 'OVERVIEW',
+      color: '#8b8b93',
+      fontSize: 11,
+      fontWeight: 600,
+    });
+    add({
+      id: 'overview-heading',
+      screenId: 'screen-overview',
+      parentId: contentId,
+      order: 1,
+      kind: 'Text',
+      x: 48,
+      y: 86,
+      width: 560,
+      height: 116,
+      label: 'Heading',
+      text: placeholder(context.headline, 'Headline goes here.', 72),
+      color: '#e7e9ea',
+      fontSize: 38,
+      fontWeight: 600,
+    });
+    add({
+      id: 'overview-summary',
+      screenId: 'screen-overview',
+      parentId: contentId,
+      order: 2,
+      kind: 'Text',
+      x: 48,
+      y: 220,
+      width: 540,
+      height: 64,
+      label: 'Summary',
+      text: placeholder(context.capabilitySummary, 'One line about what this screen does.', 96),
+      color: '#a6abb2',
+      fontSize: 16,
+    });
+    if (entityScreens.length > 0)
+      add({
+        id: 'overview-primary-action',
+        screenId: 'screen-overview',
+        parentId: contentId,
+        order: 3,
+        kind: 'Button',
+        x: 48,
+        y: 300,
+        width: 164,
+        height: 44,
+        label: 'Primary action',
+        text: placeholder(context.primaryAction, entityScreens[0]!.entity.label, 24),
+        color: '#0d0f11',
+        backgroundColor: '#f5f5f6',
+        borderRadius: 8,
+        fontSize: 14,
+        fontWeight: 600,
+        action: { type: 'navigate', targetScreenId: `screen-${entityScreens[0]!.part}` },
+      });
+    entityScreens.forEach(({ entity }, index) => {
+      const cardId = `overview-card-${index}`;
+      const column = index % 3;
+      const row = Math.floor(index / 3);
+      add({
+        id: cardId,
+        screenId: 'screen-overview',
+        parentId: contentId,
+        order: 4 + index,
+        kind: 'Card',
+        x: 48 + column * 200,
+        y: 372 + row * 128,
+        width: 184,
+        height: 112,
+        label: `${entity.label} count`,
+        backgroundColor: '#171a1e',
+        borderRadius: 10,
+        padding: 16,
+      });
+      add({
+        id: `${cardId}-label`,
+        screenId: 'screen-overview',
+        parentId: cardId,
+        order: 0,
+        kind: 'Text',
+        x: 16,
+        y: 16,
+        width: 152,
+        height: 24,
+        label: `${entity.label} label`,
+        text: entity.label,
+        color: '#a6abb2',
+        fontSize: 13,
+      });
+      add({
+        id: `${cardId}-value`,
+        screenId: 'screen-overview',
+        parentId: cardId,
+        order: 1,
+        kind: 'Text',
+        x: 16,
+        y: 52,
+        width: 152,
+        height: 40,
+        label: `${entity.label} total`,
+        text: '0',
+        color: '#e7e9ea',
+        fontSize: 30,
+        fontWeight: 600,
+        binding: { kind: 'metric', entity: entity.name, op: 'count' },
+      });
+    });
+  });
+
+  // One screen per entity: a bound collection of rows and a bound create form.
+  entityScreens.forEach(({ entity, part }) => {
+    const screenId = `screen-${part}`;
+    buildScreen(screenId, entity.label, `/${part}`, (rootId) => {
+      addNavigation(screenId, rootId, screenId);
+      const contentId = addContent(screenId, rootId, part);
+      add({
+        id: `${part}-heading`,
+        screenId,
+        parentId: contentId,
+        order: 0,
+        kind: 'Text',
+        x: 0,
+        y: 0,
+        width: 632,
+        height: 44,
+        label: 'Title',
+        text: entity.label,
+        color: '#e7e9ea',
+        fontSize: 30,
+        fontWeight: 600,
+      });
+      const listed = entity.fields.slice(0, 4);
+      add({
+        id: `${part}-list`,
+        screenId,
+        parentId: contentId,
+        order: 1,
+        kind: 'Card',
+        x: 0,
+        y: 72,
+        width: 632,
+        height: 280,
+        label: `${entity.label} list`,
+        backgroundColor: '#171a1e',
+        borderRadius: 10,
+        padding: 24,
+        binding: { kind: 'collection', entity: entity.name },
+      });
+      listed.forEach((field, index) => {
+        add({
+          id: `${part}-list-${index}`,
+          screenId,
+          parentId: `${part}-list`,
+          order: index,
+          kind: 'Text',
+          x: index * 140,
+          y: 0,
+          width: 128,
+          height: 24,
+          label: `${field.label} column`,
+          text: field.label,
+          color: '#a6abb2',
+          fontSize: 13,
+          fontWeight: 600,
+          binding: { kind: 'field', field: field.name },
+        });
+      });
+      add({
+        id: `${part}-form`,
+        screenId,
+        parentId: contentId,
+        order: 2,
+        kind: 'Card',
+        x: 0,
+        y: 380,
+        width: 632,
+        height: 320,
+        label: `New ${entity.label}`,
+        backgroundColor: '#171a1e',
+        borderRadius: 10,
+        padding: 24,
+        binding: { kind: 'form', entity: entity.name, mode: 'create' },
+      });
+      entity.fields.forEach((field, index) => {
+        add({
+          id: `${part}-form-${index}`,
+          screenId,
+          parentId: `${part}-form`,
+          order: index,
+          kind: 'Input',
+          x: 0,
+          y: index * 56,
+          width: 560,
+          height: 48,
+          label: field.label,
+          borderRadius: 8,
+          binding: { kind: 'field', field: field.name },
+        });
+      });
+      add({
+        id: `${part}-submit`,
+        screenId,
+        parentId: `${part}-form`,
+        order: entity.fields.length,
+        kind: 'Button',
+        x: 0,
+        y: entity.fields.length * 56,
+        width: 164,
+        height: 44,
+        label: 'Save',
+        text: 'Save',
+        color: '#0d0f11',
+        backgroundColor: '#f5f5f6',
+        borderRadius: 8,
+        fontSize: 14,
+        fontWeight: 600,
+        action: { type: 'submitInput', key: entity.name },
+      });
+    });
+  });
+
+  return Object.freeze({
+    projectId,
+    upstreamSystemSnapshotId,
+    screens: Object.freeze(screens),
+    nodes: Object.freeze(nodes),
+  } as DesignSceneArtifactV1);
+};
+
 /**
  * The design a person starts from.
  *
@@ -123,8 +675,12 @@ export const createDesignSceneArtifact = (
     readonly headline?: string;
     /** The first thing someone would do on this screen. */
     readonly primaryAction?: string;
+    /** The accepted data model. When present, the scaffold is bound to it. */
+    readonly dataModel?: SystemDataModel;
   } = {},
 ): DesignSceneArtifactV1 => {
+  if (context.dataModel !== undefined && context.dataModel.entities.length > 0)
+    return createBoundDesignScene(projectId, upstreamSystemSnapshotId, context);
   // Each frame below is sized for the text it holds. A limit per field keeps a
   // long accepted value from overflowing the box it lands in, which reads as a
   // broken screen rather than as a starting point.
@@ -386,7 +942,8 @@ export const validateDesignScene = (
       ('componentKey' in node && !text(node.componentKey)) ||
       ('locked' in node && typeof node.locked !== 'boolean') ||
       ('visible' in node && typeof node.visible !== 'boolean') ||
-      ('action' in node && !validAction(node.action))
+      ('action' in node && !validAction(node.action)) ||
+      ('binding' in node && designBindingShapeProblem(node.binding) !== undefined)
     )
       return fail('INVALID_VALUE', `nodes[${index}]`, 'Scene node is invalid.');
     if (!screens.has(node.screenId))
@@ -408,6 +965,9 @@ export const validateDesignScene = (
         'Root node does not resolve.',
       );
   }
+  const bindingProblem = designBindingProblem(scene.nodes);
+  if (bindingProblem !== undefined)
+    return fail('INVALID_VALUE', `nodes[${bindingProblem.index}].binding`, bindingProblem.message);
   for (const node of nodes.values()) {
     if (node.parentId !== null) {
       const parent = nodes.get(node.parentId);

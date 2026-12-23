@@ -235,6 +235,30 @@ describe('real web arena command bridge', () => {
     expect(writes).toEqual(['export default App']);
     expect(product.getSnapshot().diagnostics).toEqual([]);
     expect(exportSession.getSnapshot().lastOutcome).toBe('Export saved.');
+
+    // A file an earlier export left is named, so an old migration or test is not run by surprise.
+    const entries = async function* (names: readonly [string, unknown][]) {
+      yield* names;
+    };
+    Object.assign(directory, {
+      entries: () =>
+        entries([
+          ['node_modules', { kind: 'directory' }],
+          [
+            'src',
+            {
+              kind: 'directory',
+              entries: () =>
+                entries([
+                  ['App.tsx', { kind: 'file' }],
+                  ['Old.tsx', { kind: 'file' }],
+                ]),
+            },
+          ],
+        ]),
+    });
+    expect(await exportSession.materialize('Demo export', true)).toBe(true);
+    expect(exportSession.getSnapshot().lastOutcome).toContain('not part of this app: src/Old.tsx.');
   });
 });
 

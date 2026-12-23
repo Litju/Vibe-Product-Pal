@@ -1,0 +1,264 @@
+{
+  "id": "roomly",
+  "title": "Roomly",
+  "brief": [
+    ["product-direction", "Roomly, a room booking list for one small office."],
+    ["primary-user", "The office coordinator."],
+    ["problem", "Rooms get promised to two groups at the same time."],
+    ["value-proposition", "One list that refuses a double booking."],
+    ["core-use-cases", "Add rooms, book a room for a time range, confirm or cancel a booking."],
+    ["constraints-and-boundaries", "One office, one computer, made-up data only, no sign-in."],
+    ["success-signals", "A month with no double booking."],
+    ["open-decisions", "None."]
+  ],
+  "architecture": {
+    "actors": [
+      {
+        "name": "Coordinator",
+        "summary": "Adds rooms and books them.",
+        "traceIds": ["primary-user"]
+      }
+    ],
+    "capabilities": [
+      {
+        "name": "Book a room",
+        "outcome": "A booking is saved and never overlaps another.",
+        "traceIds": ["core-use-cases"],
+        "components": ["Roomly app", "Roomly API"]
+      }
+    ],
+    "responsibilities": [
+      {
+        "name": "Refuse double bookings",
+        "description": "Checks the time range before saving.",
+        "owner": "Coordinator",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Book a room"]
+      }
+    ],
+    "components": [
+      {
+        "name": "Roomly app",
+        "boundary": "What the coordinator opens.",
+        "kind": "Client",
+        "technology": "React",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Book a room"]
+      },
+      {
+        "name": "Roomly API",
+        "boundary": "Reads and writes rooms and bookings.",
+        "kind": "API",
+        "technology": "HTTP",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Book a room"]
+      }
+    ],
+    "relationships": [
+      {
+        "name": "App calls API",
+        "relationshipType": "request",
+        "from": {
+          "kind": "component",
+          "name": "Roomly app"
+        },
+        "to": {
+          "kind": "component",
+          "name": "Roomly API"
+        },
+        "description": "Saves and reads bookings.",
+        "traceIds": ["core-use-cases"]
+      }
+    ],
+    "dataModel": {
+      "entities": [
+        {
+          "description": "A bookable room.",
+          "fields": [
+            {
+              "label": "Name",
+              "maxLength": 60,
+              "name": "name",
+              "required": true,
+              "type": "text",
+              "unique": true
+            },
+            {
+              "label": "Capacity",
+              "max": 200,
+              "min": 1,
+              "name": "capacity",
+              "required": true,
+              "type": "integer"
+            }
+          ],
+          "invariants": [],
+          "label": "Room",
+          "name": "room",
+          "operations": ["list", "read", "create", "update", "delete"],
+          "plural": "rooms",
+          "traceIds": ["core-use-cases"]
+        },
+        {
+          "description": "A reservation.",
+          "fields": [
+            {
+              "label": "Room",
+              "name": "room_id",
+              "onDelete": "restrict",
+              "references": "room",
+              "required": true,
+              "type": "reference"
+            },
+            {
+              "label": "Title",
+              "maxLength": 80,
+              "name": "title",
+              "required": true,
+              "type": "text"
+            },
+            {
+              "label": "Starts at",
+              "name": "starts_at",
+              "required": true,
+              "type": "datetime"
+            },
+            {
+              "label": "Ends at",
+              "name": "ends_at",
+              "required": true,
+              "type": "datetime"
+            },
+            {
+              "defaultValue": "held",
+              "label": "Status",
+              "name": "status",
+              "required": true,
+              "type": "enum",
+              "values": ["held", "confirmed", "cancelled"]
+            }
+          ],
+          "invariants": [
+            {
+              "id": "range",
+              "kind": "ordered",
+              "left": "starts_at",
+              "message": "A booking must end after it starts.",
+              "right": "ends_at"
+            },
+            {
+              "end": "ends_at",
+              "id": "free",
+              "ignoreWhen": {
+                "field": "status",
+                "values": ["cancelled"]
+              },
+              "kind": "no-overlap",
+              "message": "That room is already booked then.",
+              "scope": ["room_id"],
+              "start": "starts_at"
+            },
+            {
+              "allowed": [
+                {
+                  "from": "held",
+                  "to": "confirmed"
+                },
+                {
+                  "from": "held",
+                  "to": "cancelled"
+                },
+                {
+                  "from": "confirmed",
+                  "to": "cancelled"
+                }
+              ],
+              "field": "status",
+              "id": "flow",
+              "initial": "held",
+              "kind": "transitions",
+              "message": "That status change is not allowed."
+            }
+          ],
+          "label": "Booking",
+          "name": "booking",
+          "operations": ["list", "read", "create", "update", "delete"],
+          "plural": "bookings",
+          "traceIds": ["core-use-cases"]
+        }
+      ]
+    }
+  },
+  "change": {
+    "request": "Show how many bookings each room has.",
+    "create": {
+      "src/components/RoomBookingCounts.tsx": "roomly-change/RoomBookingCounts.tsx",
+      "tests/booking-counts.test.tsx": "roomly-change/booking-counts.test.tsx"
+    },
+    "replace": [
+      {
+        "path": "src/screens/Room.tsx",
+        "from": "import { useSearchParam } from '../router';",
+        "to": "import { useSearchParam } from '../router';\nimport { RoomBookingCounts } from '../components/RoomBookingCounts';"
+      },
+      {
+        "path": "src/screens/Room.tsx",
+        "from": "        <section className=\"n-rooms-form\" data-node=\"rooms-form\">",
+        "to": "        <RoomBookingCounts />\n        <section className=\"n-rooms-form\" data-node=\"rooms-form\">"
+      }
+    ],
+    "defect": {
+      "path": "src/components/RoomBookingCounts.tsx",
+      "from": "all.total - cancelled.total",
+      "to": "all.total + cancelled.total"
+    },
+    "scenario": [
+      {
+        "open": "/rooms",
+        "see": "No rooms yet|Bookings per room"
+      },
+      {
+        "form": "form-rooms-form",
+        "fill": {
+          "Name": "Blue room",
+          "Capacity": "8"
+        },
+        "see": "Blue room: 0"
+      },
+      {
+        "open": "/bookings",
+        "see": "Booking"
+      },
+      {
+        "form": "form-bookings-form",
+        "fill": {
+          "Room": "Blue room",
+          "Title": "Weekly planning",
+          "Starts at": "2041-03-11T09:00",
+          "Ends at": "2041-03-11T10:00"
+        },
+        "see": "Weekly planning"
+      },
+      {
+        "form": "form-bookings-form",
+        "fill": {
+          "Room": "Blue room",
+          "Title": "Clashing meeting",
+          "Starts at": "2041-03-11T09:30",
+          "Ends at": "2041-03-11T10:30"
+        },
+        "see": "That room is already booked then"
+      },
+      {
+        "open": "/rooms",
+        "see": "Blue room: 1"
+      }
+    ],
+    "afterRestart": [
+      {
+        "open": "/rooms",
+        "see": "Blue room: 1"
+      }
+    ]
+  }
+}

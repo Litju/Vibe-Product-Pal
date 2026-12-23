@@ -6,7 +6,13 @@ const fileChange = z.object({
   path: z.string().min(1).max(240),
   baseSha256: z.string().nullable(),
   currentSha256: z.string().nullable(),
-  content: z.string().nullable(),
+  content: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      'Leave this out. The exact bytes are recovered from the prepared working tree and checked against currentSha256.',
+    ),
 });
 
 export default defineTool({
@@ -24,7 +30,7 @@ export default defineTool({
         sandboxSessionId: z.string().min(1).max(240),
         baseCanonicalRevision: z.number().int().nonnegative(),
         baseWorkspaceFingerprint: z.string().min(1).max(240),
-        files: z.array(fileChange).min(1).max(20),
+        files: z.array(fileChange).min(1).max(120),
       }),
     }),
   }),

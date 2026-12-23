@@ -55,8 +55,15 @@ jobs:
       - name: Tests
         run: pnpm test
 
+      # The isolation controls need a real Docker engine. Without this step they are skipped
+      # everywhere, and a broken sandbox would read as green.
+      - name: Container isolation controls
+        env:
+          VPP_CONTAINER_TESTS: '1'
+        run: pnpm -C packages/infrastructure run test:unit
+
       - name: UI harness and journey gate tests
-        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs
+        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs scripts/provider-gateway.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs
       - name: Web build
         # The web build needs no credentials: auth migration only runs when
         # VERCEL_ENV is production, and Product Pal degrades to unavailable

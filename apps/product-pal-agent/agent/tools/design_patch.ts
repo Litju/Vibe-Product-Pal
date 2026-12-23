@@ -1,10 +1,11 @@
 import { defineTool } from 'eve/tools';
 import { z } from 'zod';
-import { boundedText, id, safeStyle } from '../lib/schemas.js';
+import { boundedText, designAction, designBinding, id, safeStyle } from '../lib/schemas.js';
 import { executeSemanticTool } from '../lib/vpp-tool-client.js';
 
 export default defineTool({
-  description: 'Persist a bounded visual or content update to an existing Design object.',
+  description:
+    'Persist a bounded visual, content, action or data-binding update to an existing Design object. Set binding to connect an element to an entity, field or metric of the System data model when it should show or change data, for example to turn a static Card into a collection.',
   inputSchema: z.object({
     targetId: id,
     changes: z.object({
@@ -17,14 +18,8 @@ export default defineTool({
       opacity: z.number().min(0).max(1).optional(),
       visible: z.boolean().optional(),
       style: safeStyle.optional(),
-      action: z
-        .discriminatedUnion('type', [
-          z.object({ type: z.literal('navigate'), targetScreenId: id }),
-          z.object({ type: z.literal('setState'), key: id, value: z.json() }),
-          z.object({ type: z.literal('submitInput'), key: id }),
-          z.object({ type: z.literal('noop') }),
-        ])
-        .optional(),
+      action: designAction.optional(),
+      binding: designBinding.optional(),
     }),
   }),
   execute: (input, ctx) => executeSemanticTool('design_patch', input, ctx),

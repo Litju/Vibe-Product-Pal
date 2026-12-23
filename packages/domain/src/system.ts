@@ -9,6 +9,7 @@ import {
 // two is type-level plus a call inside `applySystemOperation`, never evaluated at
 // module load.
 import { composeSystemArchitecture, type SystemArchitectureDraft } from './system-composition';
+import { parseSystemDataModel, type SystemDataModel } from './system-data-model';
 
 export const SYSTEM_COLLECTIONS = [
   'actors',
@@ -196,6 +197,8 @@ export interface SystemPayloadV1 {
   readonly unresolvedItems: readonly SystemUnresolvedItem[];
   readonly contradictions: readonly SystemContradiction[];
   readonly lineage: readonly SystemLineageEntry[];
+  /** The executable model. Optional so every V1 payload parses unchanged. */
+  readonly dataModel?: SystemDataModel;
 }
 
 export type SystemElementByCollection = {
@@ -602,6 +605,7 @@ const validateIntegrity = (
   ];
   for (const collection of SYSTEM_COLLECTIONS)
     for (const element of payload[collection]) traced.push(element);
+  for (const entity of payload.dataModel?.entities ?? []) traced.push(entity);
   for (const item of traced)
     for (const reference of item.brainstormRefs)
       if (!brainstormIds.has(reference))
@@ -646,18 +650,27 @@ export const parseSystemPayload = (
 ): SystemResult<SystemPayloadV1> => {
   if (
     !record(value) ||
-    !exact(value, [
-      'schemaVersion',
-      'brainstormAuthority',
-      ...SYSTEM_COLLECTIONS,
-      'unresolvedItems',
-      'contradictions',
-      'lineage',
-    ]) ||
+    !exactOptional(
+      value,
+      [
+        'schemaVersion',
+        'brainstormAuthority',
+        ...SYSTEM_COLLECTIONS,
+        'unresolvedItems',
+        'contradictions',
+        'lineage',
+      ],
+      ['dataModel'],
+    ) ||
     value.schemaVersion !== 1 ||
     !isBrainstormAuthority(value.brainstormAuthority)
   )
     return fail('INVALID_SYSTEM_PAYLOAD', 'System payload shape is invalid.');
+  if (value.dataModel !== undefined) {
+    const model = parseSystemDataModel(value.dataModel);
+    if (!model.ok)
+      return fail('INVALID_SYSTEM_PAYLOAD', `System data model ${model.path}: ${model.message}`);
+  }
   for (const collection of SYSTEM_COLLECTIONS)
     if (
       !Array.isArray(value[collection]) ||

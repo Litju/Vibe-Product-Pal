@@ -527,5 +527,8 @@ export default defineAgent({
           },
         }),
   modelContextWindowTokens: 200_000,
-  limits: { maxInputTokensPerSession: 2_000_000, maxOutputTokensPerSession: 250_000 },
+  // The sum over every step, tokens served from cache included. Measured on a small two-entity
+  // project: 2M was used up after 37 steps, before the first change request was done, though no
+  // step was over 96k and about 97% came from cache.
+  limits: { maxInputTokensPerSession: 8_000_000, maxOutputTokensPerSession: 250_000 },
 });

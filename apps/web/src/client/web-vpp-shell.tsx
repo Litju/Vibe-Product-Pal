@@ -245,6 +245,19 @@ export const WebVppShell = ({
     [controller, sessions],
   );
 
+  /** A step that cannot be opened yet says why. A button that does nothing looks broken. */
+  const advanceOrExplain = useCallback(
+    async (arena: PresentationArena, next: PresentationArena) => {
+      if (await advanceCanonical(arena, next)) return;
+      toast.error(
+        arena === 'Product'
+          ? 'Save the preview first, then prepare the export.'
+          : `${arenaLabel(arena)} could not be saved, so ${arenaLabel(next)} was not opened.`,
+      );
+    },
+    [advanceCanonical],
+  );
+
   /* Once the furthest step is saved (and unchanged since), the next one is the
      frontier: it can be started from the journey as well as from the stage bar. */
   const availableRecord = brainstormState.project.arenas?.[availableArena];
@@ -264,9 +277,9 @@ export const WebVppShell = ({
       if (ARENAS.indexOf(arena) <= ARENAS.indexOf(availableArena)) {
         setActiveArena(arena);
         if (arena !== activeArena) toast.success(`${arenaLabel(arena)} ready`, { duration: 1400 });
-      } else if (arena === frontierArena) void advanceCanonical(availableArena, arena);
+      } else if (arena === frontierArena) void advanceOrExplain(availableArena, arena);
     },
-    [activeArena, availableArena, frontierArena, advanceCanonical],
+    [activeArena, availableArena, frontierArena, advanceOrExplain],
   );
 
   const navigateNext = useCallback(() => {
@@ -277,8 +290,8 @@ export const WebVppShell = ({
       setActiveArena(next);
       return;
     }
-    void advanceCanonical(activeArena, next);
-  }, [activeArena, availableArena, advanceCanonical]);
+    void advanceOrExplain(activeArena, next);
+  }, [activeArena, availableArena, advanceOrExplain]);
 
   const beforeStartTurn = useCallback(
     async (arena: PresentationArena): Promise<number | null> => {

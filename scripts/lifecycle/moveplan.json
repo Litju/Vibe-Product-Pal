@@ -1,0 +1,309 @@
+{
+  "id": "moveplan",
+  "title": "Moveplan",
+  "brief": [
+    ["product-direction", "Moveplan, an exercise log for one physiotherapist."],
+    ["primary-user", "The physiotherapist."],
+    ["problem", "Nobody can say which exercises a patient is doing now."],
+    ["value-proposition", "Open a patient and see their exercises."],
+    ["core-use-cases", "Add patients and exercises, assign an exercise to a patient for a period."],
+    ["constraints-and-boundaries", "One practice, one computer, made-up data only, no sign-in."],
+    ["success-signals", "The current exercises of a patient are found in ten seconds."],
+    ["open-decisions", "None."]
+  ],
+  "architecture": {
+    "actors": [
+      {
+        "name": "Physiotherapist",
+        "summary": "Keeps patients and their exercises.",
+        "traceIds": ["primary-user"]
+      }
+    ],
+    "capabilities": [
+      {
+        "name": "Assign an exercise",
+        "outcome": "An assignment is saved once per patient, exercise and start date.",
+        "traceIds": ["core-use-cases"],
+        "components": ["Moveplan app", "Moveplan API"]
+      }
+    ],
+    "responsibilities": [
+      {
+        "name": "Refuse repeated assignments",
+        "description": "Checks patient, exercise and start date before saving.",
+        "owner": "Physiotherapist",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Assign an exercise"]
+      }
+    ],
+    "components": [
+      {
+        "name": "Moveplan app",
+        "boundary": "What the physiotherapist opens.",
+        "kind": "Client",
+        "technology": "React",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Assign an exercise"]
+      },
+      {
+        "name": "Moveplan API",
+        "boundary": "Reads and writes patients, exercises and assignments.",
+        "kind": "API",
+        "technology": "HTTP",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Assign an exercise"]
+      }
+    ],
+    "relationships": [
+      {
+        "name": "App calls API",
+        "relationshipType": "request",
+        "from": {
+          "kind": "component",
+          "name": "Moveplan app"
+        },
+        "to": {
+          "kind": "component",
+          "name": "Moveplan API"
+        },
+        "description": "Saves and reads assignments.",
+        "traceIds": ["core-use-cases"]
+      }
+    ],
+    "dataModel": {
+      "entities": [
+        {
+          "name": "patient",
+          "plural": "patients",
+          "label": "Patient",
+          "description": "A person in treatment.",
+          "operations": ["list", "read", "create", "update", "delete"],
+          "traceIds": ["core-use-cases"],
+          "invariants": [],
+          "fields": [
+            {
+              "name": "full_name",
+              "label": "Full name",
+              "type": "text",
+              "required": true,
+              "maxLength": 80
+            },
+            {
+              "name": "code",
+              "label": "Patient code",
+              "type": "text",
+              "required": true,
+              "maxLength": 12,
+              "unique": true
+            },
+            {
+              "name": "started_on",
+              "label": "Started on",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "status",
+              "label": "Status",
+              "type": "enum",
+              "required": true,
+              "values": ["active", "discharged"],
+              "defaultValue": "active"
+            }
+          ]
+        },
+        {
+          "name": "exercise",
+          "plural": "exercises",
+          "label": "Exercise",
+          "description": "An exercise that can be assigned.",
+          "operations": ["list", "read", "create", "update", "delete"],
+          "traceIds": ["core-use-cases"],
+          "invariants": [],
+          "fields": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": "text",
+              "required": true,
+              "maxLength": 60,
+              "unique": true
+            },
+            {
+              "name": "body_area",
+              "label": "Body area",
+              "type": "enum",
+              "required": true,
+              "values": ["shoulder", "back", "knee", "ankle"]
+            },
+            {
+              "name": "instructions",
+              "label": "Instructions",
+              "type": "text",
+              "required": false,
+              "maxLength": 400
+            }
+          ]
+        },
+        {
+          "name": "assignment",
+          "plural": "assignments",
+          "label": "Assignment",
+          "description": "An exercise a patient does for a period.",
+          "operations": ["list", "read", "create", "update", "delete"],
+          "traceIds": ["core-use-cases"],
+          "invariants": [
+            {
+              "id": "period",
+              "kind": "ordered",
+              "left": "starts_on",
+              "right": "ends_on",
+              "message": "An assignment must end after it starts."
+            },
+            {
+              "id": "once",
+              "kind": "unique-together",
+              "fields": ["patient_id", "exercise_id", "starts_on"],
+              "message": "This patient already has that exercise from that day."
+            }
+          ],
+          "fields": [
+            {
+              "name": "patient_id",
+              "label": "Patient",
+              "type": "reference",
+              "required": true,
+              "references": "patient",
+              "onDelete": "cascade"
+            },
+            {
+              "name": "exercise_id",
+              "label": "Exercise",
+              "type": "reference",
+              "required": true,
+              "references": "exercise",
+              "onDelete": "restrict"
+            },
+            {
+              "name": "sets",
+              "label": "Sets",
+              "type": "integer",
+              "required": true,
+              "min": 1,
+              "max": 10
+            },
+            {
+              "name": "repetitions",
+              "label": "Repetitions",
+              "type": "integer",
+              "required": true,
+              "min": 1,
+              "max": 50
+            },
+            {
+              "name": "starts_on",
+              "label": "Starts on",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "ends_on",
+              "label": "Ends on",
+              "type": "date",
+              "required": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "change": {
+    "request": "Show how many exercises each patient has.",
+    "create": {
+      "src/components/PatientExerciseCounts.tsx": "moveplan-change/PatientExerciseCounts.tsx",
+      "tests/exercise-counts.test.tsx": "moveplan-change/exercise-counts.test.tsx"
+    },
+    "replace": [
+      {
+        "path": "src/screens/Patient.tsx",
+        "from": "import { useSearchParam } from '../router';",
+        "to": "import { useSearchParam } from '../router';\nimport { PatientExerciseCounts } from '../components/PatientExerciseCounts';"
+      },
+      {
+        "path": "src/screens/Patient.tsx",
+        "from": "        <section className=\"n-patients-form\" data-node=\"patients-form\">",
+        "to": "        <PatientExerciseCounts />\n        <section className=\"n-patients-form\" data-node=\"patients-form\">"
+      }
+    ],
+    "defect": {
+      "path": "src/components/PatientExerciseCounts.tsx",
+      "from": "count: assigned.total",
+      "to": "count: assigned.total + 1"
+    },
+    "scenario": [
+      {
+        "open": "/patients",
+        "see": "No patients yet|Exercises per patient"
+      },
+      {
+        "form": "form-patients-form",
+        "fill": {
+          "Full name": "Ana Example",
+          "Patient code": "P-1",
+          "Started on": "2041-03-01"
+        },
+        "see": "Ana Example: 0"
+      },
+      {
+        "open": "/exercises",
+        "see": "Exercise"
+      },
+      {
+        "form": "form-exercises-form",
+        "fill": {
+          "Name": "Wall slide",
+          "Body area": "shoulder"
+        },
+        "see": "Wall slide"
+      },
+      {
+        "open": "/assignments",
+        "see": "Assignment"
+      },
+      {
+        "form": "form-assignments-form",
+        "fill": {
+          "Patient": "Ana Example",
+          "Exercise": "Wall slide",
+          "Sets": "3",
+          "Repetitions": "12",
+          "Starts on": "2041-03-02",
+          "Ends on": "2041-03-20"
+        },
+        "see": "Assignment saved"
+      },
+      {
+        "form": "form-assignments-form",
+        "fill": {
+          "Patient": "Ana Example",
+          "Exercise": "Wall slide",
+          "Sets": "2",
+          "Repetitions": "10",
+          "Starts on": "2041-03-02",
+          "Ends on": "2041-03-25"
+        },
+        "see": "This patient already has that exercise from that day"
+      },
+      {
+        "open": "/patients",
+        "see": "Ana Example: 1"
+      }
+    ],
+    "afterRestart": [
+      {
+        "open": "/patients",
+        "see": "Ana Example: 1"
+      }
+    ]
+  }
+}

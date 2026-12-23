@@ -138,6 +138,88 @@ describe('browser Eve session adapter', () => {
     expect(order).toEqual(['bind', 'send', 'bind', 'send']);
   });
 
+  it('says when the token allowance is used up, and starts fresh on the next message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown) =>
+        String(url).endsWith('/product-pal/turns')
+          ? Response.json({
+              conversation: [
+                { actor: 'user', content: 'Add a count of tools per category' },
+                { actor: 'product-pal', content: 'I stopped at the length limit.' },
+              ],
+            })
+          : new Response('{}', { status: 200 }),
+      ),
+    );
+    const sent: unknown[] = [];
+    const limited = {
+      [Symbol.asyncIterator]: async function* () {
+        yield { type: 'turn.started', data: { turnId: 'turn-1' }, meta: { id: 'a' } };
+        yield {
+          type: 'input.requested',
+          data: { turnId: 'turn-1', requests: [{ kind: 'session-limit', requestId: 'r' }] },
+          meta: { id: 'b' },
+        };
+        yield { type: 'session.waiting', data: {}, meta: { id: 'c' } };
+      },
+    };
+    let created = 0;
+    const create = vi.fn(async () => {
+      created += 1;
+      const session = created;
+      return {
+        response: turnEvents('bootstrap'),
+        session: {
+          state: { sessionId: `wrun-${session}` },
+          send: async (_message: string, options: unknown) => {
+            sent.push(options);
+            return session === 1 ? limited : turnEvents('turn-2');
+          },
+        },
+      };
+    });
+    const adapter = new BrowserEveProductPalSessionAdapter({
+      health: async () => ({ ok: true }),
+      sessions: { create, attach: vi.fn() },
+    } as never);
+    const opened = await adapter.openOrResumeSession({ projectId: 'p-1', requestId: 'open' });
+    let text = '';
+    const types: string[] = [];
+    adapter.subscribe({ projectId: 'p-1', sessionId: opened.sessionId }, (event) => {
+      types.push(event.type);
+      if (event.type === 'text.delta') text += event.delta;
+    });
+    const input = {
+      projectId: 'p-1',
+      sessionId: opened.sessionId,
+      arena: 'Product' as const,
+      expectedWorkingRevision: 1,
+      message: 'Add a count',
+      idempotencyKey: 'one',
+      requestId: 'one',
+      messageId: 'one',
+    };
+    await adapter.startTurn(input);
+    await vi.waitFor(() => expect(types).toContain('turn.completed'));
+    expect(text).toContain('length limit');
+    await expect(
+      adapter.startTurn({ ...input, idempotencyKey: 'two', requestId: 'two', messageId: 'two' }),
+    ).resolves.toMatchObject({ turnId: 'turn-2' });
+    expect(create).toHaveBeenCalledTimes(2);
+    // The fresh session is told what was asked, so "try again" means something to it.
+    expect(sent[1]).toMatchObject({
+      clientContext: {
+        vpp: {
+          earlierConversation: [
+            { who: 'person', said: 'Add a count of tools per category' },
+            { who: 'product-pal', said: 'I stopped at the length limit.' },
+          ],
+        },
+      },
+    });
+  });
+
   it('does not send the user turn at the initial bootstrap waiting snapshot', async () => {
     vi.stubGlobal(
       'fetch',
@@ -259,7 +341,9 @@ describe('browser Eve session adapter', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(staleSend).not.toHaveBeenCalled();
     expect(freshSend).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Two binds, then one read of what was said in the session this one replaces.
+    const urls = (fetchMock.mock.calls as unknown as [unknown][]).map(([url]) => String(url));
+    expect(urls.map((url) => url.split('/').at(-1))).toEqual(['bind', 'bind', 'turns']);
   });
 
   it('does not reuse a fresh Eve session whose initial bind failed', async () => {

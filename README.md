@@ -16,6 +16,8 @@ Open the [hosted application](https://vibe-product-pal.vercel.app), continue wit
 
 For Windows x64, download the desktop ZIP and its `SHA256SUMS.txt` from the same release. Verify the download with `Get-FileHash -Algorithm SHA256`, compare it with the published checksum, and extract the entire archive. Open `VibeProductPal.exe` from the extracted folder. Keep the bundled resources with the application. Projects are stored in your Windows user profile.
 
+Running a generated app on the desktop needs [Docker Desktop](https://www.docker.com/products/docker-desktop/), because the app runs in an isolated container. The first time, Preview offers **Set up this computer**, which downloads about 100 MB. Planning, design, editing by hand and export work without Docker; Product Pal needs it to change code.
+
 For desktop inference, connect OpenCode Go with your own provider credentials. The app can use an existing OpenCode Go login, or you can set `OPENCODE_API_KEY` in your launch environment. See [configuration and release operations](docs/RELEASING.md).
 
 Start in **Plan** and tell Product Pal who your product is for and what it should do. Review proposed changes before applying them. Use **Structure** to map dependencies, **Design** to refine screens, **Preview** to run and edit the prototype, and **Export** to download or save a standalone project with its build instructions.

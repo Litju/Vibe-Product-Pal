@@ -1,0 +1,478 @@
+import type { DesignSceneArtifactV1 } from './design-scene';
+import { sha256CanonicalJson } from './artifacts';
+import {
+  parseSystemDataModel,
+  type EntityOperation,
+  type SystemDataModel,
+  type SystemEntity,
+} from './system-data-model';
+import type { SystemPayloadV1 } from './system';
+import { endpointPath, entityPaths, screenFile } from './fullstack/naming';
+
+/**
+ * What the Product arena is built from: one derived, versioned contract over the
+ * exact accepted Brainstorm, System and Design snapshots.
+ *
+ * It is derived, never authored, so it cannot become a second authority. When an
+ * accepted upstream snapshot changes, `specFingerprint` changes and everything
+ * recorded against the old value is stale.
+ */
+export const IMPLEMENTATION_PROFILES = ['frontend-only.v1', 'fullstack-hono-pglite.v1'] as const;
+export type ImplementationProfile = (typeof IMPLEMENTATION_PROFILES)[number];
+
+export interface ImplementationRequirement {
+  /** The accepted Brainstorm decision id. */
+  readonly id: string;
+  readonly title: string;
+  readonly statement: string;
+}
+
+export interface ImplementationEndpoint {
+  /** `<entity>.<operation>`, for example `booking.create`. */
+  readonly id: string;
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  /** OpenAPI style, for example `/api/bookings/{id}`. */
+  readonly path: string;
+  readonly entity: string;
+  readonly successStatus: 200 | 201 | 204;
+  readonly errorStatuses: readonly (400 | 404 | 409 | 422)[];
+}
+
+export type AcceptancePredicateKind =
+  | 'api-create-read'
+  | 'api-update'
+  | 'api-delete'
+  | 'api-validation'
+  | 'api-not-found'
+  | 'db-unique'
+  | 'db-reference'
+  | 'invariant'
+  | 'persistence-restart'
+  | 'ui-screen'
+  | 'ui-navigation'
+  | 'ui-form-submit';
+
+export interface AcceptancePredicate {
+  readonly id: string;
+  readonly kind: AcceptancePredicateKind;
+  readonly statement: string;
+  readonly requirementIds: readonly string[];
+  /** Entity, endpoint, invariant, screen or node id that is exercised. */
+  readonly target: string;
+}
+
+export interface ImplementationTrace {
+  readonly sourceId: string;
+  readonly sourceKind: 'requirement' | 'component' | 'entity' | 'endpoint' | 'invariant' | 'screen';
+  readonly paths: readonly string[];
+}
+
+/** Something approved upstream that generation did not implement. Never silently dropped. */
+export interface ImplementationGap {
+  readonly id: string;
+  readonly source: 'requirement' | 'system' | 'design';
+  readonly sourceId: string;
+  readonly reason: string;
+}
+
+export interface ImplementationSpecV1 {
+  readonly format: 'vpp-implementation-spec.v1';
+  readonly profile: ImplementationProfile;
+  readonly projectId: string;
+  readonly productName: string;
+  readonly upstream: {
+    readonly brainstormSnapshotId: string;
+    readonly systemSnapshotId: string;
+    readonly designSnapshotId: string;
+  };
+  readonly specFingerprint: string;
+  readonly requirements: readonly ImplementationRequirement[];
+  readonly dataModel: SystemDataModel;
+  readonly endpoints: readonly ImplementationEndpoint[];
+  readonly predicates: readonly AcceptancePredicate[];
+  readonly traces: readonly ImplementationTrace[];
+  readonly gaps: readonly ImplementationGap[];
+}
+
+/** One generated file, before it becomes a Product source file. */
+export interface GeneratedFile {
+  readonly path: string;
+  readonly content: string;
+}
+
+export interface DeriveImplementationSpecInput {
+  readonly projectId: string;
+  readonly brainstormSnapshotId: string;
+  readonly systemSnapshotId: string;
+  readonly designSnapshotId: string;
+  readonly system: SystemPayloadV1;
+  readonly design: DesignSceneArtifactV1;
+}
+
+const METHOD_FOR: Readonly<Record<EntityOperation, ImplementationEndpoint['method']>> = {
+  list: 'GET',
+  read: 'GET',
+  create: 'POST',
+  update: 'PATCH',
+  delete: 'DELETE',
+};
+const SUCCESS_FOR: Readonly<Record<EntityOperation, ImplementationEndpoint['successStatus']>> = {
+  list: 200,
+  read: 200,
+  create: 201,
+  update: 200,
+  delete: 204,
+};
+/** Every operation can fail with 400 only when it reads a body; see docs/GENERATED_FULLSTACK_PROFILE.md. */
+const ERRORS_FOR: Readonly<Record<EntityOperation, ImplementationEndpoint['errorStatuses']>> = {
+  list: [422],
+  read: [404],
+  create: [400, 409, 422],
+  update: [400, 404, 409, 422],
+  delete: [404, 409],
+};
+
+const endpointsFor = (entity: SystemEntity): ImplementationEndpoint[] =>
+  entity.operations.map((operation) => {
+    const oneRow = operation === 'read' || operation === 'update' || operation === 'delete';
+    return {
+      id: `${entity.name}.${operation}`,
+      method: METHOD_FOR[operation],
+      path: endpointPath(entity, oneRow),
+      entity: entity.name,
+      successStatus: SUCCESS_FOR[operation],
+      errorStatuses: ERRORS_FOR[operation],
+    };
+  });
+
+const productNameFrom = (input: DeriveImplementationSpecInput): string => {
+  const direction = input.system.brainstormAuthority.acceptedDecisions.find(
+    (decision) => decision.id === 'product-direction',
+  );
+  const sentence = direction?.value.split(/[.!?\n]/u)[0]?.trim() ?? '';
+  return sentence.length > 0 ? sentence.slice(0, 60) : input.projectId;
+};
+
+/** Words for a way in, or for kinds of user. These can be ruled out: "no sign-in is needed". */
+const SIGN_IN =
+  /\b(?:sign(?:s|ed|ing)?[ -]?(?:in|up)|log(?:s|ged|ging)?[ -]?(?:in|on)|passwords?|user accounts?|roles?|permissions?|admins?|administrators?|tenants?)\b/giu;
+const RULED_OUT_BEFORE =
+  /\b(?:no|not|without|never|(?:don|doesn|isn|aren|won)['’]t)\b[^,:]{0,24}$/iu;
+const RULED_OUT_AFTER =
+  /^[^,:]{0,16}\b(?:not|isn['’]t|aren['’]t) (?:needed|required|wanted|necessary)\b/iu;
+/** Limits on who may do or see something. Here "not" is the limit itself, so it rules nothing out. */
+const RESTRICTION = new RegExp(
+  [
+    String.raw`\bonly (?:the |an? )?\w+(?: \w+)? (?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b`,
+    String.raw`\b(?:can|may|should) only (?:see|view|read|edit|change|delete|access|manage) (?:their|his|her|its|his or her) own\b`,
+    String.raw`\b(?:see|view|read|edit|change|delete|access|manage)s? only (?:their|his|her) own\b`,
+    String.raw`\b(?:users?|people|staff|members?|employees?|volunteers?|customers?|clients?|patients?|visitors?|guests?|viewers?|editors?|managers?|others?|anyone else|nobody else|no one else) (?:\w+ ){0,3}(?:can|may|must|should)(?: ?not|['’]t)? (?:see|view|read|edit|change|delete|approve|access)\b`,
+    String.raw`\b(?:private|confidential) to\b`,
+  ].join('|'),
+  'iu',
+);
+
+/**
+ * Whether an accepted decision asks for sign-in, roles or private data. It errs towards
+ * saying yes, because a needless warning costs a line and a missing one leaves data open.
+ */
+export const asksForAccessControl = (statement: string): boolean =>
+  statement
+    .split(/[.;!?\n]/u)
+    .some(
+      (sentence) =>
+        RESTRICTION.test(sentence) ||
+        [...sentence.matchAll(SIGN_IN)].some(
+          (match) =>
+            !RULED_OUT_BEFORE.test(sentence.slice(0, match.index)) &&
+            !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
+        ),
+    );
+
+/**
+ * Derives the implementation contract from exact accepted snapshots.
+ *
+ * Pure and deterministic: the same snapshots always produce the same spec and the same
+ * fingerprint. Every upstream item is either traced to a generated path or reported as a
+ * gap, so nothing approved is silently dropped.
+ */
+export const deriveImplementationSpec = (
+  input: DeriveImplementationSpecInput,
+): ImplementationSpecV1 => {
+  const { system, design } = input;
+  const model: SystemDataModel = system.dataModel ?? { entities: [] };
+  const hasServer = model.entities.length > 0;
+  const profile: ImplementationProfile = hasServer
+    ? 'fullstack-hono-pglite.v1'
+    : 'frontend-only.v1';
+  const requirements: ImplementationRequirement[] =
+    system.brainstormAuthority.acceptedDecisions.map((decision) => ({
+      id: decision.id,
+      title: decision.label,
+      statement: decision.value,
+    }));
+  const endpoints = hasServer ? model.entities.flatMap(endpointsFor) : [];
+
+  const predicates: AcceptancePredicate[] = [];
+  for (const entity of hasServer ? model.entities : []) {
+    const ops = new Set<EntityOperation>(entity.operations);
+    const refs = entity.brainstormRefs;
+    const add = (kind: AcceptancePredicateKind, target: string, statement: string) =>
+      predicates.push({
+        id: `${kind}:${target}`,
+        kind,
+        statement,
+        requirementIds: [...refs],
+        target,
+      });
+    if (ops.has('create') || ops.has('list'))
+      add(
+        'api-create-read',
+        `${entity.name}.${ops.has('create') ? 'create' : 'list'}`,
+        `${entity.label} created through the API is returned by read and list.`,
+      );
+    if (ops.has('update'))
+      add(
+        'api-update',
+        `${entity.name}.update`,
+        `${entity.label} updates through PATCH and returns the merged row.`,
+      );
+    if (ops.has('delete'))
+      add(
+        'api-delete',
+        `${entity.name}.delete`,
+        `${entity.label} deletes once, then reads as not found.`,
+      );
+    if (ops.has('create') || ops.has('update'))
+      add(
+        'api-validation',
+        `${entity.name}.${ops.has('create') ? 'create' : 'update'}`,
+        `Invalid ${entity.label} bodies are refused with 422 and a field map.`,
+      );
+    if (ops.has('read') || ops.has('update') || ops.has('delete'))
+      add('api-not-found', `${entity.name}.read`, `Unknown ${entity.label} ids answer 404.`);
+    if (ops.has('create'))
+      add(
+        'persistence-restart',
+        entity.name,
+        `${entity.label} rows survive a restart of the process.`,
+      );
+    if (ops.has('create'))
+      add(
+        'ui-form-submit',
+        `${entity.name}.create`,
+        `The ${entity.label} form submits to the API and shows the result.`,
+      );
+    for (const field of entity.fields) {
+      if (field.unique)
+        add(
+          'db-unique',
+          `${entity.name}.${field.name}`,
+          `Two ${entity.label} rows cannot share ${field.label}.`,
+        );
+      if (field.type === 'reference')
+        add(
+          'db-reference',
+          `${entity.name}.${field.name}`,
+          `${entity.label} ${field.label} must reference an existing row.`,
+        );
+    }
+    for (const invariant of entity.invariants) {
+      if (invariant.kind === 'unique-together')
+        add('db-unique', `${entity.name}.${invariant.id}`, invariant.message);
+      else add('invariant', `${entity.name}.${invariant.id}`, invariant.message);
+    }
+  }
+  for (const screen of design.screens) {
+    predicates.push({
+      id: `ui-screen:${screen.id}`,
+      kind: 'ui-screen',
+      statement: `Screen "${screen.name}" renders at ${screen.route}.`,
+      requirementIds: [],
+      target: screen.id,
+    });
+    predicates.push({
+      id: `ui-navigation:${screen.id}`,
+      kind: 'ui-navigation',
+      statement: `Navigation reaches "${screen.name}" at ${screen.route}.`,
+      requirementIds: [],
+      target: screen.id,
+    });
+  }
+
+  const traces: ImplementationTrace[] = [];
+  for (const requirement of requirements) {
+    const paths = model.entities
+      .filter((entity) => entity.brainstormRefs.includes(requirement.id))
+      .flatMap((entity) => entityPaths(entity));
+    traces.push({
+      sourceId: requirement.id,
+      sourceKind: 'requirement',
+      paths: [...new Set(paths)],
+    });
+  }
+  for (const entity of model.entities) {
+    traces.push({ sourceId: entity.name, sourceKind: 'entity', paths: entityPaths(entity) });
+    for (const invariant of entity.invariants) {
+      const migrationBacked = invariant.kind === 'unique-together' || invariant.kind === 'ordered';
+      traces.push({
+        sourceId: `${entity.name}.${invariant.id}`,
+        sourceKind: 'invariant',
+        paths: [
+          ...(migrationBacked ? ['drizzle/0000_init.sql'] : []),
+          ...entityPaths(entity).filter((path) => path.startsWith('server/routes/')),
+        ],
+      });
+    }
+  }
+  for (const entity of model.entities)
+    for (const operation of entity.operations)
+      traces.push({
+        sourceId: `${entity.name}.${operation}`,
+        sourceKind: 'endpoint',
+        paths: entityPaths(entity).filter((path) => path.startsWith('server/routes/')),
+      });
+  for (const screen of design.screens)
+    traces.push({ sourceId: screen.id, sourceKind: 'screen', paths: [screenFile(screen.name)] });
+  for (const component of system.components) {
+    const paths = componentPaths(component.kind, hasServer);
+    if (paths !== null) traces.push({ sourceId: component.id, sourceKind: 'component', paths });
+  }
+
+  const gaps: ImplementationGap[] = [];
+  const gap = (source: ImplementationGap['source'], sourceId: string, reason: string) =>
+    gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
+  for (const requirement of requirements) {
+    if (!model.entities.some((entity) => entity.brainstormRefs.includes(requirement.id)))
+      gap(
+        'requirement',
+        requirement.id,
+        `"${requirement.title}" is not tied to any generated part, so nothing here shows that it is met.`,
+      );
+    if (hasServer && asksForAccessControl(requirement.statement))
+      gap(
+        'requirement',
+        `${requirement.id}-access-control`,
+        `"${requirement.title}" asks for sign-in, roles or private data. This app has none of them: anyone who can open it can read and change everything in it.`,
+      );
+  }
+  for (const rule of system.rules)
+    gap(
+      'system',
+      rule.id,
+      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced.`,
+    );
+  for (const constraint of system.constraints)
+    gap(
+      'system',
+      constraint.id,
+      `Constraint "${constraint.name}" is not enforced by generated code.`,
+    );
+  for (const failure of system.failureModes)
+    gap(
+      'system',
+      failure.id,
+      `Failure mode "${failure.name}" has no generated detection or mitigation.`,
+    );
+  for (const stateModel of system.stateModels)
+    gap(
+      'system',
+      stateModel.id,
+      `State model "${stateModel.name}" is only partly generated: its transitions are enforced only where a data model invariant declares them.`,
+    );
+  for (const flow of system.flows)
+    if (flow.flowType === 'control')
+      gap(
+        'system',
+        flow.id,
+        `Control flow "${flow.name}" is not generated; generation does not implement orchestration logic.`,
+      );
+  for (const component of system.components) {
+    if (
+      (component.kind === 'API' || component.kind === 'Service' || component.kind === 'Database') &&
+      !hasServer
+    )
+      gap(
+        'system',
+        component.id,
+        `${component.kind} component "${component.name}" is not generated in the frontend-only profile; the data model is empty.`,
+      );
+    if (component.kind === 'Auth')
+      gap(
+        'system',
+        `${component.id}-access-control`,
+        `Auth component "${component.name}" is not generated. This app has no sign-in or roles: anyone who can open it can read and change everything in it.`,
+      );
+    if (
+      component.kind === 'Worker' ||
+      component.kind === 'Queue' ||
+      component.kind === 'ExternalService' ||
+      component.kind === 'Storage'
+    )
+      gap(
+        'system',
+        component.id,
+        `${component.kind} component "${component.name}" is not generated; background work, queues, external services and file storage are out of scope for this profile.`,
+      );
+  }
+
+  const fingerprint = sha256CanonicalJson({
+    upstream: {
+      brainstormSnapshotId: input.brainstormSnapshotId,
+      systemSnapshotId: input.systemSnapshotId,
+      designSnapshotId: input.designSnapshotId,
+    },
+    dataModel: model,
+    design,
+  });
+  if (!fingerprint.ok)
+    throw new Error(`Implementation spec cannot be fingerprinted at ${fingerprint.error.path}.`);
+
+  return {
+    format: 'vpp-implementation-spec.v1',
+    profile,
+    projectId: input.projectId,
+    productName: productNameFrom(input),
+    upstream: {
+      brainstormSnapshotId: input.brainstormSnapshotId,
+      systemSnapshotId: input.systemSnapshotId,
+      designSnapshotId: input.designSnapshotId,
+    },
+    specFingerprint: fingerprint.value,
+    requirements,
+    dataModel: model,
+    endpoints,
+    predicates,
+    traces,
+    gaps,
+  };
+};
+
+/** Generated paths for a System component; null when the component carries no implementation trace. */
+const componentPaths = (kind: string | undefined, hasServer: boolean): string[] | null => {
+  if (kind === 'Client') return ['src/App.tsx'];
+  if (kind === 'API' || kind === 'Service') return hasServer ? ['server/app.ts'] : null;
+  if (kind === 'Database') return hasServer ? ['server/db.ts', 'server/schema.ts'] : null;
+  return null;
+};
+
+/** Structural check for a stored spec. The data model is re-parsed, never trusted. */
+export const isImplementationSpec = (value: unknown): value is ImplementationSpecV1 => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const spec = value as Partial<ImplementationSpecV1>;
+  const upstream = spec.upstream as Partial<ImplementationSpecV1['upstream']> | undefined;
+  return (
+    spec.format === 'vpp-implementation-spec.v1' &&
+    IMPLEMENTATION_PROFILES.includes(spec.profile as ImplementationProfile) &&
+    typeof spec.projectId === 'string' &&
+    typeof spec.productName === 'string' &&
+    typeof spec.specFingerprint === 'string' &&
+    typeof upstream?.brainstormSnapshotId === 'string' &&
+    typeof upstream.systemSnapshotId === 'string' &&
+    typeof upstream.designSnapshotId === 'string' &&
+    [spec.requirements, spec.endpoints, spec.predicates, spec.traces, spec.gaps].every((list) =>
+      Array.isArray(list),
+    ) &&
+    parseSystemDataModel(spec.dataModel).ok
+  );
+};

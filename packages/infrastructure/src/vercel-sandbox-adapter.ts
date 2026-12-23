@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
+import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
 import {
   normalizeSandboxPath,
   validateSandboxDiffPromotion,
   workspaceFingerprintFor,
 } from '@vibeproductpal/application';
+import {
+  packageScriptsFor,
+  previewPlanFor,
+  readinessProbeScript,
+  type PreviewPlan,
+} from './preview-profile';
 import type {
   CanonicalSourceFile,
   CleanroomQualificationResult,
@@ -20,7 +27,15 @@ import type {
 
 const ROOT = '/vercel/sandbox/workspace';
 const PACKAGE_MANAGER_OUTPUT = '/vercel/sandbox/workspace-pnpm-output';
+// Fullstack DATA_DIR: outside the source root, so it can never appear in the diff.
+const PREVIEW_DATA = '/vercel/sandbox/vpp-preview-data';
+const PREVIEW_READY_TIMEOUT = 60_000;
 const COMMAND_TIMEOUT = 120_000;
+/** How long a started app may run. The sandbox itself ends after 45 minutes. */
+const PREVIEW_LIFETIME = 30 * 60_000;
+/** Ports are public only when they are declared at creation, so both kinds of app need theirs. */
+const STATIC_PREVIEW_PORT = 4173;
+const FULLSTACK_PREVIEW_PORT = 3000;
 const INSTALL_TIMEOUT = 300_000;
 const MAX_OUTPUT = 64 * 1024;
 const sanitizeOutput = (value: string): string =>
@@ -38,6 +53,8 @@ const INSTALL_NETWORK = {
 
 interface RemoteCommandResult {
   readonly exitCode: number;
+  /** Set when the command used up its time allowance and was cut off. */
+  readonly timedOut?: boolean;
   output(): Promise<string>;
   kill?(): Promise<void>;
 }
@@ -106,6 +123,7 @@ export const createVercelSandboxFactory = (
         await sandbox.fs.mkdir(path, { recursive: true });
       },
       run: async (command) => {
+        const startedAt = Date.now();
         const result = await sandbox.runCommand({
           cmd: command.cmd,
           args: [...command.args],
@@ -129,8 +147,13 @@ export const createVercelSandboxFactory = (
           }
           return output;
         };
+        // The SDK reports a finished command without an exit code as 0. One that used up its
+        // whole allowance was cut off, and must not read as a success.
+        const timedOut =
+          command.detached !== true && Date.now() - startedAt >= command.timeoutMs - 250;
         return {
-          exitCode: result.exitCode ?? 0,
+          exitCode: timedOut ? 124 : (result.exitCode ?? 0),
+          timedOut,
           output: boundedOutput,
           kill: async () => result.kill(),
         };
@@ -181,8 +204,11 @@ interface RemoteState {
   readonly machine: RemoteSandboxMachine;
   readonly handle: SandboxHandle;
   base: Map<string, string>;
+  installed: boolean;
   preview: RemoteCommandResult | null;
   diagnostics: string[];
+  previewPlan?: PreviewPlan | undefined;
+  previewPort?: number | undefined;
 }
 
 export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
@@ -210,7 +236,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     const machine = await this.factory.create({
       name: `vpp-prototype-${sha(key).slice(0, 16)}-${randomUUID().slice(0, 8)}`,
       timeoutMs: 45 * 60_000,
-      ports: [4173],
+      ports: [STATIC_PREVIEW_PORT, FULLSTACK_PREVIEW_PORT],
       vcpus: 2,
       networkPolicy: 'deny-all',
       tags: { owner: 'vpp', purpose: 'prototype' },
@@ -219,6 +245,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       machine,
       handle: handleFor(machine, input, 'prototype'),
       base: new Map(),
+      installed: false,
       preview: null,
       diagnostics: [],
     };
@@ -260,8 +287,31 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       },
     ]);
     state.base = unique;
+    state.installed = false;
     input.sandbox.canonicalRevision = input.canonicalRevision;
     input.sandbox.workspaceFingerprint = input.workspaceFingerprint;
+  }
+
+  private async installPackages(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<SandboxTaskResult> {
+    const binding = {
+      sandbox: input.sandbox,
+      canonicalRevision: input.canonicalRevision,
+      workspaceFingerprint: input.workspaceFingerprint,
+    };
+    const { base, machine } = this.state(input.sandbox);
+    const locked =
+      base.has('pnpm-lock.yaml') ||
+      (await machine.readFile(posix.join(ROOT, 'pnpm-lock.yaml'))) !== null ||
+      (await machine.readFile(posix.join(PACKAGE_MANAGER_OUTPUT, 'pnpm-lock.yaml'))) !== null;
+    if (!locked) {
+      const lock = await this.executeTask({ ...binding, task: { task: 'lock_dependencies' } });
+      if (!lock.ok) return lock;
+    }
+    return this.executeTask({ ...binding, task: { task: 'install_dependencies' } });
   }
 
   public async executeTask(input: {
@@ -276,6 +326,17 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     if (!/^[A-Za-z0-9:_-]+$/u.test(script)) throw new Error('Remote package script is invalid.');
     const installing =
       input.task.task === 'install_dependencies' || input.task.task === 'lock_dependencies';
+    // A hosted request can reach an instance whose sandbox is new. Checks need the packages
+    // whichever instance installed them first.
+    if (!installing && !state.installed) {
+      const install = await this.installPackages(input);
+      if (!install.ok)
+        return {
+          ...install,
+          task: input.task.task,
+          output: `The packages could not be installed, so this did not run. ${install.output}`,
+        };
+    }
     const projectLockfile =
       installing &&
       (state.base.has('pnpm-lock.yaml') ||
@@ -299,6 +360,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       });
       const output = sanitizeOutput(await command.output());
       state.diagnostics.push(output);
+      if (input.task.task === 'install_dependencies') state.installed = command.exitCode === 0;
       return {
         ok: command.exitCode === 0,
         task: input.task.task,
@@ -306,7 +368,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         workspaceFingerprint: input.workspaceFingerprint,
         exitCode: command.exitCode,
         output,
-        timedOut: false,
+        timedOut: command.timedOut === true,
       };
     } finally {
       if (installing) await state.machine.updateNetworkPolicy('deny-all');
@@ -328,6 +390,17 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       const content = await state.machine.readFile(posix.join(ROOT, path));
       if (content === null) throw new Error('Remote sandbox file does not exist.');
       return [{ path, content: content.slice(0, MAX_OUTPUT) }];
+    }
+    if (input.request.operation === 'read_many') {
+      const read = await Promise.all(
+        input.request.paths.map(async (path) => ({
+          path,
+          content: await state.machine.readFile(posix.join(ROOT, safePath(path))),
+        })),
+      );
+      return read.flatMap(({ path, content }) =>
+        content === null ? [] : [{ path, content: content.slice(0, MAX_OUTPUT) }],
+      );
     }
     const pattern = input.request.pattern;
     if (pattern.length === 0 || pattern.length > 240)
@@ -368,7 +441,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
   }): Promise<void> {
     const state = this.state(input.sandbox);
     assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
-    if (input.edits.length === 0 || input.edits.length > 20)
+    if (input.edits.length === 0 || input.edits.length > WORKSPACE_LIMITS.maxOperations * 2)
       throw new Error('Remote edit set is not bounded.');
     for (const edit of input.edits) {
       const path = safePath(edit.path);
@@ -378,6 +451,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (edit.content === null) await state.machine.remove(posix.join(ROOT, path));
       else
         await state.machine.writeFiles([{ path: posix.join(ROOT, path), content: edit.content }]);
+      // What is installed no longer matches, so the next check must install again.
+      if (path === 'package.json' || path === 'pnpm-lock.yaml') state.installed = false;
     }
   }
 
@@ -404,26 +479,71 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         './.git',
         '-prune',
         '-o',
+        '-path',
+        './data',
+        '-prune',
+        '-o',
         '-type',
         'f',
         '-not',
         '-path',
         './.vpp-sandbox-binding.json',
-        '-print',
+        '-exec',
+        'sha256sum',
+        '{}',
+        '+',
       ],
       cwd: ROOT,
       timeoutMs: 15_000,
     });
-    const currentPaths = (await pathsCommand.output())
-      .split(/\r?\n/u)
-      .filter(Boolean)
-      .map((path) => safePath(path.replace(/^\.\//u, '')));
-    if (currentPaths.length > 200)
+    // Symbolic links are reported, never followed, and never promoted.
+    const linkCommand = await state.machine.run({
+      cmd: 'find',
+      args: [
+        '.',
+        '-path',
+        './node_modules',
+        '-prune',
+        '-o',
+        '-path',
+        './dist',
+        '-prune',
+        '-o',
+        '-path',
+        './.git',
+        '-prune',
+        '-o',
+        '-path',
+        './data',
+        '-prune',
+        '-o',
+        '-type',
+        'l',
+        '-printf',
+        'symlink\t%p\n',
+      ],
+      cwd: ROOT,
+      timeoutMs: 15_000,
+    });
+    if ((await linkCommand.output()).split(/\r?\n/u).some((line) => line.startsWith('symlink\t')))
+      throw new Error('Remote working tree contains a symbolic link, which cannot be promoted.');
+    // One command hashes the whole tree, so only files that changed are read back.
+    const listing = (await pathsCommand.output()).split(/\r?\n/u).filter(Boolean);
+    const hashes = new Map(
+      listing.map((line) => {
+        const match = /^([a-f0-9]{64}) [ *](.+)$/u.exec(line);
+        if (match === null) throw new Error('Remote working tree could not be read.');
+        return [safePath(match[2]!.replace(/^\.\//u, '')), match[1]!] as const;
+      }),
+    );
+    const currentPaths = [...hashes.keys()];
+    if (currentPaths.length > WORKSPACE_LIMITS.maxFiles)
       throw new Error('Remote working tree exceeds the bounded source-file limit.');
     const paths = [...new Set([...state.base.keys(), ...currentPaths])].sort();
     const files = [];
     for (const path of paths) {
       const base = state.base.get(path) ?? null;
+      if (base !== null && hashes.get(path) === sha(base)) continue;
       const current = await state.machine.readFile(posix.join(ROOT, path));
       if (base === current) continue;
       files.push({
@@ -447,25 +567,103 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
-  }): Promise<{ readonly status: string; readonly url?: string }> {
+  }): Promise<{
+    readonly status: string;
+    readonly url?: string;
+    readonly profile?: string;
+    readonly ready?: boolean;
+  }> {
     const state = this.state(input.sandbox);
     assertBinding(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
-    if (input.action !== 'start' && state.preview !== null) {
+    if (state.preview !== null) {
+      // Starting again must also end the earlier process, or it keeps the port.
       await state.preview.kill?.();
       state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
     }
     state.preview = null;
+    state.previewPlan = undefined;
     if (input.action === 'stop') return { status: 'stopped' };
-    const address = new URL(state.machine.domain(4173));
-    state.preview = await state.machine.run({
-      cmd: 'pnpm',
-      args: ['run', 'dev', '--host', '0.0.0.0', '--port', '4173'],
-      cwd: ROOT,
-      timeoutMs: COMMAND_TIMEOUT,
-      detached: true,
-      env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: address.hostname },
-    });
+    const plan = previewPlanFor([...state.base].map(([path, content]) => ({ path, content })));
+    if (!state.installed) {
+      const install = await this.installPackages(input);
+      if (!install.ok) throw new Error(`Preview dependencies failed to install: ${install.output}`);
+    }
+    if (plan.buildScript !== null) {
+      const build = await state.machine.run({
+        cmd: 'pnpm',
+        args: ['run', plan.buildScript],
+        cwd: ROOT,
+        timeoutMs: COMMAND_TIMEOUT,
+      });
+      if (build.exitCode !== 0)
+        throw new Error(`Preview build failed: ${sanitizeOutput(await build.output())}`);
+    }
+    const port = plan.kind === 'fullstack' ? FULLSTACK_PREVIEW_PORT : STATIC_PREVIEW_PORT;
+    const address = new URL(state.machine.domain(port));
+    const started = await state.machine.run(
+      plan.kind === 'fullstack'
+        ? {
+            cmd: 'node',
+            args: ['server/index.ts'],
+            cwd: ROOT,
+            timeoutMs: PREVIEW_LIFETIME,
+            detached: true,
+            env: { PORT: String(port), HOST: '0.0.0.0', DATA_DIR: PREVIEW_DATA },
+          }
+        : {
+            cmd: 'pnpm',
+            args: ['run', plan.script ?? 'dev', '--host', '0.0.0.0', '--port', String(port)],
+            cwd: ROOT,
+            timeoutMs: PREVIEW_LIFETIME,
+            detached: true,
+            env: { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: address.hostname },
+          },
+    );
+    state.preview = started;
+    state.previewPlan = plan;
+    state.previewPort = port;
+    // Readiness is measured inside the sandbox, on its own loopback, so it needs no
+    // public route and cannot be satisfied by the host.
+    const deadline = Date.now() + PREVIEW_READY_TIMEOUT;
+    let ready = false;
+    while (Date.now() < deadline && !ready) {
+      ready = await this.answersInside(state, plan, port);
+      if (!ready) await new Promise((resolveWait) => setTimeout(resolveWait, 1_000));
+    }
+    if (!ready) {
+      await started.kill?.();
+      state.preview = null;
+      state.previewPlan = undefined;
+      throw new Error(
+        `Preview did not answer ${plan.healthPath} before the readiness timeout. ${sanitizeOutput(await started.output())}`,
+      );
+    }
     return { status: 'running', url: address.origin };
+  }
+
+  private async answersInside(
+    state: RemoteState,
+    plan: PreviewPlan,
+    port: number,
+  ): Promise<boolean> {
+    const probe = await state.machine.run({
+      cmd: 'node',
+      args: ['-e', readinessProbeScript(port, plan)],
+      cwd: ROOT,
+      timeoutMs: 10_000,
+    });
+    return probe.exitCode === 0;
+  }
+
+  /** Explicit reset: stops the preview and removes its data directory. Source is untouched. */
+  public async resetPreviewData(sandbox: SandboxHandle): Promise<void> {
+    const state = this.state(sandbox);
+    if (state.preview !== null) {
+      await state.preview.kill?.();
+      state.preview = null;
+      state.previewPlan = undefined;
+    }
+    await state.machine.remove(PREVIEW_DATA);
   }
 
   public async readDiagnostics(input: {
@@ -475,8 +673,16 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     const state = this.state(input.sandbox);
     if (state.preview !== null)
       state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
+    // A preview that no longer answers inside the sandbox has crashed or stopped.
+    const alive =
+      state.preview !== null &&
+      state.previewPlan !== undefined &&
+      state.previewPort !== undefined &&
+      (await this.answersInside(state, state.previewPlan, state.previewPort));
+    const crashed = state.preview !== null && !alive;
     return {
-      status: state.preview === null ? 'idle' : 'running',
+      status: alive ? 'running' : 'idle',
+      ...(crashed ? { previewState: 'crashed' as const } : {}),
       canonicalRevision: input.sandbox.canonicalRevision,
       workspaceFingerprint: input.sandbox.workspaceFingerprint,
       lines: state.diagnostics
@@ -501,7 +707,14 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       tags: { owner: 'vpp', purpose: 'export-cleanroom' },
     });
     const handle = handleFor(machine, input, 'export-cleanroom');
-    const state: RemoteState = { machine, handle, base: new Map(), preview: null, diagnostics: [] };
+    const state: RemoteState = {
+      machine,
+      handle,
+      base: new Map(),
+      installed: false,
+      preview: null,
+      diagnostics: [],
+    };
     this.byHandle.set(handle.id, state);
     const checks: SandboxTaskResult[] = [];
     let manifestSha256 = '';

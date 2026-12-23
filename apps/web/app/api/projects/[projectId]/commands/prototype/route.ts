@@ -18,9 +18,28 @@ import {
 import {
   openWebProject,
   prototypeApplicationServiceForRequest,
+  semanticApplicationService,
 } from '../../../../../../src/server/services';
+import {
+  parseWorkspaceOperations,
+  WORKSPACE_LIMITS,
+  type WorkspaceError,
+} from '@vibeproductpal/domain';
 
 export const runtime = 'nodejs';
+/** Installing, building or testing an app is one long request. */
+export const maxDuration = 300;
+
+/** A WorkspaceTree refusal, returned with its precise code, path and message. */
+const workspaceRejection = (error: WorkspaceError) => ({
+  success: false as const,
+  error: {
+    code: 'INVALID_OPERATION',
+    message: error.path === '' ? error.message : `${error.path}: ${error.message}`,
+    workspaceCode: error.code,
+    path: error.path,
+  },
+});
 
 const taskNames = new Set([
   'typecheck',
@@ -75,6 +94,14 @@ export async function POST(
     const expectedWorkingRevision =
       requiredNumber(body, 'expectedWorkingRevision') ?? currentRevision;
     const command = prototypeContextFor(body, projectId, expectedWorkingRevision);
+    if (action === 'regenerate')
+      return mutationResponse(
+        await semanticApplicationService.regenerateProduct({ ...command, arena: 'Product' }),
+      );
+    if (action === 'prepare-computer') {
+      const prepared = await prototypeApplicationService.prepareExecution();
+      return Response.json(prepared, { status: prepared.success ? 200 : 422 });
+    }
     if (action === 'inspect') {
       const operation = requiredString(body, 'operation') ?? 'runtime';
       if (operation === 'runtime')
@@ -107,8 +134,31 @@ export async function POST(
       return badRequest('Prototype inspection requires a supported bounded request.');
     }
     if (action === 'patch' || action === 'save') {
-      if (!Array.isArray(body.files) || body.files.length === 0 || body.files.length > 20)
-        return badRequest('Prototype patches must contain one to twenty files.');
+      if ((body.files === undefined) === (body.operations === undefined))
+        return badRequest('Prototype edits take exactly one of files or operations.');
+      if (body.operations !== undefined) {
+        const parsed = parseWorkspaceOperations(body.operations);
+        if (!parsed.ok) return mutationResponse(workspaceRejection(parsed.error));
+        return mutationResponse(
+          action === 'save'
+            ? await prototypeApplicationService.savePrototypeSource({
+                ...command,
+                operations: parsed.value,
+              })
+            : await prototypeApplicationService.patchPrototypeWorkingTree({
+                ...command,
+                operations: parsed.value,
+              }),
+        );
+      }
+      if (
+        !Array.isArray(body.files) ||
+        body.files.length === 0 ||
+        body.files.length > WORKSPACE_LIMITS.maxOperations
+      )
+        return badRequest(
+          `Prototype patches must contain one to ${WORKSPACE_LIMITS.maxOperations} files.`,
+        );
       const files = body.files.filter(
         (file): file is { path: string; patch: string } =>
           isRecord(file) && typeof file.path === 'string' && typeof file.patch === 'string',
@@ -151,13 +201,25 @@ export async function POST(
         await prototypeApplicationService.previewPrototype({ ...command, action: previewAction }),
       );
     }
-    if (action === 'promote' && isRecord(body.promotion))
+    if (action === 'promote' && isRecord(body.promotion)) {
+      if (body.operations !== undefined) {
+        const parsed = parseWorkspaceOperations(body.operations);
+        if (!parsed.ok) return mutationResponse(workspaceRejection(parsed.error));
+        return mutationResponse(
+          await prototypeApplicationService.approvePrototypeDiff({
+            ...command,
+            promotion: body.promotion as never,
+            operations: parsed.value,
+          }),
+        );
+      }
       return mutationResponse(
         await prototypeApplicationService.approvePrototypeDiff({
           ...command,
           promotion: body.promotion as never,
         }),
       );
+    }
     return badRequest('The Prototype command action is not supported.');
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Prototype command failed.';

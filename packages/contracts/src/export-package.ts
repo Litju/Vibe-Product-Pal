@@ -1,4 +1,9 @@
-import { V1_EXPORT_FILE_PLAN } from '@vibeproductpal/domain';
+import {
+  EXPORT_PACKAGE_V2_FORMAT,
+  V1_EXPORT_FILE_PLAN,
+  validateExportPackage,
+  type ExportPackageArtifactV2,
+} from '@vibeproductpal/domain';
 import type {
   ArtifactCodec,
   ArtifactCodecError,
@@ -24,6 +29,8 @@ export interface ExportPackageArtifactV1 {
   readonly manifestHash: string;
   readonly materializationProfile: 'complete-project' | 'clean-source';
 }
+export type { ExportPackageArtifactV2 };
+export type ExportPackageArtifact = ExportPackageArtifactV1 | ExportPackageArtifactV2;
 
 type R = Record<string, unknown>;
 type V1Result<T> =
@@ -50,7 +57,25 @@ const failure = (
   message: string,
 ): V1Result<never> => ({ ok: false, error: { code, path, message } });
 
-export const parseExportPackageArtifact = (v: unknown): V1Result<ExportPackageArtifactV1> => {
+const V2_KEYS = [
+  'format',
+  'projectId',
+  'acceptedSnapshots',
+  'filePlan',
+  'includeRuntime',
+  'manifestHash',
+  'materializationProfile',
+];
+
+/** Accepts the exact V1 package, or a V2 package whose dynamic plan the domain validates. */
+export const parseExportPackageArtifact = (v: unknown): V1Result<ExportPackageArtifact> => {
+  if (rec(v) && v.format === EXPORT_PACKAGE_V2_FORMAT) {
+    if (!exact(v, V2_KEYS))
+      return failure('UNKNOWN_FIELD', '$', 'Export package fields are not exact.');
+    const checked = validateExportPackage(v);
+    if (!checked.ok) return failure('INVALID_VALUE', checked.error.path, checked.error.message);
+    return { ok: true, value: checked.value };
+  }
   if (
     !rec(v) ||
     !exact(v, [
