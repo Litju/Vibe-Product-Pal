@@ -7331,3 +7331,9 @@ textarea.input {
 .app-preview-viewport .product-source-preview-frame {
   background: #ffffff;
 }
+
+.app-preview-opening {
+  padding: 10px 14px;
+  margin: 0;
+  color: var(--ink);
+}

@@ -152,6 +152,7 @@ const acceptingSessions = (): ArenaSessions => {
       flushSourceEdits: async () => true,
       runChecks: ok,
       startAppPreview: ok,
+      checkAppPreview: async () => undefined,
       regenerateProduct: async () => ok(),
       promoteSourceChange: async () => ok(),
       applyUserDirectedSourceSet: async () => ok(),

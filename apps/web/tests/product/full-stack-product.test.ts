@@ -44,10 +44,12 @@ const setup = (record: WebWorkspaceRecord = fullStackRecord()) => {
   vi.spyOn(controller, 'get').mockImplementation(() => current);
   vi.spyOn(controller, 'loadArena').mockResolvedValue(undefined);
   const mutateResult = vi.spyOn(controller, 'mutateResult');
+  const queryResult = vi.spyOn(controller, 'queryResult');
   const session = new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller);
   return {
     session,
     mutateResult,
+    queryResult,
     setRecord: (next: WebWorkspaceRecord) => {
       current = next;
     },
@@ -208,6 +210,55 @@ describe('running app preview', () => {
     finishStart(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
     await Promise.resolve();
     expect(session.getSnapshot().appPreview.status).toBe('idle');
+  });
+
+  const runningApp = async () => {
+    const all = setup();
+    all.mutateResult.mockResolvedValue(
+      ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }),
+    );
+    all.session.startAppPreview('start');
+    await vi.waitFor(() => expect(all.session.getSnapshot().appPreview.status).toBe('running'));
+    return all;
+  };
+
+  it('stops calling an app running once the server says it ended, and names the source change', async () => {
+    const { session, queryResult, setRecord } = await runningApp();
+    setRecord(fullStackRecord({ fingerprint: 'source-2' }));
+    queryResult.mockResolvedValue(ok({ status: 'idle', previewState: 'stopped' }));
+    await session.checkAppPreview();
+    expect(session.getSnapshot().appPreview).toMatchObject({ status: 'ended', url: null });
+    expect(session.getSnapshot().appPreview.error).toMatch(/source changed/i);
+  });
+
+  it('catches up and asks again when the page itself was behind', async () => {
+    const { session, queryResult, setRecord } = await runningApp();
+    queryResult.mockImplementationOnce(async () => {
+      setRecord(fullStackRecord({ fingerprint: 'source-2' }));
+      return { ok: false, body: { success: false, error: { code: 'STALE_REVISION' } } };
+    });
+    queryResult.mockResolvedValueOnce(ok({ status: 'idle', previewState: 'stopped' }));
+    await session.checkAppPreview();
+    expect(session.getSnapshot().appPreview.status).toBe('ended');
+    expect(session.getSnapshot().appPreview.error).toMatch(/source changed/i);
+  });
+
+  it('tells a crash from a stop', async () => {
+    const { session, queryResult } = await runningApp();
+    queryResult.mockResolvedValue(ok({ status: 'idle', previewState: 'crashed', exitCode: 1 }));
+    await session.checkAppPreview();
+    expect(session.getSnapshot().appPreview.error).toMatch(/because of an error/);
+  });
+
+  it('keeps an app running when it is up, or when the check itself could not be answered', async () => {
+    const { session, queryResult } = await runningApp();
+    queryResult.mockResolvedValueOnce(ok({ status: 'running' }));
+    await session.checkAppPreview();
+    queryResult.mockResolvedValueOnce(refused('busy'));
+    await session.checkAppPreview();
+    queryResult.mockRejectedValueOnce(new Error('offline'));
+    await session.checkAppPreview();
+    expect(session.getSnapshot().appPreview.status).toBe('running');
   });
 
   it('refuses to stop an app that is not running', () => {

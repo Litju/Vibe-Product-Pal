@@ -77,8 +77,30 @@ export const previewPlanFor = (files: readonly CanonicalSourceFile[]): PreviewPl
 };
 
 /**
- * Waits until the app answers. Fullstack needs 200 from /api/health; the frontend
- * dev server needs any HTTP answer. Resolves false on timeout, and never throws,
+ * A full-stack app is ready when a browser could show it: the health route answers 200,
+ * the page is HTML, and every script and stylesheet that page names is served. Health
+ * alone would call an app ready whose page cannot load. `readinessProbeScript` holds the
+ * same rule as source text, for a sandbox the host cannot reach; one test covers both.
+ */
+const pageIsServed = async (origin: string): Promise<boolean> => {
+  const get = (path: string) =>
+    fetch(new URL(path, origin), { signal: AbortSignal.timeout(2_000) });
+  const page = await get('/');
+  const html = await page.text();
+  if (page.status !== 200 || !(page.headers.get('content-type') ?? '').includes('text/html'))
+    return false;
+  const assets = [...html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)="(\/[^"/][^"]*)"/gu)];
+  for (const [, path] of assets) {
+    const asset = await get(path ?? '/');
+    await asset.arrayBuffer();
+    if (asset.status !== 200) return false;
+  }
+  return true;
+};
+
+/**
+ * Waits until the app answers. Fullstack needs 200 from /api/health and a page a browser
+ * can load; the frontend dev server needs any HTTP answer. Resolves false on timeout, and never throws,
  * so the caller decides what a failed start means.
  */
 export const waitForHttpReady = async (
@@ -96,7 +118,8 @@ export const waitForHttpReady = async (
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
       await response.body?.cancel().catch(() => undefined);
-      if (options.requireStatus200 ? response.status === 200 : response.status < 600) return true;
+      if (!options.requireStatus200 && response.status < 600) return true;
+      if (response.status === 200 && (await pageIsServed(new URL(url).origin))) return true;
     } catch {
       // Not listening yet; keep polling until the deadline.
     }
@@ -107,13 +130,31 @@ export const waitForHttpReady = async (
 
 /** Same readiness rule, executed inside a sandbox that cannot be reached from the host. */
 export const readinessProbeScript = (port: number, plan: PreviewPlan): string => {
-  const url = `http://127.0.0.1:${port}${plan.healthPath}`;
+  const origin = `http://127.0.0.1:${port}`;
+  const pageRule = [
+    'const pageIsServed = async (origin) => {',
+    'const get = (path) => fetch(new URL(path, origin), { signal: AbortSignal.timeout(2000) });',
+    "const page = await get('/');",
+    'const html = await page.text();',
+    "if (page.status !== 200 || !(page.headers.get('content-type') ?? '').includes('text/html')) return false;",
+    String.raw`const assets = [...html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)="(\/[^"/][^"]*)"/gu)];`,
+    'for (const [, path] of assets) {',
+    'const asset = await get(path);',
+    'await asset.arrayBuffer();',
+    'if (asset.status !== 200) return false;',
+    '}',
+    'return true;',
+    '};',
+  ].join('\n');
   return [
-    `fetch(${JSON.stringify(url)}, { signal: AbortSignal.timeout(2000) })`,
-    `.then((response) => { response.body?.cancel().catch(() => undefined); process.exit(${
-      plan.requireStatus200 ? 'response.status === 200 ? 0 : 1' : 'response.status < 600 ? 0 : 1'
-    }); })`,
-    '.catch(() => process.exit(1));',
+    plan.requireStatus200 ? pageRule : 'const pageIsServed = async () => true;',
+    `fetch(${JSON.stringify(`${origin}${plan.healthPath}`)}, { signal: AbortSignal.timeout(2000) })`,
+    '.then(async (response) => {',
+    'await response.body?.cancel().catch(() => undefined);',
+    `const answered = ${plan.requireStatus200 ? 'response.status === 200' : 'response.status < 600'};`,
+    // Not process.exit(): with sockets still closing, that aborts Node on Windows.
+    `process.exitCode = answered && (await pageIsServed(${JSON.stringify(origin)})) ? 0 : 1;`,
+    '}).catch(() => { process.exitCode = 1; });',
   ].join('\n');
 };
 

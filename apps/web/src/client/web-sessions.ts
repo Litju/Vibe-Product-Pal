@@ -249,6 +249,25 @@ export class WebWorkspaceController {
     return queued;
   };
 
+  /** Reads through a command route without queueing behind saves or reloading the arena. */
+  public queryResult = async (
+    arena: Arena,
+    path: string,
+    body: Readonly<Record<string, unknown>>,
+  ): Promise<{ readonly ok: boolean; readonly body: Record<string, unknown> }> => {
+    const response = await fetch(`/api/projects/${encodeURIComponent(this.projectId)}${path}`, {
+      method: 'POST',
+      headers: requestHeaders(),
+      body: JSON.stringify({
+        ...body,
+        expectedWorkingRevision: this.get(arena)?.workingRevision ?? 0,
+      }),
+      redirect: 'error',
+    });
+    const result = await json(response);
+    return { ok: response.ok && result.success === true, body: result };
+  };
+
   public checkpoint = async (
     arena: Arena,
     advance = false,
@@ -817,7 +836,10 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   public startAppPreview = (action: 'start' | 'restart' | 'stop'): { ok: boolean } => {
     const busy = this.appPreviewStatus === 'starting' || this.appPreviewStatus === 'stopping';
     if (action !== 'stop' && busy) return this.reject('The app is already starting.');
-    if (action === 'stop' && this.appPreviewStatus === 'idle')
+    if (
+      action === 'stop' &&
+      (this.appPreviewStatus === 'idle' || this.appPreviewStatus === 'ended')
+    )
       return this.reject('The app is not running.');
     if (action !== 'stop' && this.hasUnsavedSource())
       return this.reject('Save the app files before starting the app.');
@@ -862,6 +884,53 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       })
       .finally(() => this.refreshFromAuthority());
     return success();
+  };
+
+  private previewCheck: Promise<void> | undefined;
+
+  /**
+   * The app can end without this page asking: saving source replaces the sandbox it ran
+   * in, it can crash, and it has a time limit. The page must not go on calling it running.
+   * An answer that is not about this same run, or no answer at all, changes nothing.
+   */
+  public checkAppPreview = (): Promise<void> => {
+    if (this.appPreviewStatus !== 'running') return Promise.resolve();
+    const request = this.previewRequest;
+    const ask = () =>
+      this.controller.queryResult('Product', '/commands/prototype', {
+        action: 'inspect',
+        operation: 'runtime',
+      });
+    this.previewCheck ??= ask()
+      .then(async (result) => {
+        // Refused because this page is behind: something else saved source. Catch up, ask again.
+        const error = this.isRecord(result.body.error) ? result.body.error : {};
+        if (result.ok || !String(error.code).startsWith('STALE_')) return result;
+        await this.controller.loadArena('Product');
+        return ask();
+      })
+      .then((result) => {
+        if (request !== this.previewRequest || this.appPreviewStatus !== 'running' || !result.ok)
+          return;
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        if (data.status !== 'idle' && data.status !== 'stopped') return;
+        const changed =
+          this.previewFingerprint !== (this.controller.get('Product')?.sourceFingerprint ?? null);
+        this.appPreviewStatus = 'ended';
+        this.previewAddress = null;
+        this.previewError = changed
+          ? 'The source changed, so the app that was running was stopped. Start it again to see the change.'
+          : data.previewState === 'crashed'
+            ? 'The app stopped because of an error. Start it again, or run checks to find the problem.'
+            : 'The app is no longer running. Start it again to keep trying it.';
+        this.outcome = 'The app stopped.';
+        this.refreshFromAuthority();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.previewCheck = undefined;
+      });
+    return this.previewCheck;
   };
 
   /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */

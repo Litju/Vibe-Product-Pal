@@ -6,6 +6,7 @@ import type {
 } from '../implementation-spec';
 import { apiModule } from './client-entity';
 import {
+  APP_ERROR_BOUNDARY_TSX,
   APP_LINK_TSX,
   FEEDBACK_TSX,
   FIELD_INPUT_TSX,
@@ -373,6 +374,7 @@ video {
 const MAIN_TSX = String.raw`import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import './styles.css';
 
 const container = document.getElementById('root');
@@ -380,7 +382,9 @@ if (container === null) throw new Error('The page has no #root element.');
 
 createRoot(container).render(
   <StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </StrictMode>,
 );
 `;
@@ -521,7 +525,8 @@ export function generateClientFiles(
         '    <title>' + escapeHtml(productName) + '</title>',
         '  </head>',
         '  <body>',
-        '    <div id="root"></div>',
+        // Replaced on the first render, so a page still loading its script is never empty.
+        '    <div id="root"><p role="status">Loading…</p></div>',
         '    <script type="module" src="/src/main.tsx"></script>',
         '  </body>',
         '</html>',
@@ -539,6 +544,7 @@ export function generateClientFiles(
     { path: 'src/components/forms.ts', content: FORMS_TS },
     { path: 'src/components/FieldInput.tsx', content: FIELD_INPUT_TSX },
     { path: 'src/components/useReferenceOptions.ts', content: USE_REFERENCE_OPTIONS_TS },
+    { path: 'src/components/AppErrorBoundary.tsx', content: APP_ERROR_BOUNDARY_TSX },
     { path: 'src/components/Feedback.tsx', content: FEEDBACK_TSX },
     { path: 'src/components/AppLink.tsx', content: APP_LINK_TSX },
     { path: 'src/components/NotFound.tsx', content: NOT_FOUND_TSX },

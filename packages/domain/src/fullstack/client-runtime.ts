@@ -426,6 +426,33 @@ export function ErrorMessage({ message, onRetry }: { message: string; onRetry?: 
 }
 `;
 
+export const APP_ERROR_BOUNDARY_TSX = String.raw`import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { ErrorMessage } from './Feedback';
+
+/** Shows what went wrong when a screen throws. Without it React would leave the page empty. */
+export class AppErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('A screen failed to render.', error, info.componentStack);
+  }
+
+  override render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <ErrorMessage
+        message="This screen could not be shown because of an error in the app."
+        onRetry={() => window.location.reload()}
+      />
+    );
+  }
+}
+`;
+
 export const APP_LINK_TSX = String.raw`import type { MouseEvent, ReactNode } from 'react';
 import { navigateTo } from '../router';
 

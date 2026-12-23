@@ -21,6 +21,7 @@ const handlers = () => ({
   onStart: vi.fn(),
   onStop: vi.fn(),
   onRegenerate: vi.fn(),
+  onCheck: vi.fn(),
 });
 
 const renderPreview = (
@@ -76,6 +77,25 @@ describe('the full-stack app preview', () => {
     );
     expect(screen.getByRole('alert')).toHaveTextContent('Dependencies could not be installed.');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(callbacks.onStart).toHaveBeenCalledWith('start');
+  });
+
+  it('says Running only once the frame has loaded, and asks whether the app is still up', () => {
+    const callbacks = renderPreview({}, { status: 'running', url: 'http://127.0.0.1:4321/' });
+    expect(screen.queryByText('Running')).toBeNull();
+    expect(screen.getByText('Opening the app…')).toBeInTheDocument();
+    expect(callbacks.onCheck).toHaveBeenCalledTimes(1);
+    fireEvent.load(screen.getByTitle('Running app'));
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    expect(screen.queryByText('Opening the app…')).toBeNull();
+  });
+
+  it('takes the frame away when the app has ended, and says why', () => {
+    const callbacks = renderPreview({}, { status: 'ended', error: 'The source changed.' });
+    expect(screen.queryByTitle('Running app')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('The app stopped');
+    expect(screen.getByRole('alert')).toHaveTextContent('The source changed.');
+    fireEvent.click(screen.getByRole('button', { name: 'Start the app again' }));
     expect(callbacks.onStart).toHaveBeenCalledWith('start');
   });
 

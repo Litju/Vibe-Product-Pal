@@ -255,6 +255,7 @@ export const FullStackPreview = ({
   onStart,
   onStop,
   onRegenerate,
+  onCheck,
 }: {
   readonly preview: ProductSessionSnapshot['appPreview'];
   readonly outOfDateWithPlan: boolean;
@@ -265,8 +266,27 @@ export const FullStackPreview = ({
   readonly onStart: (action: 'start' | 'restart') => void;
   readonly onStop: () => void;
   readonly onRegenerate: () => void;
+  /** Confirms with the server that the app shown here is still running. */
+  readonly onCheck: () => void;
 }) => {
   const running = preview.status === 'running' && preview.url !== null;
+  // The server says the app answers; only the frame's own load says it is on screen.
+  const [shownUrl, setShownUrl] = useState<string | null>(null);
+  const shown = running && shownUrl === preview.url;
+  const check = useRef(onCheck);
+  useEffect(() => {
+    check.current = onCheck;
+  });
+  // Opening this view reloads the frame, so ask at once, after a source change, and then regularly.
+  useEffect(() => {
+    if (!running) {
+      setShownUrl(null);
+      return undefined;
+    }
+    check.current();
+    const timer = setInterval(() => check.current(), 15_000);
+    return () => clearInterval(timer);
+  }, [running, preview.outOfDate]);
   const starting = preview.status === 'starting';
   const stopping = preview.status === 'stopping';
   const busy = starting || stopping;
@@ -291,8 +311,10 @@ export const FullStackPreview = ({
               : stopping
                 ? 'Stopping'
                 : running
-                  ? 'Running'
-                  : preview.status === 'failed'
+                  ? shown
+                    ? 'Running'
+                    : 'Opening'
+                  : preview.status === 'failed' || preview.status === 'ended'
                     ? 'Not running'
                     : 'Stopped'}
           </span>
@@ -383,13 +405,21 @@ export const FullStackPreview = ({
 
         <div className="product-preview-viewport app-preview-viewport">
           {running ? (
-            <iframe
-              key={preview.url ?? 'app'}
-              className="product-source-preview-frame"
-              title="Running app"
-              src={preview.url ?? undefined}
-              sandbox="allow-scripts allow-forms allow-same-origin"
-            />
+            <>
+              {shown ? null : (
+                <p className="app-preview-opening" role="status">
+                  Opening the app…
+                </p>
+              )}
+              <iframe
+                key={preview.url ?? 'app'}
+                className="product-source-preview-frame"
+                title="Running app"
+                src={preview.url ?? undefined}
+                sandbox="allow-scripts allow-forms allow-same-origin"
+                onLoad={() => setShownUrl(preview.url)}
+              />
+            </>
           ) : starting ? (
             <div className="app-preview-empty" role="status">
               <progress aria-label="Starting the app" />
@@ -398,18 +428,20 @@ export const FullStackPreview = ({
                 it at any time.
               </p>
             </div>
-          ) : preview.status === 'failed' ? (
+          ) : preview.status === 'failed' || preview.status === 'ended' ? (
             <div className="app-preview-empty">
               <div className="alert" role="alert">
                 <CircleX aria-hidden="true" />
                 <div>
-                  <strong>The app did not start</strong>
+                  <strong>
+                    {preview.status === 'ended' ? 'The app stopped' : 'The app did not start'}
+                  </strong>
                   <span>{preview.error ?? 'Try again.'}</span>
                 </div>
               </div>
               <button type="button" className="button" onClick={() => onStart('start')}>
                 <Play aria-hidden="true" />
-                Try again
+                {preview.status === 'ended' ? 'Start the app again' : 'Try again'}
               </button>
             </div>
           ) : (
@@ -781,6 +813,9 @@ export const ProductWorkspace = ({
           onRegenerate={() => {
             setRegenerating(true);
             void session.regenerateProduct().finally(() => setRegenerating(false));
+          }}
+          onCheck={() => {
+            void session.checkAppPreview();
           }}
         />
       ) : view === 'preview' ? (

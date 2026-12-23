@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
 import { workspaceFingerprintFor, type CanonicalSourceFile } from '@vibeproductpal/application';
@@ -11,6 +13,7 @@ import {
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
 } from '../src';
+import { readinessProbeScript, waitForHttpReady } from '../src/preview-profile';
 
 /**
  * Unit tests: no Docker is started. A fake runtime records every Docker CLI argument
@@ -301,6 +304,52 @@ describe('preview profile and output policy', () => {
       buildScript: null,
       requireStatus200: false,
     });
+  });
+
+  // Host-side and in-sandbox readiness are separate code, so each case runs through both.
+  it.each([
+    ['the page and its assets are served', 200, 'text/html', 200, true],
+    ['the page is missing', 404, 'text/plain', 200, false],
+    ['the page is not HTML', 200, 'application/json', 200, false],
+    ['a script the page names is gone', 200, 'text/html', 404, false],
+  ])('full-stack readiness when %s', async (_name, page, type, asset, expected) => {
+    const server = createServer((request, response) => {
+      if (request.url === '/api/health') return void response.writeHead(200).end('{}');
+      if (request.url === '/')
+        return void response
+          .writeHead(page, { 'content-type': type })
+          .end('<link rel="stylesheet" href="/assets/a.css"><script src="/assets/a.js"></script>');
+      if (request.url === '/assets/a.css') return void response.writeHead(200).end('');
+      return void response.writeHead(asset).end('');
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as { port: number };
+    try {
+      expect(
+        await waitForHttpReady(`http://127.0.0.1:${port}/api/health`, {
+          requireStatus200: true,
+          timeoutMs: expected ? 10_000 : 700,
+          intervalMs: 100,
+        }),
+      ).toBe(expected);
+      const plan = previewPlanFor([
+        {
+          path: 'package.json',
+          content: JSON.stringify({
+            vpp: { profile: 'fullstack-hono-pglite.v1' },
+            scripts: { build: 'x' },
+          }),
+        },
+        { path: 'server/index.ts', content: '' },
+      ]);
+      const exit = await new Promise<number | null>((done) =>
+        spawn(process.execPath, ['-e', readinessProbeScript(port, plan)]).once('exit', done),
+      );
+      expect(exit).toBe(expected ? 0 : 1);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it('redacts credential-shaped values from sandbox output', () => {

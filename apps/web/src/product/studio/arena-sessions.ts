@@ -122,7 +122,8 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
-export type AppPreviewStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'failed';
+/** `ended` is an app that was running and no longer is, without anyone pressing Stop. */
+export type AppPreviewStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'failed' | 'ended';
 
 /** The running app, as the server reported it. `outOfDate` once the source changed under it. */
 export interface AppPreviewState {
@@ -204,6 +205,8 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
   readonly runChecks: () => SessionOutcome;
   /** Starts, restarts or stops the running app. Starting can take minutes. */
   readonly startAppPreview: (action: 'start' | 'restart' | 'stop') => SessionOutcome;
+  /** Asks the server whether the app shown as running still is. */
+  readonly checkAppPreview: () => Promise<void>;
   /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
   readonly regenerateProduct: () => Promise<SessionOutcome>;
   readonly stageSourceEdit: (path: string, content: string) => void;

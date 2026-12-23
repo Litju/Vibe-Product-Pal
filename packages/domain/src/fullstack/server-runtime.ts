@@ -225,8 +225,8 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
 }
 `;
 
-export const STATIC_TS = `import { readFile, stat } from 'node:fs/promises';
-import { extname, join, resolve, sep } from 'node:path';
+export const STATIC_TS = `import { readFileSync, readdirSync } from 'node:fs';
+import { extname, join } from 'node:path';
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -242,42 +242,54 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-const isFile = async (path: string): Promise<boolean> => {
+const plain = (message: string, status: number): Response =>
+  new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+
+/** Every file of the built UI by its URL path. Links and special files are left out. */
+const readBuild = (directory: string, prefix = ''): Map<string, Uint8Array<ArrayBuffer>> => {
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  let entries;
   try {
-    return (await stat(path)).isFile();
+    entries = readdirSync(directory, { withFileTypes: true });
   } catch {
-    return false;
+    return files;
   }
+  for (const entry of entries) {
+    const path = prefix + '/' + entry.name;
+    if (entry.isDirectory())
+      for (const [name, body] of readBuild(join(directory, entry.name), path)) files.set(name, body);
+    else if (entry.isFile()) files.set(path, new Uint8Array(readFileSync(join(directory, entry.name))));
+  }
+  return files;
 };
 
 /**
- * Serves the built UI. Files are served when they exist; any other extensionless path gets
- * index.html so client routes work on reload. A path with an extension that is missing is a
- * 404, and callers route every /api path to the API before this runs.
+ * Serves the UI as it was built when the server started. A later build empties and refills
+ * dist, so reading it per request would hand out a page whose scripts are gone; restart the
+ * server to serve a new build. An extensionless path gets index.html so client routes work
+ * on reload. A missing path with an extension is a 404, and callers route every /api path to
+ * the API before this runs.
  */
 export const createWebHandler = (distDir: string) => {
-  const root = resolve(distDir);
+  const files = readBuild(distDir);
+  if (!files.has('/index.html')) console.warn('No built UI was found. Run the build, then start the server again.');
   return async (request: Request): Promise<Response | null> => {
     if (request.method !== 'GET' && request.method !== 'HEAD') return null;
     let pathname: string;
     try {
       pathname = decodeURIComponent(new URL(request.url).pathname);
     } catch {
-      return new Response('Bad request', { status: 400 });
+      return plain('Bad request', 400);
     }
-    const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\\/+/u, '');
-    const candidate = resolve(join(root, relative));
-    const inside = candidate === root || candidate.startsWith(root + sep);
-    let target: string | null = null;
-    if (inside && (await isFile(candidate))) target = candidate;
-    else if (extname(relative) === '') target = join(root, 'index.html');
-    if (target === null || !(await isFile(target)))
-      return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    const body = request.method === 'HEAD' ? null : new Uint8Array(await readFile(target));
-    return new Response(body, {
+    if (!files.has('/index.html')) return plain('The UI has not been built. Run the build, then start the server again.', 503);
+    const target = files.has(pathname) ? pathname : extname(pathname) === '' ? '/index.html' : null;
+    const body = target === null ? undefined : files.get(target);
+    if (target === null || body === undefined) return plain('Not found', 404);
+    return new Response(request.method === 'HEAD' ? null : body, {
       headers: {
         'content-type': CONTENT_TYPES[extname(target)] ?? 'application/octet-stream',
         'x-content-type-options': 'nosniff',
+        ...(target === '/index.html' ? { 'cache-control': 'no-cache' } : {}),
       },
     });
   };
