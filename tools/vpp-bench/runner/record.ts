@@ -1,0 +1,264 @@
+/**
+ * What is kept of one trial. The outcome is worked out by `decide` from facts in the record, and
+ * from nothing else, so a recorded run can be judged again later without a model or a network.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CheckResult } from '../probes/api.ts';
+import type { RunnerEvidence, Suite } from '../spec/types.ts';
+import { BENCH, readTree, sha256, stable, treeHash } from './files.ts';
+
+export const OUTCOMES = ['PASS', 'FAIL', 'INVALID', 'UNSUPPORTED', 'NOT_RUN'] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+export const FAILURE_CLASSES = [
+  'none',
+  'product',
+  'model',
+  'provider',
+  'harness',
+  'invalid',
+  'unsupported',
+  'not-run',
+] as const;
+export type FailureClass = (typeof FAILURE_CLASSES)[number];
+
+/** How the part before the judging ended, as the driver and the request ledger saw it. */
+export type Ending =
+  | 'handed-over'
+  | 'nothing-handed-over'
+  | 'request-limit'
+  | 'token-limit'
+  | 'time-limit'
+  | 'provider-fault'
+  | 'model-unusable'
+  | 'harness-fault'
+  | 'spoiled'
+  | 'unsupported'
+  | 'not-started';
+
+export interface Limits {
+  readonly requests: number;
+  readonly tokens: number;
+  readonly minutes: number;
+}
+export interface TrialRecord {
+  readonly schema: 'vppbench.record.v1';
+  readonly run: string;
+  readonly trial: number;
+  /** Which attempt at this trial. A spoiled one is kept beside its single repeat. */
+  readonly attempt: number;
+  readonly provenance: 'live' | 'stand-in' | 'external';
+  readonly task: {
+    readonly id: string;
+    readonly suite: Suite;
+    readonly family: string;
+    readonly split: string;
+    readonly track: string;
+    readonly mode: string;
+    readonly fingerprint: string;
+  };
+  readonly product:
+    | { readonly commit: string; readonly trees: readonly string[]; readonly changed: boolean }
+    | { readonly name: string; readonly version: string };
+  readonly model: { readonly provider: string; readonly name: string };
+  readonly versions: {
+    readonly protocol: string;
+    readonly evaluator: string;
+    readonly runner: string;
+    readonly node: string;
+    readonly images: Readonly<Record<string, string>>;
+  };
+  readonly limits: Limits;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly use: {
+    readonly requests: number;
+    readonly refused: number;
+    /** `reported` is null when the provider gave no count. `counted` is what the limit used. */
+    readonly tokens: {
+      readonly reported: { readonly input: number; readonly output: number } | null;
+      readonly counted: number;
+    };
+    readonly wallMs: number;
+    readonly requestOutcomes: Readonly<Record<string, number>>;
+    readonly tools: Readonly<Record<string, number>>;
+  };
+  readonly person: {
+    readonly turns: number;
+    readonly presses: number;
+    readonly questionsAnswered: number;
+  };
+  /** Anything a human did to the run after it began. A run with one is never unassisted. */
+  readonly interventions: readonly { readonly at: string; readonly what: string }[];
+  readonly stages: readonly {
+    readonly name: string;
+    readonly reached: boolean;
+    readonly requests: number;
+  }[];
+  readonly ending: Ending;
+  readonly endingDetail?: string;
+  readonly evidence: RunnerEvidence;
+  /** The folder that was handed over, kept beside this record. */
+  readonly artifact: {
+    readonly folder: string;
+    readonly sha256: string;
+    readonly files: number;
+  } | null;
+  readonly judged: {
+    readonly checks: readonly CheckResult[];
+    readonly security: readonly string[];
+  } | null;
+  readonly unsupported: readonly string[];
+  readonly cleanup: {
+    readonly containersOpened: number;
+    readonly containersRemoved: number;
+    readonly left: readonly string[];
+  };
+  readonly outcome: Outcome;
+  readonly failure: FailureClass;
+}
+
+type Facts = Pick<TrialRecord, 'ending' | 'judged' | 'interventions'>;
+export const decide = ({
+  ending,
+  judged,
+  interventions,
+}: Facts): { outcome: Outcome; failure: FailureClass } => {
+  if (ending === 'not-started') return { outcome: 'NOT_RUN', failure: 'not-run' };
+  if (ending === 'unsupported') return { outcome: 'UNSUPPORTED', failure: 'unsupported' };
+  if (ending === 'provider-fault') return { outcome: 'INVALID', failure: 'provider' };
+  if (ending === 'harness-fault') return { outcome: 'INVALID', failure: 'harness' };
+  // Somebody helped, so whatever came out is not what the product does by itself.
+  if (ending === 'spoiled' || interventions.length > 0)
+    return { outcome: 'INVALID', failure: 'invalid' };
+  if (ending === 'model-unusable') return { outcome: 'FAIL', failure: 'model' };
+  if (ending !== 'handed-over') return { outcome: 'FAIL', failure: 'product' };
+  // Handed over but never judged means the evaluator did not do its work.
+  if (judged === null || judged.checks.length === 0)
+    return { outcome: 'INVALID', failure: 'harness' };
+  return judged.checks.every(({ status }) => status === 'met')
+    ? { outcome: 'PASS', failure: 'none' }
+    : { outcome: 'FAIL', failure: 'product' };
+};
+
+/** The last request that ended decides whether the provider or the product ended the run. */
+export const endingOf = ({
+  requests,
+  refusedFor,
+  timedOut,
+  modelUnusable,
+  handedOver,
+}: {
+  readonly requests: readonly { readonly outcome: string; readonly status?: number }[];
+  readonly refusedFor: 'requests' | 'tokens' | 'time' | null;
+  readonly timedOut: boolean;
+  readonly modelUnusable: boolean;
+  readonly handedOver: boolean;
+}): Ending => {
+  if (handedOver) return 'handed-over';
+  if (refusedFor === 'requests') return 'request-limit';
+  if (refusedFor === 'tokens') return 'token-limit';
+  const last = requests
+    .filter(
+      ({ outcome }) =>
+        !['unknown-in-flight-at-exit', 'client-closed', 'run-cancelled'].includes(outcome),
+    )
+    .at(-1);
+  if (
+    last !== undefined &&
+    last.outcome !== 'answered' &&
+    (last.outcome !== 'provider-error' ||
+      [401, 402, 403, 408, 429].includes(last.status ?? 0) ||
+      (last.status ?? 0) >= 500)
+  )
+    return 'provider-fault';
+  if (timedOut || refusedFor === 'time') return 'time-limit';
+  return modelUnusable ? 'model-unusable' : 'nothing-handed-over';
+};
+
+export const recordFolder = (run: string, task: string, trial: number, attempt: number): string =>
+  join(BENCH, 'runs', run, `${task}.${trial}.${attempt}`);
+
+/** Written once. A record that exists is never written over. */
+export const saveRecord = (
+  folder: string,
+  facts: Omit<TrialRecord, 'outcome' | 'failure' | 'schema'>,
+): TrialRecord => {
+  const record: TrialRecord = { schema: 'vppbench.record.v1', ...facts, ...decide(facts) };
+  const problems = recordProblems(record);
+  if (problems.length > 0) throw new Error(`the record is not complete: ${problems.join('; ')}`);
+  mkdirSync(folder, { recursive: true });
+  const at = join(folder, 'record.json');
+  if (existsSync(at)) throw new Error(`there is a record already: ${at}`);
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  writeFileSync(`${at}.new`, text);
+  renameSync(`${at}.new`, at);
+  writeFileSync(join(folder, 'record.sha256'), `${sha256(text)}  record.json\n`);
+  return record;
+};
+
+const LEAKS =
+  /\b(?:sk|rk|pk)[-_][A-Za-z0-9-]{20,}|\bBearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/u;
+export const recordProblems = (record: TrialRecord): string[] => {
+  const problems: string[] = [];
+  const need = (condition: boolean, text: string): void => {
+    if (!condition) problems.push(text);
+  };
+  need(/^[0-9a-f]{64}$/u.test(record.task.fingerprint), 'no fingerprint of the task');
+  need(/^[0-9a-f]{64}$/u.test(record.versions.protocol), 'no hash of the protocol');
+  need(/^[0-9a-f]{64}$/u.test(record.versions.evaluator), 'no hash of the evaluator');
+  need(record.model.name !== '', 'no model');
+  need(
+    'commit' in record.product
+      ? /^[0-9a-f]{40}$/u.test(record.product.commit)
+      : record.product.version !== '',
+    'no version of the product',
+  );
+  need(
+    record.ending !== 'handed-over' || record.artifact !== null,
+    'handed over, but no folder was kept',
+  );
+  need(record.attempt >= 1 && record.attempt <= 2, 'more than one repeat');
+  need(Date.parse(record.endedAt) >= Date.parse(record.startedAt), 'it ended before it began');
+  need(!LEAKS.test(JSON.stringify(record)), 'it holds what looks like a key');
+  return problems;
+};
+
+export interface Replayed {
+  readonly folder: string;
+  readonly task: string;
+  readonly recorded: Outcome;
+  readonly again: Outcome;
+  readonly problems: readonly string[];
+}
+/** Checks a record against its own files and works out the outcome again. It needs nothing else. */
+export const replay = (folder: string): Replayed => {
+  const text = readFileSync(join(folder, 'record.json'), 'utf8');
+  const record = JSON.parse(text) as TrialRecord;
+  const problems = recordProblems(record);
+  if (readFileSync(join(folder, 'record.sha256'), 'utf8').split(' ')[0] !== sha256(text))
+    problems.push('the record was changed after it was written');
+  if (record.artifact !== null) {
+    const kept = join(folder, record.artifact.folder);
+    if (!existsSync(kept)) problems.push('the folder that was handed over is missing');
+    else if (treeHash(readTree(kept).files) !== record.artifact.sha256)
+      problems.push('the folder that was handed over was changed');
+  }
+  const again = decide(record);
+  if (again.outcome !== record.outcome || again.failure !== record.failure)
+    problems.push(
+      `the facts give ${again.outcome} (${again.failure}), the record says ${record.outcome} (${record.failure})`,
+    );
+  return { folder, task: record.task.id, recorded: record.outcome, again: again.outcome, problems };
+};
+
+/** The runner's own code, apart from the evaluator's. */
+export const runnerVersion = (): string =>
+  sha256(
+    stable(
+      ['record.ts', 'gateway.mjs', 'live.ts', 'cli.ts', 'person.ts'].map((name) => [
+        name,
+        sha256(readFileSync(join(BENCH, 'runner', name), 'utf8').replaceAll('\r\n', '\n')),
+      ]),
+    ),
+  );
