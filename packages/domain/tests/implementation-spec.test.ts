@@ -240,6 +240,13 @@ const input = (
 });
 
 describe('deriveImplementationSpec', () => {
+  it('keeps the fingerprint of a plan saved before requirements had versions', () => {
+    // Computed by the generator that shipped before them. It must never move.
+    expect(deriveImplementationSpec(input()).specFingerprint).toBe(
+      'caff8bd0600f1c82508b30338096e951dc339daefa955d118b33a456f8fdc556',
+    );
+  });
+
   it('chooses the full-stack profile when the System has entities', () => {
     const spec = deriveImplementationSpec(input());
     expect(spec.profile).toBe('fullstack-hono-pglite.v1');

@@ -6,7 +6,8 @@ import {
   type SystemDataModel,
   type SystemEntity,
 } from './system-data-model';
-import type { SystemPayloadV1 } from './system';
+import { changedDecisions, type DecisionChange } from './plan-authority';
+import type { AcceptedDecision, AcceptedRequirementDetail, SystemPayloadV1 } from './system';
 import { endpointPath, entityPaths, screenFile } from './fullstack/naming';
 
 /**
@@ -25,6 +26,12 @@ export interface ImplementationRequirement {
   readonly id: string;
   readonly title: string;
   readonly statement: string;
+  /** Present for a versioned requirement: exactly which one was built, and its checks. */
+  readonly version?: number;
+  readonly type?: AcceptedRequirementDetail['type'];
+  readonly priority?: AcceptedRequirementDetail['priority'];
+  readonly authority?: AcceptedRequirementDetail['authority'];
+  readonly criteria?: AcceptedRequirementDetail['criteria'];
 }
 
 export interface ImplementationEndpoint {
@@ -210,6 +217,7 @@ export const deriveImplementationSpec = (
       id: decision.id,
       title: decision.label,
       statement: decision.value,
+      ...decision.requirement,
     }));
   const endpoints = hasServer ? model.entities.flatMap(endpointsFor) : [];
 
@@ -343,11 +351,24 @@ export const deriveImplementationSpec = (
   const gap = (source: ImplementationGap['source'], sourceId: string, reason: string) =>
     gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
   for (const requirement of requirements) {
-    if (!model.entities.some((entity) => entity.brainstormRefs.includes(requirement.id)))
+    const criteria = requirement.criteria?.length ?? 0;
+    if (requirement.type === 'nonfunctional')
+      gap(
+        'requirement',
+        requirement.id,
+        `"${requirement.title}" is a quality of the whole app. No generated code or test shows that it is met, so check it by hand.`,
+      );
+    else if (!model.entities.some((entity) => entity.brainstormRefs.includes(requirement.id)))
       gap(
         'requirement',
         requirement.id,
         `"${requirement.title}" is not tied to any generated part, so nothing here shows that it is met.`,
+      );
+    else if (criteria > 0)
+      gap(
+        'requirement',
+        `${requirement.id}-criteria`,
+        `"${requirement.title}" has ${criteria} acceptance ${criteria === 1 ? 'check' : 'checks'} written in the plan. The generated tests follow the data model, not that wording, so go through ${criteria === 1 ? 'it' : 'them'} by hand.`,
       );
     if (hasServer && asksForAccessControl(requirement.statement))
       gap(
@@ -356,6 +377,14 @@ export const deriveImplementationSpec = (
         `"${requirement.title}" asks for sign-in, roles or private data. This app has none of them: anyone who can open it can read and change everything in it.`,
       );
   }
+  for (const part of system.staleParts ?? [])
+    gap(
+      'system',
+      `${part.partId}-${part.requirementId}-stale`,
+      part.change === 'removed'
+        ? `"${part.partName}" was designed for ${part.requirementId}, which is no longer in the first version.`
+        : `"${part.partName}" was designed for an earlier version of ${part.requirementId}, and nobody has looked at it since.`,
+    );
   for (const rule of system.rules)
     gap(
       'system',
@@ -424,6 +453,8 @@ export const deriveImplementationSpec = (
     },
     dataModel: model,
     design,
+    // Left out for plans without versioned requirements, so their fingerprints never move.
+    ...(requirements.some(({ version }) => version !== undefined) ? { requirements } : {}),
   });
   if (!fingerprint.ok)
     throw new Error(`Implementation spec cannot be fingerprinted at ${fingerprint.error.path}.`);
@@ -445,6 +476,47 @@ export const deriveImplementationSpec = (
     predicates,
     traces,
     gaps,
+  };
+};
+
+export interface OutdatedRequirement extends DecisionChange {
+  /** The generated files that trace to it. */
+  readonly paths: readonly string[];
+}
+
+/** What an app was built from that the accepted plan no longer says, and what it never saw. */
+export const outdatedRequirements = (
+  spec: Pick<ImplementationSpecV1, 'requirements' | 'traces'>,
+  accepted: readonly AcceptedDecision[],
+): { readonly changed: readonly OutdatedRequirement[]; readonly added: readonly string[] } => {
+  const built = spec.requirements.map(
+    ({ id, title, statement, version, type, priority, authority, criteria }): AcceptedDecision => ({
+      id,
+      label: title,
+      value: statement,
+      status: 'Confirmed',
+      ...(version === undefined
+        ? {}
+        : {
+            requirement: {
+              version,
+              type: type ?? 'functional',
+              priority: priority ?? 'should',
+              authority: authority ?? 'product-pal',
+              criteria: criteria ?? [],
+            },
+          }),
+    }),
+  );
+  return {
+    changed: changedDecisions(built, accepted).map((change) => ({
+      ...change,
+      paths:
+        spec.traces.find(
+          ({ sourceKind, sourceId }) => sourceKind === 'requirement' && sourceId === change.id,
+        )?.paths ?? [],
+    })),
+    added: accepted.map(({ id }) => id).filter((id) => !built.some((was) => was.id === id)),
   };
 };
 

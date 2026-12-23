@@ -549,8 +549,10 @@ export const composeSystemArchitecture = (
 
   // Replaces the previous model rather than merging with it: a data model is part of the
   // architecture it was composed for, so an omitted one must not survive a recomposition.
-  const { dataModel: _previousModel, ...carried } = payload;
+  // Parts waiting for a second look are answered by the new architecture too.
+  const { dataModel: _previousModel, staleParts: _staleParts, ...carried } = payload;
   void _previousModel;
+  void _staleParts;
   const model = composeDataModel(draft.dataModel, acceptedIds);
   if (!model.ok) return model;
 

@@ -10,6 +10,26 @@ const table = (headers: readonly string[], rows: readonly (readonly string[])[])
   ...rows.map((row) => '| ' + row.map(cell).join(' | ') + ' |'),
 ];
 
+/** The plan's own checks, for a person to go through. Nothing for a plan that has none. */
+const criteriaSection = (spec: ImplementationSpecV1): readonly string[] => {
+  const rows = spec.requirements.flatMap(({ id, version, criteria }) =>
+    (criteria ?? []).map((criterion) => [
+      criterion.id,
+      `${id} v${version ?? 1}`,
+      criterion.priority,
+      criterion.text,
+    ]),
+  );
+  return rows.length === 0
+    ? []
+    : [
+        '## Acceptance criteria',
+        '',
+        ...table(['Check', 'Requirement', 'Priority', 'How to tell'], rows),
+        '',
+      ];
+};
+
 const requirementsDoc = (spec: ImplementationSpecV1): string => {
   const traced = (id: string): string[] =>
     spec.dataModel.entities
@@ -37,6 +57,7 @@ const requirementsDoc = (spec: ImplementationSpecV1): string => {
     '',
     ...table(['Decision', 'Title', 'Statement', 'Status'], rows),
     '',
+    ...criteriaSection(spec),
     '## Gaps',
     '',
     spec.gaps.length === 0
