@@ -5,7 +5,10 @@ import { ErrorMessage, StatusMessage } from './Feedback';
 type State =
   | { readonly status: 'loading' }
   | { readonly status: 'error'; readonly message: string }
-  | { readonly status: 'ready'; readonly rows: readonly { id: number; label: string; count: number }[] };
+  | {
+      readonly status: 'ready';
+      readonly rows: readonly { id: number; label: string; count: number }[];
+    };
 
 /** How many bookings each room has. A cancelled booking no longer holds the room. */
 export function RoomBookingCounts() {
