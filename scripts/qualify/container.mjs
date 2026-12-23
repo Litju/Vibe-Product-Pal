@@ -27,6 +27,8 @@ import { portOpen, sleep } from './process.mjs';
 
 export const POSTGRES_IMAGE = 'postgres:18.7-alpine';
 const LABEL = 'com.vibeproductpal.qualify';
+/** The process a run belongs to, so what a killed run left can be told from a run in progress. */
+const OWNER = 'com.vibeproductpal.qualify.pid';
 const USER = '1000:1000';
 const OUTPUT_LIMIT = 256 * 1024;
 
@@ -217,6 +219,7 @@ export class QualifierSandbox {
         await rm(context, { recursive: true, force: true });
       }
     }
+    await QualifierSandbox.removeAbandoned();
     const sandbox = new QualifierSandbox();
     process.once('SIGINT', sandbox.interrupted);
     process.once('SIGTERM', sandbox.interrupted);
@@ -241,8 +244,35 @@ export class QualifierSandbox {
     return sandbox;
   }
 
+  /** Removes what earlier runs left when they were killed. A run whose process lives is kept. */
+  static async removeAbandoned() {
+    const gone = (pid) => {
+      if (!/^[1-9][0-9]*$/.test(pid)) return false;
+      try {
+        process.kill(Number(pid), 0);
+        return false;
+      } catch (error) {
+        return error.code === 'ESRCH';
+      }
+    };
+    const format = ['--filter', `label=${OWNER}`, '--format', `{{.Label "${OWNER}"}} {{.`];
+    for (const [list, field, remove] of [
+      [['ps', '-a'], 'ID}}', ['rm', '-f', '-v']],
+      [['network', 'ls'], 'ID}}', ['network', 'rm']],
+      [['volume', 'ls'], 'Name}}', ['volume', 'rm', '-f']],
+    ]) {
+      const found = await docker([...list, ...format.slice(0, -1), format.at(-1) + field]);
+      const left = found.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim().split(' '))
+        .filter(([pid, name]) => name && gone(pid))
+        .map(([, name]) => name);
+      if (left.length > 0) await docker([...remove, ...left]);
+    }
+  }
+
   label() {
-    return ['--label', `${LABEL}=${this.id}`];
+    return ['--label', `${LABEL}=${this.id}`, '--label', `${OWNER}=${process.pid}`];
   }
   volume(name) {
     return `${this.prefix}-${name}`;

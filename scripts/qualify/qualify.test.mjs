@@ -5,10 +5,10 @@ import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { makeClient } from './api.mjs';
+import { makeClient } from '../../packages/application/src/acceptance/api-checks.mjs';
 import { startAppOnlyProxy } from './browser.mjs';
 import { tarOf } from './container.mjs';
-import { coverageOf } from './coverage.mjs';
+import { coverageOf } from '../../packages/application/src/acceptance/coverage.mjs';
 import { verdictFor } from './mutation-controls.mjs';
 import { resealExport, verifyExport, walk } from './scan.mjs';
 import { blockingGaps, loadSpec, planMismatch, predicatesOwedBy, specProblems } from './spec.mjs';
@@ -287,6 +287,8 @@ test('a mutant is killed only for the defect it carries', () => {
   assert.equal(judge(['api:room:delete'], ['api-delete:room.delete']), 'killed');
   assert.equal(judge(['browser:widths']), 'killed-for-another-reason');
   assert.equal(judge(['types']), 'invalid');
+  // Trouble with the container engine is not a defect found.
+  assert.equal(judge(['isolation'], ['api-delete:room.delete']), 'invalid');
   assert.equal(judge([]), 'survived');
   assert.equal(verdictFor(defect, 2, null).qualifier, 'invalid');
 });

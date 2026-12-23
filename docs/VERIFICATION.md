@@ -88,7 +88,7 @@ and `test` scripts run in a separate copy, so they cannot change the app that is
 browser goes through a proxy that reaches only the app.
 
 **Evidence.** Every step is a receipt with its command, exit code, duration and status. A step
-whose prerequisite did not pass is `not-run`. `scripts/qualify/coverage.mjs` names the receipts
+whose prerequisite did not pass is `not-run`. `packages/application/src/acceptance/coverage.mjs` names the receipts
 each predicate needs, and the step `requirements` fails unless all of them passed. A predicate
 kind the table does not know counts as unproved. The verdict records the source and plan
 fingerprints, the runtime image and a hash of the evaluator's own files.

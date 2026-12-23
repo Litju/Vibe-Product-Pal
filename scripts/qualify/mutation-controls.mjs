@@ -4,7 +4,7 @@
  * sees each of them and does not reject the original.
  *
  *   node scripts/qualify/mutation-controls.mjs --repo <export> --spec <spec.json>
- *        --mutations <defects.json> [--only <name>] [--json out.json]
+ *        --mutations <defects.json> [--only <name,name>] [--json out.json] [--keep <folder>]
  *
  * Every mutant is judged by the qualifier alone, so its code runs only in containers. A defect
  * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". It
@@ -39,6 +39,9 @@ const STATIC_STEPS = new Set([
   'cleanup',
   'requirements',
 ]);
+
+/** Steps that fail when this computer or its container engine has trouble, not the app. */
+const ENVIRONMENT_STEPS = ['isolation', 'copy', 'cleanup', 'browser:launch', 'pg:server'];
 
 const runQualifier = (args) =>
   new Promise((done) => {
@@ -79,6 +82,9 @@ export const verdictFor = (mutation, exitCode, verdict) => {
   const base = { generated, failed, unproved: unproved.map(({ id }) => id) };
   if (failed.includes('types') || failed.includes('install') || failed.includes('build'))
     return { ...base, qualifier: 'invalid', why: 'the defect does not compile' };
+  const trouble = failed.find((id) => ENVIRONMENT_STEPS.includes(id));
+  if (trouble !== undefined)
+    return { ...base, qualifier: 'invalid', why: `the evaluation had trouble at ${trouble}` };
   if (verdict.passed) return { ...base, qualifier: 'survived' };
   const seen = failed.some((id) => !STATIC_STEPS.has(id));
   const wanted = mutation?.breaks;
@@ -111,7 +117,8 @@ const main = async () => {
       let row = { name, note: mutation?.note ?? 'no defect: it must qualify' };
       if (invalid !== null) row = { ...row, qualifier: 'invalid', why: invalid };
       else {
-        const output = join(work, `${name}.json`);
+        const kept = option('--keep');
+        const output = join(kept === undefined ? work : resolve(kept), `${name}.json`);
         const ran = await runQualifier([folder, '--spec', spec, '--json', output]);
         const verdict = JSON.parse(await readFile(output, 'utf8').catch(() => 'null'));
         row = { ...row, ...verdictFor(mutation, ran.exitCode, verdict) };

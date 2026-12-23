@@ -18,11 +18,16 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkPersistence, makeClient, runApiSteps, snapshotRows } from './qualify/api.mjs';
+import {
+  checkPersistence,
+  makeClient,
+  runApiSteps,
+  snapshotRows,
+} from '../packages/application/src/acceptance/api-checks.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
 import { IsolationUnavailable, POSTGRES_IMAGE, QualifierSandbox } from './qualify/container.mjs';
-import { coverageOf } from './qualify/coverage.mjs';
-import { Ledger } from './qualify/ledger.mjs';
+import { coverageOf } from '../packages/application/src/acceptance/coverage.mjs';
+import { Ledger } from '../packages/application/src/acceptance/ledger.mjs';
 import { redact, sleep } from './qualify/process.mjs';
 import { scanSecrets, verifyExport, walk } from './qualify/scan.mjs';
 import { blockingGaps, loadSpec, planMismatch } from './qualify/spec.mjs';
@@ -51,10 +56,15 @@ const parseArgs = (argv) => {
 const evaluatorFingerprint = async () => {
   const files = [
     join(here, 'qualify-generated-repository.mjs'),
-    ...(await readdir(join(here, 'qualify')))
-      .filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs'))
-      .sort()
-      .map((name) => join(here, 'qualify', name)),
+    ...(await Promise.all(
+      [join(here, 'qualify'), join(repoRoot, 'packages', 'application', 'src', 'acceptance')].map(
+        async (folder) =>
+          (await readdir(folder))
+            .filter((name) => /(?<!\.test)\.mjs$/.test(name))
+            .sort()
+            .map((name) => join(folder, name)),
+      ),
+    ).then((lists) => lists.flat())),
     join(repoRoot, 'packages', 'infrastructure', 'src', 'container-assets.ts'),
   ];
   const hash = createHash('sha256');
