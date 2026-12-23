@@ -652,6 +652,7 @@ const EVE_READ_ONLY_TOOLS = new Set([
   'prototype_runtime',
   'prototype_run',
   'prototype_execute',
+  'prototype_browser',
 ]);
 
 const uniqueTurnIdentity = (): string =>

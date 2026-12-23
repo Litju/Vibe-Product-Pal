@@ -498,6 +498,12 @@ const fixtureModel = mockModel({
       };
     if (prompt.includes('inspect prototype diagnostics'))
       return { toolCalls: [{ name: 'prototype_inspect', input: { focus: 'diagnostics' } }] };
+    if (prompt.includes('start the prototype'))
+      return { toolCalls: [{ name: 'prototype_preview', input: { action: 'start' } }] };
+    if (prompt.includes('look at the running app'))
+      return {
+        toolCalls: [{ name: 'prototype_browser', input: { action: 'observe', viewport: 360 } }],
+      };
     if (prompt.includes('run prototype tests'))
       return { toolCalls: [{ name: 'prototype_run', input: { action: 'run-tests' } }] };
     if (prompt.includes('clean source'))

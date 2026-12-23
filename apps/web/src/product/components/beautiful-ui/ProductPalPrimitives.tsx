@@ -108,6 +108,11 @@ const TOOL_OUTCOMES: Readonly<Record<string, Readonly<Record<ProductPalToolState
     completed: 'Checked prototype',
     failed: 'Could not check prototype',
   },
+  prototype_browser: {
+    running: 'Looking at the running app',
+    completed: 'Looked at the running app',
+    failed: 'Could not look at the running app',
+  },
   prototype_run: {
     running: 'Running prototype checks',
     completed: 'Ran prototype checks',

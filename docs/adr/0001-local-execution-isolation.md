@@ -66,10 +66,17 @@ else is treated as the frontend profile, which needs any HTTP answer. A preview
 is reported `running` only after readiness. Otherwise the start throws with
 redacted logs and removes everything it created. A crash after start is
 reported by `readDiagnostics` as `previewState: 'crashed'` with the exit code.
-A 30-minute watchdog stops a preview. `restart` keeps data. `resetPreviewData`
+A 30-minute watchdog stops a preview. Stopping needs only the project: no revision, no
+active step and no new sandbox. A container that is still up after `docker rm` is reported
+as not stopped and keeps its owner. `restart` keeps data. `resetPreviewData`
 removes the data volume explicitly.
 
 ### Cleanup
+
+A sandbox is removed only by the backend that made it. Setting the computer up again
+therefore keeps a working container backend, and when a container takes over from the
+unisolated runner, that runner's sessions end first, prepared changes included. `destroy`
+waits for a start still under way.
 
 `destroy` removes, by handle label only, every container, network and volume
 that handle created. A task that times out is removed by its own container name.

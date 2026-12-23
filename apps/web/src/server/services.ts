@@ -128,7 +128,7 @@ const prototypeService = (): PrototypeApplicationService =>
   (defaultPrototypeService ??= new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(),
-    { now: fixedNow },
+    { now: fixedNow, browser: serverPlatform().appBrowser() },
   ));
 
 // Vercel Functions receive the short-lived OIDC token on each request rather
@@ -146,7 +146,7 @@ export const prototypeApplicationServiceForRequest = (
   const service = new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(token),
-    { now: fixedNow },
+    { now: fixedNow, browser: serverPlatform().appBrowser() },
   );
   requestPrototypeServices.set(token, service);
   if (requestPrototypeServices.size > 4) {

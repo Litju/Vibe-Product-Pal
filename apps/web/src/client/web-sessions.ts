@@ -1,6 +1,6 @@
 'use client';
 
-import type { ExportPackage } from '@vibeproductpal/application';
+import type { AppObservation, ExportPackage } from '@vibeproductpal/application';
 import type {
   Arena,
   JsonValue,
@@ -276,6 +276,14 @@ export class WebWorkspaceController {
     });
     const result = await json(response);
     return { ok: response.ok && result.success === true, body: result };
+  };
+
+  /** What a browser on the server's side sees of the running app. */
+  public observeRunningApp = async (): Promise<AppObservation | null> => {
+    const { ok, body } = await this.queryResult('Product', '/commands/prototype', {
+      action: 'observe',
+    });
+    return ok ? (body.data as unknown as AppObservation) : null;
   };
 
   public checkpoint = async (
