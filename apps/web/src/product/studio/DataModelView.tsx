@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import type { SystemDataModel } from '@vibeproductpal/domain';
-import { dataModelRows } from './app-status';
+import { accessRows, dataModelRows } from './app-status';
 
 /**
  * The data model a person approves, read-only: each entity, its fields in plain
@@ -49,6 +49,28 @@ export const DataModelView = ({
           )}
         </details>
       ))}
+      {model.access === undefined ? null : (
+        <details className="data-model-entity" open>
+          <summary>
+            <ChevronRight aria-hidden="true" />
+            <strong>Who may do what</strong>
+          </summary>
+          <p className="data-model-description">
+            People sign in. Each organization sees only its own data, and an administrator invites
+            the others with a link. No email is sent, checked or used to recover a password.
+          </p>
+          {accessRows(model).map((row) => (
+            <div key={row.entity}>
+              <p className="data-model-label">{row.entity}</p>
+              <ul className="data-model-list">
+                {row.rules.map((text) => (
+                  <li key={text}>{text}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </details>
+      )}
     </section>
   );
 };

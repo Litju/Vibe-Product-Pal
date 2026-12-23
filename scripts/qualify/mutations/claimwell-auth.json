@@ -1,0 +1,195 @@
+[
+  {
+    "name": "tenant-filter-dropped",
+    "file": "server/routes/budgets.ts",
+    "from": "    eq(budgetsTable.organization_id, auth.organizationId),\n",
+    "replacement": "",
+    "note": "every organization sees, changes and deletes the budgets of all"
+  },
+  {
+    "name": "tenant-filter-dropped-in-total",
+    "file": "server/routes/categories.ts",
+    "from": "db.select({ total: count() }).from(categoriesTable).where(where)",
+    "replacement": "db.select({ total: count() }).from(categoriesTable)",
+    "note": "the total counts the rows of other organizations"
+  },
+  {
+    "name": "reference-not-scoped",
+    "file": "drizzle/0000_init.sql",
+    "from": "ALTER TABLE \"claims\" ADD CONSTRAINT \"claims_category_id_fk\" FOREIGN KEY (\"organization_id\", \"category_id\") REFERENCES \"categories\" (\"organization_id\", \"id\")",
+    "replacement": "ALTER TABLE \"claims\" ADD CONSTRAINT \"claims_category_id_fk\" FOREIGN KEY (\"category_id\") REFERENCES \"categories\" (\"id\")",
+    "note": "a claim may point at a category of another organization"
+  },
+  {
+    "name": "unique-across-organizations",
+    "file": "drizzle/0000_init.sql",
+    "from": "CONSTRAINT \"categories_name_uq\" UNIQUE (\"organization_id\", \"name\")",
+    "replacement": "CONSTRAINT \"categories_name_uq\" UNIQUE (\"name\")",
+    "note": "a name taken by one organization is refused in another, which gives it away"
+  },
+  {
+    "name": "origin-not-checked",
+    "file": "server/auth/guard.ts",
+    "from": "if (!fromThisApp(c, config))",
+    "replacement": "if (!fromThisApp(c, config) && c.req.path === '/never')",
+    "note": "another site can send changes"
+  },
+  {
+    "name": "origin-prefix-accepted",
+    "file": "server/auth/guard.ts",
+    "from": "return url.host === (host ?? new URL(c.req.url).host);",
+    "replacement": "return url.host.startsWith(host ?? new URL(c.req.url).host);",
+    "note": "http://app.evil.example passes for http://app"
+  },
+  {
+    "name": "forwarded-host-believed",
+    "file": "server/auth/guard.ts",
+    "from": "forwarded(c.req.header('x-forwarded-host'), Math.min(1, config.trustedProxies))",
+    "replacement": "forwarded(c.req.header('x-forwarded-host'), 1)",
+    "note": "the sender chooses which origin is right"
+  },
+  {
+    "name": "content-type-not-checked",
+    "file": "server/auth/guard.ts",
+    "from": "if (method !== 'DELETE' && !JSON_BODY.test",
+    "replacement": "if (method === 'PUT' && !JSON_BODY.test",
+    "note": "a plain HTML form is accepted as far as the route"
+  },
+  {
+    "name": "role-not-checked",
+    "file": "server/auth/guard.ts",
+    "from": "if (rule !== 'signed-in' && !rule.includes(auth.role))",
+    "replacement": "if (rule === 'signed-in' && !auth.role)",
+    "note": "any member may do anything"
+  },
+  {
+    "name": "one-rule-made-public",
+    "file": "server/auth/policy.ts",
+    "from": "'GET /api/auth/members': ['admin'],",
+    "replacement": "'GET /api/auth/members': 'signed-in',",
+    "note": "every member can list names and emails"
+  },
+  {
+    "name": "own-rows-not-checked",
+    "file": "server/auth/policy.ts",
+    "from": "  if (rule === undefined || !rule.roles.includes(role)) return false;",
+    "replacement": "  if (rule === undefined || rule.roles.includes(role)) return false;",
+    "note": "employees see and change the claims of colleagues"
+  },
+  {
+    "name": "guard-ignores-current-row",
+    "file": "server/routes/claims.ts",
+    "from": "checkGuards(auth, current, changes);",
+    "replacement": "checkGuards(auth, changes);",
+    "note": "an employee can change the amount of an approved claim"
+  },
+  {
+    "name": "invitation-reusable",
+    "file": "server/auth/routes.ts",
+    "from": "        const [claimed] = await tx\n          .update(invitationsTable)\n          .set({ accepted_at: new Date() })",
+    "replacement": "        const [claimed] = await tx\n          .update(invitationsTable)\n          .set({ accepted_at: null })",
+    "note": "a link works as often as someone likes"
+  },
+  {
+    "name": "invitation-claimed-without-condition",
+    "file": "server/auth/routes.ts",
+    "from": ".where(and(eq(invitationsTable.id, invitation.id), open()))\n          .returning();\n        if (claimed === undefined) throw invalidInvitation();\n        const [account] =\n          known === undefined\n            ? await tx\n                .insert(usersTable)\n                .values({ email: claimed.email, name: input.name, password_hash })\n                .onConflictDoNothing()",
+    "replacement": ".where(eq(invitationsTable.id, invitation.id))\n          .returning();\n        if (claimed === undefined) throw invalidInvitation();\n        const [account] =\n          known === undefined\n            ? await tx\n                .insert(usersTable)\n                .values({ email: Math.random() + claimed.email, name: input.name, password_hash })\n                .onConflictDoNothing()",
+    "note": "two people who use the link at once both get an account"
+  },
+  {
+    "name": "cancelled-invitation-works",
+    "file": "server/auth/routes.ts",
+    "from": "    isNull(invitationsTable.revoked_at),\n",
+    "replacement": "",
+    "note": "cancelling a link has no effect"
+  },
+  {
+    "name": "sign-out-only-in-browser",
+    "file": "server/auth/routes.ts",
+    "from": "      await db.delete(sessionsTable).where(eq(sessionsTable.id, c.get('auth').sessionId));\n",
+    "replacement": "",
+    "note": "a copied cookie works after sign-out"
+  },
+  {
+    "name": "password-change-keeps-sessions",
+    "file": "server/auth/routes.ts",
+    "from": "        await tx.delete(sessionsTable).where(eq(sessionsTable.user_id, user.id));\n",
+    "replacement": "",
+    "note": "whoever stole a session keeps it after the password changes"
+  },
+  {
+    "name": "role-change-keeps-sessions",
+    "file": "server/auth/routes.ts",
+    "from": "        await tx.delete(sessionsTable).where(eq(sessionsTable.user_id, member.user_id));\n",
+    "replacement": "",
+    "note": "sessions outlive a role change"
+  },
+  {
+    "name": "sign-in-race-with-password-change",
+    "file": "server/auth/routes.ts",
+    "from": ".where(and(eq(usersTable.id, user.id), eq(usersTable.password_hash, user.password_hash)))\n        .for('share');",
+    "replacement": ".where(eq(usersTable.id, user.id))\n        .for('share');",
+    "note": "a sign-in that was already running outlives the password change"
+  },
+  {
+    "name": "session-fixation",
+    "file": "server/auth/sessions.ts",
+    "from": "  const token = newToken();\n  const now = new Date();",
+    "replacement": "  const token = planted ?? newToken();\n  const now = new Date();",
+    "also": [
+      {
+        "from": "  organizationId: number,\n): Promise<string> => {",
+        "replacement": "  organizationId: number,\n  planted?: string,\n): Promise<string> => {"
+      },
+      {
+        "file": "server/auth/routes.ts",
+        "from": "const token = await openSession(tx, config, user.id, place.organization.id);",
+        "replacement": "const token = await openSession(tx, config, user.id, place.organization.id, /-session=([A-Za-z0-9_-]{43})/u.exec(c.req.header('cookie') ?? '')?.[1]);"
+      }
+    ],
+    "note": "the token the browser brought along becomes the session"
+  },
+  {
+    "name": "last-admin-not-checked",
+    "file": "server/auth/routes.ts",
+    "from": "if (Number(admins?.total ?? 0) <= 1) throw",
+    "replacement": "if (Number(admins?.total ?? 0) < 1) throw",
+    "note": "the only administrator can leave"
+  },
+  {
+    "name": "last-admin-race",
+    "file": "server/auth/routes.ts",
+    "from": "      .where(eq(organizationsTable.id, auth.organizationId))\n      .for('no key update');",
+    "replacement": "      .where(eq(organizationsTable.id, auth.organizationId));",
+    "note": "two administrators can remove each other at once; only a real PostgreSQL server shows it"
+  },
+  {
+    "name": "sign-in-not-limited",
+    "file": "server/auth/limits.ts",
+    "from": "{ name: 'sign-in-pair', value: email + '\\n' + address, limit: 10, minutes: 15 }",
+    "replacement": "{ name: 'sign-in-pair', value: email + '\\n' + address, limit: 100000, minutes: 15 }",
+    "note": "an account can be guessed from one address"
+  },
+  {
+    "name": "forwarded-address-believed",
+    "file": "server/auth/guard.ts",
+    "from": "forwarded(c.req.header('x-forwarded-for'), config.trustedProxies)",
+    "replacement": "forwarded(c.req.header('x-forwarded-for'), 1)",
+    "note": "a guesser gets a new address with every request"
+  },
+  {
+    "name": "unknown-email-answers-at-once",
+    "file": "server/auth/routes.ts",
+    "from": "const matches = await passwordMatches(password, user?.password_hash ?? null);",
+    "replacement": "const matches = user !== undefined && (await passwordMatches(password, user.password_hash));",
+    "note": "the time an answer takes says whether the email has an account"
+  },
+  {
+    "name": "cookie-readable-by-scripts",
+    "file": "server/auth/sessions.ts",
+    "from": "    httpOnly: true,\n",
+    "replacement": "",
+    "note": "a script on the page can read the session"
+  }
+]

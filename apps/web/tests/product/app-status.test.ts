@@ -3,6 +3,7 @@ import type { SystemDataModel } from '@vibeproductpal/domain';
 import {
   appPreviewUrl,
   checkPlanFor,
+  accessRows,
   dataModelRows,
   describeField,
   isFullStackProduct,
@@ -207,6 +208,42 @@ describe('data model in plain words', () => {
       /^Seats must come before Seats\. Rule message: "Order matters\."$/,
     );
     expect(rows[0]!.description).toBe('A bookable room.');
+  });
+
+  it('says who may do what, in the words of the roles', () => {
+    expect(accessRows(model)).toEqual([]);
+    const [room] = model.entities;
+    const rows = accessRows({
+      entities: [{ ...room!, operations: ['list', 'update'] }],
+      access: {
+        roles: [
+          { name: 'admin', label: 'Administrator' },
+          { name: 'member', label: 'Member' },
+        ],
+        entities: [
+          {
+            entity: room!.name,
+            allow: { list: ['admin', 'member'], update: ['admin', 'member'] },
+            ownRows: { roles: ['member'], operations: ['update'] },
+            guards: [
+              { id: 'g', field: 'state', values: ['closed'], roles: ['admin'], message: 'No.' },
+            ],
+          },
+        ],
+        brainstormRefs: [],
+      },
+    });
+    expect(rows).toEqual([
+      {
+        entity: room!.label,
+        rules: [
+          'May see the list: Administrator, Member.',
+          'May change: Administrator, Member.',
+          'Member: only what they added themselves (update).',
+          'Only Administrator may set state to closed, or change a row that has it.',
+        ],
+      },
+    ]);
   });
 
   it('lists gaps as the reasons they were recorded with', () => {

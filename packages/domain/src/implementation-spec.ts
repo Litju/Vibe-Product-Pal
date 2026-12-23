@@ -240,7 +240,7 @@ const UNSUPPORTED_SIGN_IN: readonly (readonly [RegExp, string])[] = [
 const OWN_ROWS_ASKED =
   /\b(?:only (?:see|view|read|edit|change|delete|access|manage)|(?:see|view|read|edit|change|delete|access|manage)s? only) (?:their|his|her|its|his or her) own\b/iu;
 const RESTRICTED_ROLE_ASKED =
-  /\bonly (?:the |an? )?\w+(?: \w+)? (?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b/iu;
+  /\bonly (?:\w+ ){1,8}(?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b/iu;
 
 /**
  * What a decision asks for that the access contract does not carry. The contract is the only

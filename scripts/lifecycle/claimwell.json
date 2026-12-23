@@ -19,7 +19,11 @@
   ],
   "architecture": {
     "actors": [
-      { "name": "Employee", "summary": "Sends claims.", "traceIds": ["primary-user"] },
+      {
+        "name": "Employee",
+        "summary": "Sends claims.",
+        "traceIds": ["primary-user"]
+      },
       {
         "name": "Finance lead",
         "summary": "Answers and pays claims.",
@@ -72,8 +76,14 @@
       {
         "name": "App calls API",
         "relationshipType": "request",
-        "from": { "kind": "component", "name": "Claimwell app" },
-        "to": { "kind": "component", "name": "Claimwell API" },
+        "from": {
+          "kind": "component",
+          "name": "Claimwell app"
+        },
+        "to": {
+          "kind": "component",
+          "name": "Claimwell API"
+        },
         "description": "Saves and reads claims.",
         "traceIds": ["core-use-cases"]
       }
@@ -104,7 +114,15 @@
           ],
           "operations": ["list", "read", "create", "update", "delete"],
           "invariants": [],
-          "seed": [{ "name": "Travel" }, { "name": "Office", "needs_receipt": false }],
+          "seed": [
+            {
+              "name": "Travel"
+            },
+            {
+              "name": "Office",
+              "needs_receipt": false
+            }
+          ],
           "traceIds": ["core-use-cases"]
         },
         {
@@ -129,8 +147,18 @@
               "min": 0,
               "max": 1000000
             },
-            { "name": "starts_on", "label": "Starts on", "type": "date", "required": true },
-            { "name": "ends_on", "label": "Ends on", "type": "date", "required": true }
+            {
+              "name": "starts_on",
+              "label": "Starts on",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "ends_on",
+              "label": "Ends on",
+              "type": "date",
+              "required": true
+            }
           ],
           "operations": ["list", "read", "create", "update", "delete"],
           "invariants": [
@@ -181,7 +209,12 @@
               "min": 0.01,
               "max": 100000
             },
-            { "name": "spent_on", "label": "Spent on", "type": "date", "required": true },
+            {
+              "name": "spent_on",
+              "label": "Spent on",
+              "type": "date",
+              "required": true
+            },
             {
               "name": "status",
               "label": "Status",
@@ -199,12 +232,30 @@
               "field": "status",
               "initial": "draft",
               "allowed": [
-                { "from": "draft", "to": "sent" },
-                { "from": "sent", "to": "draft" },
-                { "from": "sent", "to": "approved" },
-                { "from": "sent", "to": "rejected" },
-                { "from": "approved", "to": "paid" },
-                { "from": "rejected", "to": "draft" }
+                {
+                  "from": "draft",
+                  "to": "sent"
+                },
+                {
+                  "from": "sent",
+                  "to": "draft"
+                },
+                {
+                  "from": "sent",
+                  "to": "approved"
+                },
+                {
+                  "from": "sent",
+                  "to": "rejected"
+                },
+                {
+                  "from": "approved",
+                  "to": "paid"
+                },
+                {
+                  "from": "rejected",
+                  "to": "draft"
+                }
               ],
               "message": "That status change is not allowed."
             }
@@ -223,9 +274,18 @@
       ],
       "access": {
         "roles": [
-          { "name": "admin", "label": "Administrator" },
-          { "name": "finance", "label": "Finance lead" },
-          { "name": "member", "label": "Employee" }
+          {
+            "name": "admin",
+            "label": "Administrator"
+          },
+          {
+            "name": "finance",
+            "label": "Finance lead"
+          },
+          {
+            "name": "member",
+            "label": "Employee"
+          }
         ],
         "entities": [
           {
@@ -257,7 +317,10 @@
               "update": ["admin", "finance", "member"],
               "delete": ["admin", "member"]
             },
-            "ownRows": { "roles": ["member"], "operations": ["read", "update", "delete"] },
+            "ownRows": {
+              "roles": ["member"],
+              "operations": ["read", "update", "delete"]
+            },
             "guards": [
               {
                 "id": "answer",
@@ -272,5 +335,80 @@
         "traceIds": ["primary-user", "constraints-and-boundaries"]
       }
     }
+  },
+  "change": {
+    "request": "Show how many claims each category has.",
+    "create": {
+      "src/components/CategoryClaimCounts.tsx": "claimwell-change/CategoryClaimCounts.tsx",
+      "tests/claim-counts.test.tsx": "claimwell-change/claim-counts.test.tsx"
+    },
+    "replace": [
+      {
+        "path": "src/screens/Category.tsx",
+        "from": "import { useSearchParam } from '../router';",
+        "to": "import { useSearchParam } from '../router';\nimport { CategoryClaimCounts } from '../components/CategoryClaimCounts';"
+      },
+      {
+        "path": "src/screens/Category.tsx",
+        "from": "        <section className=\"n-categories-form\" data-node=\"categories-form\">",
+        "to": "        <CategoryClaimCounts />\n        <section className=\"n-categories-form\" data-node=\"categories-form\">"
+      }
+    ],
+    "defect": {
+      "path": "src/components/CategoryClaimCounts.tsx",
+      "from": "all.total - rejected.total",
+      "to": "all.total + rejected.total"
+    },
+    "scenario": [
+      {
+        "open": "/auth/sign-up",
+        "see": "Create an organization"
+      },
+      {
+        "form": "sign-up",
+        "fill": {
+          "Organization": "North Office",
+          "Your name": "Ada",
+          "Email": "ada@north.example",
+          "Password": "a long test passphrase"
+        },
+        "see": "Sign out"
+      },
+      {
+        "open": "/categories",
+        "see": "No categories yet|Claims per category"
+      },
+      {
+        "form": "form-categories-form",
+        "fill": {
+          "Name": "Travel"
+        },
+        "see": "Travel: 0"
+      },
+      {
+        "open": "/claims",
+        "see": "Claim"
+      },
+      {
+        "form": "form-claims-form",
+        "fill": {
+          "Title": "Train to Lyon",
+          "Category": "Travel",
+          "Amount": "84.5",
+          "Spent on": "2041-03-11"
+        },
+        "see": "Train to Lyon"
+      },
+      {
+        "open": "/categories",
+        "see": "Travel: 1"
+      }
+    ],
+    "afterRestart": [
+      {
+        "open": "/categories",
+        "see": "Travel: 1"
+      }
+    ]
   }
 }

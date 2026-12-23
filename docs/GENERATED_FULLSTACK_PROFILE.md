@@ -97,18 +97,102 @@ durability for a single-process app. It does not prove production concurrency;
 that is qualified separately by running the same repository with `DATABASE_URL`
 against a disposable PostgreSQL server.
 
-## Not supported: sign-in, roles and tenants
+## Accounts, roles and organizations
 
-This profile generates no authentication, no role checks and no separation between
-users or tenants. It is **not qualified** for any application that needs them, and no
-qualification run may count such an application as a pass.
+Only an app whose data model has an `access` contract gets these. Without one, the generated
+output is byte for byte what it was before the contract existed
+(`packages/domain/tests/fullstack-unchanged.test.ts`), and it has no sign-in: anyone who can
+open the app can read and change everything.
 
-- An accepted decision that asks for sign-in, roles or private data is reported as an
-  `ImplementationGap` that says anyone who can open the app can read and change
-  everything (`asksForAccessControl`). An `Auth` component is reported as well.
-- The generated README says the same, and the server binds `127.0.0.1` by default.
-- Neither reference application asks for access control.
-- In the diagnostic benchmark, VPP-BE-001 and VPP-BE-002 check role enforcement and tenant
-  isolation as a hard gate, and VPP-FULL-001 and VPP-FULL-002 include that backend stage.
-  This profile cannot pass them. VPP-IDEA-001 and VPP-FULL-001 also describe a finance lead
-  who approves expenses, without checking that only the lead can.
+### The contract
+
+`SystemDataModel.access` (`packages/domain/src/system-access.ts`):
+
+- `roles`: 2 to 8, with `admin` and `member`.
+- `entities`: exactly one rule for each entity. `allow` names the roles for every operation the
+  entity declares. `admin` is in every list.
+- `ownRows`: roles that may read, change or delete only rows they created.
+- `guards`: enum values that only some roles may set. A row that holds one is theirs to change or
+  delete, so an approved claim cannot be edited by the person who sent it.
+- `brainstormRefs`: the decisions the rules answer.
+
+The parser refuses rules that reach around each other: a role that must choose a row it cannot
+see, or a cascading delete of rows the role may not delete.
+
+### What is generated
+
+| Part                    | Files                                               |
+| ----------------------- | --------------------------------------------------- |
+| Accounts and sessions   | `server/auth/{routes,sessions,passwords,limits}.ts` |
+| The guard and its rules | `server/auth/{guard,policy}.ts`                     |
+| Settings and tables     | `server/auth/{config,tables}.ts`                    |
+| Screens                 | `src/auth/*`, under the reserved address `/auth/`   |
+
+- `users`, `organizations` and `memberships` are separate tables. A unique constraint on
+  `memberships.user_id` keeps an account in one organization.
+- `POST /api/auth/register` creates organization, administrator, membership and session in one
+  transaction. Everyone else joins with an invitation link that an administrator copies. A link is
+  for one email, expires, can be cancelled and is taken by one conditional `UPDATE`.
+- Every entity table has `organization_id NOT NULL` and `created_by`. Foreign keys, unique rules and
+  the no-overlap check include the organization. A row of another organization answers `404`.
+- `guard.ts` runs before every `/api` route. Only health, OpenAPI, `GET /api/auth/session`,
+  register, sign-in and the two invitation-link routes are public. A route without a line in
+  `policy.ts` is refused, also for an administrator.
+- Changes to members and invitations lock the organization row and read the role again, so two
+  administrators cannot remove each other at once.
+
+Passwords use Node's `scrypt` with N=2^15, r=8, p=3, one of the sets OWASP lists, at 32 MiB for each
+hash and at most two at a time. `crypto.argon2` exists only since Node 24.7 and is not marked stable,
+while the profile promises Node 24. The parameters are stored with each hash.
+
+### More statuses
+
+| Status | `code`                                             | Cause                                      |
+| ------ | -------------------------------------------------- | ------------------------------------------ |
+| 401    | `UNAUTHENTICATED`, `INVALID_CREDENTIALS`           | No session, or a wrong email or password   |
+| 403    | `FORBIDDEN`, `FORBIDDEN_ORIGIN`, `NO_ORGANIZATION` | Role, another site, or a removed member    |
+| 404    | `INVITATION_INVALID`                               | Unknown, used, cancelled and expired links |
+| 415    | `UNSUPPORTED_MEDIA_TYPE`                           | A `POST` or `PATCH` that is not JSON       |
+| 429    | `RATE_LIMITED`                                     | Too many attempts, with `Retry-After`      |
+
+### Cookies, origins and previews
+
+| Variable               | Default  | Meaning                                              |
+| ---------------------- | -------- | ---------------------------------------------------- |
+| `APP_ORIGIN`           | unset    | The one origin that may send changes                 |
+| `TRUSTED_PROXIES`      | `0`      | Proxies believed about `X-Forwarded-For` and `-Host` |
+| `SESSION_COOKIE`       | unset    | `embedded` for an app inside a frame of another site |
+| `SESSION_IDLE_SECONDS` | `28800`  | Idle expiry                                          |
+| `SESSION_MAX_SECONDS`  | `604800` | Absolute expiry                                      |
+| `INVITATION_SECONDS`   | `259200` | Life of an invitation                                |
+
+Every state-changing request must carry an `Origin` that is `APP_ORIGIN` or, when that is unset,
+names the host of the request. `Sec-Fetch-Site`, when sent, must be `same-origin`. A missing `Origin`
+is refused.
+
+- **https**: `__Host-` cookie, `Secure; HttpOnly; SameSite=Strict; Path=/`. Without `APP_ORIGIN`, the
+  `Origin` of the sign-in tells the app that the page is on https. It affects only that person's cookie.
+- **http on your own computer**: the same without `Secure` and the prefix.
+- **A preview in a frame**: the app runs on its own origin inside a page of another site, so browsers
+  withhold a `SameSite=Strict` cookie. `SESSION_COOKIE=embedded` changes it to `SameSite=None; Secure;
+Partitioned`. The browser then keeps one cookie for each embedding site, so a third site that frames
+  the app gets no session. The origin check stays the same: the app's own page is the only same-origin
+  sender. The frame needs `allow-same-origin`; without it the origin is `null` and changes are refused.
+  When a browser drops the cookie, the app says so and asks to be opened in its own tab.
+
+The Vercel Sandbox adapter sets `APP_ORIGIN` to the address of the preview and `SESSION_COOKIE=embedded`.
+The adapters on a computer set neither: a preview on `127.0.0.1` inside a page on `127.0.0.1` works without
+them, because browsers ignore the port when they compare sites. With the page on `localhost` it does not.
+Chrome also accepts the embedded cookie from `http://127.0.0.1`.
+
+### Not supported
+
+Email verification, password recovery by email, OAuth or other outside sign-in, a second factor, one
+account in several organizations, and an audit log. An address is never called verified.
+
+An access gap disappears only when the contract traces to the decision and has the kind of rule it
+asks for. A decision that asks for something in the list above keeps a gap. Whether the roles are the
+ones the decision meant is for the person who approves the rules: the Plan shows them in words.
+
+An existing database does not gain accounts. The generated migration creates everything at once, so an
+app that adds `access` later needs a new database.

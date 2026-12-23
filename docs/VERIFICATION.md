@@ -79,8 +79,28 @@ node scripts/qualify-generated-repository.mjs <folder> \
   overlapping bookings must produce exactly one `201` and three `409`. The
   container is removed in a `finally`, and removal is verified.
 
-When the specification reports that sign-in, roles or private data were asked for, the
-step `supported-scope` fails, because this profile generates none of them.
+When the specification still has an access gap, the step `supported-scope` fails.
+
+## Sign-in, roles and tenants
+
+`scripts/qualify/auth.mjs` checks an app whose data model has an `access` contract. It reads the
+contract from the specification and works out again what each role may do. It exports:
+
+- `runAuthSteps({ ledger, prefix, base, spec, tag, requires })`: visitors, cookies, uniform sign-in
+  errors, session fixation and revocation, forged origins, invitations, members, the last
+  administrator, the limit on guesses, every role with every entity, own rows, guards, and a second
+  organization that tries to reach the first. It signs up about 15 organizations, and the app allows
+  30 from one address in an hour.
+- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation } })`: expiry, and the limits on signing
+  up and on guessing links. It uses the limits up, so give it a server and database of its own, started
+  with those lifetimes in seconds.
+- `signUpClient(base, tag)`: a signed-in client for `runApiSteps` and `checkPersistence`, which take it
+  as `client`. `client.browser.cookies` holds its cookies for a real browser.
+
+`scripts/qualify-generated-repository.mjs` does not call these yet.
+
+`scripts/qualify/mutations/claimwell-auth.json` lists defects for the Claimwell application
+(`scripts/lifecycle/claimwell.json`). One of them, `last-admin-race`, shows only on PostgreSQL.
 
 Every step is a receipt with its command, exit code, duration and status. A step
 whose prerequisite did not pass is `not-run`, never `failed`. The process exits 0
@@ -138,8 +158,8 @@ is stopped and every child process it spawned is awaited before the process ends
 - PGlite is one exclusive connection. A pass proves a single-process app. The
   `--postgres` run is the only evidence for concurrency, and it covers one race
   shape.
-- Authentication, roles and tenancy are not generated. The qualifier does not
-  test them.
+- The sign-in checks compare the time of a wrong password with that of an unknown email only roughly.
+  They run over http, so `Secure` and `__Host-` cookies are not covered by them.
 - The browser checks cover one headless Chrome, three widths, and axe-core's
   serious and critical rules. They do not prove visual design or every accessible
   name.

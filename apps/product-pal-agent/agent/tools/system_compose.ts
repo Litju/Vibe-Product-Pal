@@ -135,6 +135,60 @@ const dataModelEntity = z.object({
   traceIds: trace,
 });
 
+const roleList = z.array(identifier).min(1).max(8);
+
+const dataModelAccess = z.object({
+  roles: z
+    .array(z.object({ name: identifier, label: z.string().min(1).max(60) }))
+    .min(2)
+    .max(8)
+    .describe(
+      'admin and member are required. Add a role only when the brief names one, for example finance.',
+    ),
+  entities: z
+    .array(
+      z.object({
+        entity: identifier.describe('The name of an entity in this model.'),
+        allow: z
+          .partialRecord(z.enum(['list', 'read', 'create', 'update', 'delete']), roleList)
+          .describe(
+            'For each operation the entity has, the roles that may use it. admin is in every list.',
+          ),
+        ownRows: z
+          .object({
+            roles: roleList,
+            operations: z
+              .array(z.enum(['read', 'update', 'delete']))
+              .min(1)
+              .max(3),
+          })
+          .optional()
+          .describe(
+            'These roles may use the operations only on rows they created. read covers lists. Never admin.',
+          ),
+        guards: z
+          .array(
+            z.object({
+              id: identifier,
+              field: identifier.describe('An enum field.'),
+              values: z.array(z.string().min(1).max(64)).min(1).max(32),
+              roles: roleList,
+              message: boundedText.describe('The sentence shown when the rule refuses someone.'),
+            }),
+          )
+          .max(8)
+          .optional()
+          .describe(
+            'Only these roles may set the field to one of these values, and change or delete a row that has one. Use it for approvals. Include admin.',
+          ),
+      }),
+    )
+    .min(1)
+    .max(16)
+    .describe('Exactly one rule for each entity. What no rule allows is refused.'),
+  traceIds: trace,
+});
+
 export default defineTool({
   description:
     'ACTIVE SYSTEM ARCHITECTURE REQUEST: call this tool when the active arena is System and the user asks for an architecture proposal. Derive it from the accepted Brainstorm brief. Elements are referred to by name; VibeProductPal assigns all identifiers. This produces a proposal for the user to inspect and apply — it does not change the project by itself. Compose an architecture that fits THIS product; never reuse a generic template.',
@@ -303,6 +357,11 @@ export default defineTool({
           .max(16)
           .describe(
             'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
+          ),
+        access: dataModelAccess
+          .optional()
+          .describe(
+            'Supply only when the brief asks for sign-in, roles or private data. It generates accounts, sessions, one organization for each customer, invitation links and these rules. It never includes email verification, password recovery, sign-in through another service, a second factor or several organizations for one account.',
           ),
       })
       .optional()

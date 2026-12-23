@@ -7,10 +7,37 @@
  *   runAuthLimitSteps  expiry and exhaustion, against an app started with short lifetimes
  *   signUpClient       an authenticated client with the shape of makeClient in api.mjs
  */
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { counter, Sampler } from './api.mjs';
 
 const PASSWORD = 'qualifier long passphrase';
 const JSON_TYPE = 'application/json';
+
+/** One request on a connection of its own. Unlike fetch, this can send any Host. */
+const exchange = (url, method, headers, payload) =>
+  new Promise((resolve, reject) => {
+    const send = url.startsWith('https:') ? httpsRequest : httpRequest;
+    const fail = (error) =>
+      reject(new Error(`${method} ${url} got no answer: ${error.code ?? error.message}`));
+    const length = payload === undefined ? {} : { 'content-length': Buffer.byteLength(payload) };
+    const request = send(url, { method, headers: { ...headers, ...length }, agent: false });
+    request.setTimeout(30000, () => request.destroy(new Error('it took 30 seconds')));
+    request.on('error', fail);
+    request.on('response', (response) => {
+      const parts = [];
+      response.on('data', (part) => parts.push(part));
+      response.on('error', fail);
+      response.on('end', () =>
+        resolve({
+          status: response.statusCode,
+          headers: response.headers,
+          text: Buffer.concat(parts).toString('utf8'),
+        }),
+      );
+    });
+    request.end(payload);
+  });
 
 /** One browser: it keeps cookies, and sends Origin and Fetch Metadata the way a page of the app does. */
 export class Browser {
@@ -35,14 +62,8 @@ export class Browser {
     for (const [name, value] of Object.entries(headers))
       if (value === null) delete sent[name];
       else sent[name] = value;
-    const response = await fetch(this.base + path, {
-      method,
-      headers: sent,
-      body: payload,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30000),
-    });
-    this.setCookies = response.headers.getSetCookie();
+    const response = await exchange(this.base + path, method, sent, payload);
+    this.setCookies = response.headers['set-cookie'] ?? [];
     for (const line of this.setCookies) {
       const [pair, ...attributes] = line.split(';').map((part) => part.trim());
       const at = pair.indexOf('=');
@@ -52,7 +73,7 @@ export class Browser {
         this.cookies.delete(name);
       else this.cookies.set(name, value);
     }
-    const text = await response.text();
+    const { text } = response;
     let json;
     try {
       json = text === '' ? undefined : JSON.parse(text);
@@ -63,7 +84,7 @@ export class Browser {
       status: response.status,
       text,
       json,
-      type: response.headers.get('content-type') ?? '',
+      type: response.headers['content-type'] ?? '',
       headers: response.headers,
     };
   }
@@ -187,8 +208,6 @@ const harmlessPatch = (entity) => {
     : { [unique.name]: 'Changed by the qualifier'.slice(0, unique.maxLength ?? 60) };
 };
 
-const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-
 export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }) => {
   const { entities, access } = spec.dataModel;
   const id = (name) => `${prefix}:auth:${name}`;
@@ -295,7 +314,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
   await step('uniform-sign-in', async (c) => {
     const known = { times: [], reply: null };
     const unknown = { times: [], reply: null };
-    for (let round = 0; round < 5; round += 1)
+    for (let round = 0; round < 7; round += 1)
       for (const [side, name] of [
         [known, adminName],
         [unknown, fresh('nobody')],
@@ -307,7 +326,10 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     refused(c, known.reply, 401, 'a wrong password');
     c.equal(unknown.reply.status, 401, 'an unknown email');
     c.equal(unknown.reply.json, known.reply.json, 'both answers must be the same');
-    const [slow, fast] = [median(known.times), median(unknown.times)].sort((a, b) => b - a);
+    // The quickest answer of each kind: a busy computer slows some answers, but speeds none up.
+    const [fast, slow] = [Math.min(...known.times), Math.min(...unknown.times)].sort(
+      (a, b) => a - b,
+    );
     c.check(
       slow - fast < Math.max(25, slow * 0.5),
       `the time gives the account away: ${Math.round(slow)} ms against ${Math.round(fast)} ms`,
@@ -400,7 +422,14 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
       ['another site, old browser', { origin: 'https://evil.example', 'sec-fetch-site': null }],
       ['a sandboxed frame', { origin: 'null', 'sec-fetch-site': null }],
       ['no origin', { origin: null, 'sec-fetch-site': null }],
-      ['a longer host', { origin: `${base}.evil.example`, 'sec-fetch-site': null }],
+      [
+        'a longer host',
+        {
+          host: 'app.example',
+          origin: `${host.protocol}//app.example.evil.example`,
+          'sec-fetch-site': null,
+        },
+      ],
       ['another port', { origin: `${host.protocol}//${host.hostname}:1`, 'sec-fetch-site': null }],
       ['a sibling site', { 'sec-fetch-site': 'same-site' }],
       ['cross-site metadata', { 'sec-fetch-site': 'cross-site' }],
@@ -584,7 +613,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     const limited = guesses.filter(({ status }) => status === 429);
     c.check(tried <= 15, `${tried} of 30 guesses at once were tried`);
     c.equal(tried + limited.length, guesses.length, 'the others must be refused as too many');
-    c.check(Number(limited[0]?.headers.get('retry-after')) > 0, 'Retry-After must say how long');
+    c.check(Number(limited[0]?.headers['retry-after']) > 0, 'Retry-After must say how long');
     c.equal((await signIn(base, name)).reply.status, 429, 'the right password is refused as well');
     c.equal((await signIn(base, adminName)).reply.status, 200, 'another account is not affected');
     const missing = fresh('missing');
