@@ -9,7 +9,7 @@ const trace = z
   .max(32)
   .optional()
   .describe(
-    'REQUIRED on actors, capabilities, components and responsibilities. Ids of accepted Brainstorm decisions this element answers to, taken from the accepted brief — for example product-direction, primary-user, problem, core-use-cases, constraints-and-boundaries. Only ids the accepted snapshot actually contains are allowed; a proposal where nothing traces back is rejected.',
+    'REQUIRED on actors, capabilities, components and responsibilities. Ids of accepted Brainstorm decisions this element answers to, taken from the accepted brief — for example req-001, problem or constraints-and-boundaries. When the brief has req- ids, trace each one from every part and entity that fulfils it, so a later change to it finds them. Only ids the accepted snapshot actually contains are allowed; a proposal where nothing traces back is rejected.',
   );
 
 const endpoint = z.object({

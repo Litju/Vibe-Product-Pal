@@ -1,4 +1,6 @@
 import { type NextRequest } from 'next/server';
+import { parseDiscoveryRequest } from '@vibeproductpal/application';
+import { BRIEF_LINE_IDS } from '@vibeproductpal/domain';
 import {
   badRequest,
   commandContextFor,
@@ -17,16 +19,7 @@ import { openWebProject, semanticApplicationService } from '../../../../../../sr
 
 export const runtime = 'nodejs';
 
-const fields = new Set([
-  'product-direction',
-  'primary-user',
-  'problem',
-  'value-proposition',
-  'core-use-cases',
-  'constraints-and-boundaries',
-  'success-signals',
-  'open-decisions',
-]);
+const fields = new Set<string>(BRIEF_LINE_IDS);
 
 export async function POST(
   request: NextRequest,
@@ -41,6 +34,24 @@ export async function POST(
   if (body === null) return badRequest('A JSON Brainstorm command is required.');
   const invalidRevision = invalidExpectedWorkingRevision(body);
   if (invalidRevision !== null) return invalidRevision;
+  if (body.action === 'discovery') {
+    const request = parseDiscoveryRequest({ add: body.add, change: body.change });
+    if (!request.ok) return badRequest(request.message);
+    try {
+      const record = await openWebProject(projectId);
+      return mutationResponse(
+        await semanticApplicationService.recordDiscovery({
+          ...commandContextFor(record, 'Brainstorm', body, `web-discovery-${Date.now()}`),
+          arena: 'Brainstorm',
+          actor: 'person',
+          request: request.value,
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Brainstorm command failed.';
+      return serviceFailure(message, /REPOSITORY|STORAGE|DATABASE/iu.test(message) ? 503 : 500);
+    }
+  }
   const field = requiredString(body, 'field');
   const value = typeof body.value === 'string' || Array.isArray(body.value) ? body.value : null;
   if (field === null || !fields.has(field) || value === null)

@@ -1,0 +1,708 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { NextRequest } from 'next/server';
+import { currentAcceptedSnapshot, parseSystemPayload, type Arena } from '@vibeproductpal/domain';
+import { POST as brainstormCommand } from '../app/api/projects/[projectId]/commands/brainstorm/route';
+import { POST as checkpoint } from '../app/api/projects/[projectId]/checkpoints/route';
+import {
+  bindEveSession,
+  canonicalProjectService,
+  finishProductPalTurn,
+  openWebProject,
+  productPalMemory,
+  resetEveBindings,
+  resetWebDevelopmentState,
+} from '../src/server/services';
+import { executeBoundTool } from '../src/server/eve-tools';
+
+/**
+ * Whole discovery conversations, driven through the same tool gateway Product Pal calls. The
+ * model's side is scripted, so these prove what the product does with each call. Whether the
+ * model makes good calls is another question, and only a live run answers it.
+ */
+const originalEnvironment = { ...process.env };
+beforeEach(() => {
+  process.env.VPP_TOOL_CALLBACK_TOKEN = 'callback-test-token';
+  resetWebDevelopmentState();
+});
+afterEach(() => {
+  process.env = { ...originalEnvironment };
+  resetEveBindings();
+});
+
+interface ToolAnswer {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+  readonly data?: {
+    readonly items?: readonly { readonly id: string; readonly standing: string }[];
+    readonly notes?: readonly string[];
+    readonly readiness?: {
+      readonly ready: boolean;
+      readonly mustSettle: readonly string[];
+      readonly weak: readonly string[];
+    };
+    readonly artifact?: Record<string, never>;
+    readonly proposal?: { readonly id: string };
+    readonly canonicalRevision?: number;
+  };
+}
+
+const conversation = (projectId: string) => {
+  const sessionId = `eve-${projectId}`;
+  let count = 0;
+  let calls = 0;
+  let messageId = '';
+  const append = async (actor: 'user' | 'product-pal', turnId: string, content: string) => {
+    const saved = await canonicalProjectService.updateProductPal(
+      projectId,
+      (current) =>
+        productPalMemory.appendTurn(current, {
+          turnId,
+          projectId,
+          arena: 'brainstorm',
+          actor,
+          content,
+          status: 'completed',
+        }).persistence,
+    );
+    if (!saved.ok) throw new Error(saved.error.message);
+  };
+  return {
+    person: async (text: string, arena: Arena = 'Brainstorm') => {
+      await openWebProject(projectId);
+      messageId = `message-${(count += 1)}`;
+      await append('user', messageId, text);
+      const { project } = await openWebProject(projectId);
+      await bindEveSession(sessionId, {
+        projectId,
+        principalSubject: 'gate3-local',
+        arena,
+        expectedWorkingRevision: project.arenas[arena].workingRevision,
+        messageId,
+        boundAt: '2026-12-23T10:00:00.000Z',
+      });
+    },
+    pal: async (text: string) => {
+      await append('product-pal', `pal-${messageId}`, text);
+      await finishProductPalTurn(projectId, messageId, 'completed', 'gate3-local');
+    },
+    tool: async (toolName: string, input: unknown): Promise<ToolAnswer> => {
+      const response = await executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer callback-test-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            eveSessionId: sessionId,
+            callId: `call-${(calls += 1)}`,
+            toolName,
+            input,
+          }),
+        }),
+      );
+      return (await response.json()) as ToolAnswer;
+    },
+    plan: async () => (await openWebProject(projectId)).project.arenas.Brainstorm.workingState!,
+    project: async () => (await openWebProject(projectId)).project,
+  };
+};
+type Conversation = ReturnType<typeof conversation>;
+
+const itemsOf = async (talk: Conversation) =>
+  (
+    (await talk.plan()).payload as unknown as {
+      discovery: {
+        items: {
+          id: string;
+          version: number;
+          content: { text: string; scope?: string };
+          stamp: { authority: string; quote?: string; why: string };
+          history: { content: { text: string; scope?: string } }[];
+          retired?: { why: string };
+        }[];
+      };
+    }
+  ).discovery.items;
+const itemOf = async (talk: Conversation, id: string) => {
+  const found = (await itemsOf(talk)).find((item) => item.id === id);
+  if (found === undefined) throw new Error(`no ${id}`);
+  return found;
+};
+const succeed = (answer: ToolAnswer): NonNullable<ToolAnswer['data']> => {
+  if (!answer.ok) throw new Error(answer.message);
+  return answer.data ?? {};
+};
+
+const lending = {
+  items: [
+    {
+      kind: 'person',
+      key: 'volunteer',
+      text: 'Desk volunteers',
+      said: 'three volunteers run the desk',
+    },
+    {
+      kind: 'need',
+      key: 'who-has-it',
+      text: 'Know who has each tool',
+      said: 'nobody knows who has what tool',
+      links: ['volunteer'],
+    },
+    {
+      kind: 'requirement',
+      key: 'lend',
+      text: 'Record who borrows a tool',
+      priority: 'must',
+      links: ['who-has-it'],
+      said: 'write down who borrows a tool',
+      criteria: ['Given a free tool, when it is lent, then the list names the borrower'],
+    },
+  ],
+};
+const firstMessage =
+  'I help with a tool library: three volunteers run the desk and nobody knows who has what tool. We want to write down who borrows a tool.';
+
+describe('an ambiguous idea', () => {
+  it('keeps the person apart from the guesses, and offers alternatives until one is chosen', async () => {
+    const talk = conversation('discovery-ambiguous');
+    await talk.person('I want an app for my neighbourhood');
+    const first = succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          { kind: 'person', text: 'Neighbours', said: 'an app for my neighbourhood' },
+          {
+            kind: 'requirement',
+            text: 'Members pay a yearly fee',
+            said: 'members should pay a fee every year',
+          },
+          { kind: 'concept', text: 'A noticeboard', tradeoff: 'Nobody has to answer it' },
+          { kind: 'concept', text: 'A shared tool shed', tradeoff: 'Someone runs a desk' },
+          { kind: 'question', text: 'What goes wrong today?', reason: 'It decides what to build' },
+        ],
+      }),
+    );
+    expect(first.items?.map(({ id, standing }) => [id, standing])).toEqual([
+      ['person-001', 'the person said so'],
+      ['req-001', 'your proposal, not confirmed'],
+      ['concept-001', 'your proposal, not confirmed'],
+      ['concept-002', 'your proposal, not confirmed'],
+      ['question-001', 'your proposal, not confirmed'],
+    ]);
+    // The invented quote is caught and said out loud.
+    expect(first.notes?.join(' ')).toContain('is not something the person wrote');
+    await talk.pal('Would a noticeboard help, or a shared tool shed? What goes wrong today?');
+
+    await talk.person('The shared tool shed. A noticeboard is what we have and nobody reads it.');
+    succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [
+          {
+            id: 'concept-002',
+            action: 'revise',
+            status: 'chosen',
+            reason: 'It solves the real problem',
+            said: 'The shared tool shed',
+          },
+          {
+            id: 'concept-001',
+            action: 'revise',
+            status: 'rejected',
+            reason: 'They have one and nobody reads it',
+            said: 'nobody reads it',
+          },
+          { id: 'req-001', action: 'remove', why: 'Nobody asked for fees' },
+        ],
+      }),
+    );
+    expect(await itemOf(talk, 'concept-001')).toMatchObject({
+      version: 2,
+      stamp: { authority: 'user', quote: 'nobody reads it' },
+    });
+    expect((await itemOf(talk, 'req-001')).retired?.why).toBe('Nobody asked for fees');
+
+    // Nothing to build yet, so the plan cannot be built on, and the answer says what is missing.
+    const early = await talk.tool('navigate_arena', { target: 'System' });
+    expect(early).toMatchObject({
+      ok: false,
+      code: 'PLAN_NOT_READY',
+      message: expect.stringContaining('Nothing is in the first version yet'),
+    });
+  });
+
+  it('answers a wrong call with everything that is wrong and what to do', async () => {
+    const talk = conversation('discovery-errors');
+    await talk.person(firstMessage);
+    const answer = await talk.tool('brainstorm_record', {
+      items: [
+        { kind: 'requirement', text: 'Lend tools', links: ['nobody'] },
+        { kind: 'question', text: 'How long?', links: ['nothing'], criteria: ['x'] },
+      ],
+    });
+    expect(answer.ok).toBe(false);
+    expect(answer.message).toContain('Nothing was saved');
+    expect(answer.message).toContain('"nobody" in the links of "Lend tools"');
+    expect(answer.message).toContain('"nothing" in the links of "How long?"');
+    expect(answer.message).toContain('Only a requirement has criteria');
+    expect(await talk.tool('brainstorm_record', { items: [{ text: 'x' }] })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('needs a "text" and a "kind"'),
+    });
+    expect(
+      await talk.tool('brainstorm_revise', { changes: [{ id: 'req-009', action: 'remove' }] }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('There is no item "req-009"') });
+  });
+});
+
+describe('a contradiction half way', () => {
+  it('stops the plan until the person says which side wins', async () => {
+    const talk = conversation('discovery-contradiction');
+    await talk.person(firstMessage);
+    succeed(await talk.tool('brainstorm_record', lending));
+    await talk.pal('I kept that. Who may see the list?');
+
+    await talk.person(
+      'No accounts, everyone shares one phone. And each volunteer keeps private notes.',
+    );
+    const found = succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          {
+            kind: 'requirement',
+            key: 'shared',
+            text: 'No accounts: one shared phone',
+            said: 'No accounts, everyone shares one phone',
+          },
+          {
+            kind: 'requirement',
+            key: 'private',
+            text: 'Private notes for each volunteer',
+            said: 'each volunteer keeps private notes',
+          },
+          {
+            kind: 'contradiction',
+            text: 'Notes cannot be private on a phone everyone shares without accounts',
+            links: ['shared', 'private'],
+          },
+        ],
+      }),
+    );
+    expect(found.readiness).toMatchObject({
+      ready: false,
+      mustSettle: [expect.stringContaining('conflict-001')],
+    });
+    // Product Pal cannot settle it alone, nor quietly drop one side.
+    const alone = await talk.tool('brainstorm_revise', {
+      changes: [
+        { id: 'conflict-001', action: 'resolve', resolution: 'Notes are shared' },
+        { id: 'req-003', action: 'remove', why: 'Conflicts' },
+      ],
+    });
+    expect(alone.message).toContain('Only the person can settle conflict-001');
+    expect(alone.message).toContain('The person said req-003');
+    expect(await talk.tool('navigate_arena', { target: 'System' })).toMatchObject({
+      ok: false,
+      code: 'PLAN_NOT_READY',
+    });
+    await talk.pal('Private notes need accounts. Shared notes, or accounts?');
+
+    await talk.person('Then the notes are shared, forget private ones');
+    const settled = succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [
+          {
+            id: 'conflict-001',
+            action: 'resolve',
+            resolution: 'Notes are shared, no accounts',
+            said: 'the notes are shared',
+          },
+          {
+            id: 'req-003',
+            action: 'remove',
+            why: 'Private notes would need accounts',
+            said: 'forget private ones',
+          },
+        ],
+      }),
+    );
+    expect(settled.readiness?.ready).toBe(true);
+    // Both sides of the argument are still on record.
+    expect(await itemOf(talk, 'req-003')).toMatchObject({
+      content: { text: 'Private notes for each volunteer' },
+      retired: { why: 'Private notes would need accounts' },
+    });
+    expect(succeed(await talk.tool('navigate_arena', { target: 'System' }))).toMatchObject({
+      actualArena: 'System',
+    });
+  });
+});
+
+describe('a smaller first version', () => {
+  it('moves requirements out without losing them, and Structure never sees them as work', async () => {
+    const talk = conversation('discovery-scope');
+    await talk.person(`${firstMessage} Also reminders by text message and a yearly report.`);
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          ...lending.items,
+          {
+            kind: 'requirement',
+            text: 'Send reminders by text message',
+            said: 'reminders by text message',
+          },
+          { kind: 'requirement', text: 'Yearly report', said: 'a yearly report' },
+        ],
+      }),
+    );
+    await talk.pal('I would start with lending. Reminders later, and no report?');
+
+    await talk.person('Yes, reminders later. Drop the report from this for good.');
+    succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [
+          {
+            id: 'req-002',
+            action: 'revise',
+            scope: 'later',
+            why: 'Lending comes first',
+            said: 'reminders later',
+          },
+          { id: 'req-003', action: 'revise', scope: 'out', said: 'Drop the report' },
+        ],
+      }),
+    );
+    expect(await itemOf(talk, 'req-002')).toMatchObject({
+      version: 2,
+      history: [{ content: { scope: 'mvp' } }],
+    });
+    succeed(await talk.tool('navigate_arena', { target: 'System' }));
+    const system = parseSystemPayload((await talk.project()).arenas.System.workingState?.payload);
+    if (!system.ok) throw new Error(system.error.message);
+    const { acceptedDecisions, deferredRequirements } = system.value.brainstormAuthority;
+    expect(acceptedDecisions.map(({ id }) => id)).toEqual(['req-001']);
+    expect(deferredRequirements).toEqual([
+      { id: 'req-002', version: 2, text: 'Send reminders by text message', scope: 'later' },
+      { id: 'req-003', version: 2, text: 'Yearly report', scope: 'out' },
+    ]);
+  });
+});
+
+const architecture = {
+  actors: [{ name: 'Volunteer', summary: 'Runs the desk.', traceIds: ['req-001'] }],
+  components: [
+    { name: 'Lending', boundary: 'Lends tools.', kind: 'API', traceIds: ['req-001'] },
+    { name: 'Catalogue', boundary: 'Lists tools.', kind: 'API', traceIds: ['req-002'] },
+  ],
+};
+
+describe('a requirement revised after Structure was accepted', () => {
+  it('keeps the id, marks only the parts that trace it, and lets each one be cleared', async () => {
+    const talk = conversation('discovery-revised');
+    await talk.person(`${firstMessage} And a list of all tools.`);
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          ...lending.items,
+          { kind: 'requirement', text: 'List of all tools', said: 'a list of all tools' },
+        ],
+      }),
+    );
+    succeed(await talk.tool('navigate_arena', { target: 'System' }));
+    const proposed = succeed(await talk.tool('system_compose', architecture));
+    await talk.pal('Here is a structure.');
+    await talk.person('Yes, apply it and go to the design', 'System');
+    succeed(await talk.tool('system_apply', { proposalId: proposed.proposal!.id }));
+    succeed(await talk.tool('navigate_arena', { target: 'Design' }));
+    await talk.pal('Done.');
+    const before = await talk.project();
+    expect(currentAcceptedSnapshot(before, 'System')).not.toBeNull();
+
+    await talk.person(
+      'One change: we write down who borrows a tool and for at most 14 days',
+      'Design',
+    );
+    const { canonicalRevision } = succeed(
+      await talk.tool('inspect_workspace', { arena: 'Brainstorm' }),
+    );
+    succeed(await talk.tool('reopen_brainstorm', { expectedCanonicalRevision: canonicalRevision }));
+    succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [
+          {
+            id: 'req-001',
+            action: 'revise',
+            text: 'Record who borrows a tool, for at most 14 days',
+            why: 'Loans need an end',
+            said: 'for at most 14 days',
+          },
+        ],
+      }),
+    );
+    expect(await itemOf(talk, 'req-001')).toMatchObject({
+      version: 2,
+      stamp: { authority: 'user', why: 'Loans need an end' },
+      history: [{ content: { text: 'Record who borrows a tool' } }],
+    });
+    succeed(await talk.tool('navigate_arena', { target: 'System' }));
+    const seen = succeed(await talk.tool('inspect_workspace', { arena: 'System' })) as unknown as {
+      artifact: { staleParts: { partId: string; partName: string; change: string }[] };
+    };
+    expect(seen.artifact.staleParts.map(({ partName, change }) => [partName, change])).toEqual([
+      ['Volunteer', 'revised'],
+      ['Lending', 'revised'],
+    ]);
+    const idOf = (name: string) =>
+      seen.artifact.staleParts.find(({ partName }) => partName === name)!.partId;
+    succeed(await talk.tool('system_review', { partIds: [idOf('Volunteer')] }));
+    succeed(
+      await talk.tool('system_patch', {
+        targetId: idOf('Lending'),
+        changes: { responsibility: 'Lends tools for at most 14 days.' },
+      }),
+    );
+    const system = (await talk.project()).arenas.System.workingState?.payload;
+    expect(system).not.toHaveProperty('staleParts');
+    expect(await talk.tool('system_review', { partIds: ['nothing'] })).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('not waiting for a second look'),
+    });
+  });
+});
+
+describe('a person who does not know', () => {
+  it('goes on with an assumption that never turns into something they said', async () => {
+    const talk = conversation('discovery-unknown');
+    await talk.person(firstMessage);
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          ...lending.items,
+          {
+            kind: 'question',
+            text: 'How long may a tool be out?',
+            reason: 'Decides when it is late',
+            links: ['lend'],
+          },
+        ],
+      }),
+    );
+    await talk.pal('How long may a tool be out?');
+
+    await talk.person("I don't know, honestly");
+    const pushed = await talk.tool('brainstorm_revise', {
+      changes: [
+        { id: 'question-001', action: 'resolve', resolution: '14 days', said: "I don't know" },
+      ],
+    });
+    expect(pushed).toMatchObject({
+      ok: false,
+      message: expect.stringContaining(
+        'Leave it open and add an assumption that links question-001',
+      ),
+    });
+    const assumed = succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          {
+            kind: 'assumption',
+            text: 'A loan lasts 14 days',
+            links: ['question-001', 'req-001'],
+            said: "I don't know",
+          },
+        ],
+      }),
+    );
+    expect(assumed.items).toMatchObject([
+      { id: 'assumption-001', standing: 'assumed, nobody knows' },
+    ]);
+    expect(assumed.readiness?.ready).toBe(true);
+    expect(assumed.readiness?.weak.join(' ')).toContain('rests on something nobody has confirmed');
+    // Confirming needs an answer that comes after the proposal.
+    expect(
+      await talk.tool('brainstorm_revise', {
+        changes: [{ id: 'assumption-001', action: 'confirm', said: "I don't know, honestly" }],
+      }),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('has not seen assumption-001') });
+
+    // Four of the eight lines stay empty, and the plan is still usable.
+    succeed(
+      await talk.tool('brainstorm_update', {
+        changes: {
+          productDirection: 'A tool library desk',
+          problem: 'Nobody knows who has what tool',
+          successCriteria: 'Ninety percent retention',
+        },
+        suggested: ['successCriteria'],
+      }),
+    );
+    const { decisions } = (await talk.plan()).payload as unknown as {
+      decisions: { id: string; status: string }[];
+    };
+    expect(decisions.find(({ id }) => id === 'problem')?.status).toBe('Confirmed');
+    expect(decisions.find(({ id }) => id === 'success-signals')?.status).toBe('Proposed');
+    succeed(await talk.tool('navigate_arena', { target: 'System' }));
+    const system = parseSystemPayload((await talk.project()).arenas.System.workingState?.payload);
+    if (!system.ok) throw new Error(system.error.message);
+    expect(system.value.unresolvedItems.map(({ summary }) => summary)).toEqual([
+      'How long may a tool be out?',
+      'Assumed, not confirmed: A loan lasts 14 days',
+    ]);
+    expect(system.value.brainstormAuthority.acceptedDecisions.map(({ id }) => id)).not.toContain(
+      'success-signals',
+    );
+  });
+
+  it('confirms a proposal once the person agrees to it, and not before', async () => {
+    const talk = conversation('discovery-confirm');
+    await talk.person(firstMessage);
+    succeed(
+      await talk.tool('brainstorm_update', {
+        changes: { valueProposition: 'Peace of mind at a glance' },
+      }),
+    );
+    const status = async () =>
+      (
+        (await talk.plan()).payload as unknown as {
+          decisions: { id: string; status: string }[];
+        }
+      ).decisions.find(({ id }) => id === 'value-proposition')?.status;
+    // Nothing the person wrote says anything like it, so it is not theirs.
+    expect(await status()).toBe('Proposed');
+    await talk.pal('The value would be: peace of mind at a glance. Is that right?');
+
+    await talk.person('Hmm, let me think');
+    expect(
+      (
+        await talk.tool('brainstorm_revise', {
+          changes: [{ id: 'valueProposition', action: 'confirm', said: 'yes, that is right' }],
+        })
+      ).message,
+    ).toContain('exact words of agreement from their latest message');
+    await talk.pal('Take your time.');
+    await talk.person('Yes, that is right');
+    succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [{ id: 'valueProposition', action: 'confirm', said: 'Yes, that is right' }],
+      }),
+    );
+    expect(await status()).toBe('Confirmed');
+  });
+
+  it('takes a yes to a drafted plan as agreement to what the draft said, and no more', async () => {
+    const talk = conversation('discovery-draft');
+    await talk.person('Something for lending tools');
+    await talk.pal('Draft: volunteers see overdue tools in red. Shall I write that down?');
+    await talk.person('Yes, that is right. Please write all of that into the plan.');
+    const { items } = succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          { kind: 'requirement', text: 'Volunteers see overdue tools in red' },
+          { kind: 'requirement', text: 'Borrowers pay a deposit by card' },
+        ],
+      }),
+    );
+    expect(items?.map(({ standing }) => standing)).toEqual([
+      'the person said so',
+      'your proposal, not confirmed',
+    ]);
+  });
+});
+
+describe('the person editing the plan directly', () => {
+  const send = (projectId: string, body: object) =>
+    brainstormCommand(
+      new NextRequest(`http://localhost/api/projects/${projectId}/commands/brainstorm`, {
+        method: 'POST',
+        headers: { 'x-vpp-dev-identity': 'gate3-local', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ projectId }) },
+    );
+
+  it('needs no proof, and a removed id is not reused after the plan is rolled back', async () => {
+    const projectId = 'discovery-manual';
+    const talk = conversation(projectId);
+    await openWebProject(projectId);
+    const added = await send(projectId, {
+      action: 'discovery',
+      add: [{ kind: 'requirement', text: 'Lend tools', criteria: ['It is on the list'] }],
+    });
+    expect(added.status).toBe(200);
+    expect(await itemOf(talk, 'req-001')).toMatchObject({ stamp: { authority: 'user' } });
+    const save = async () =>
+      checkpoint(
+        new NextRequest(`http://localhost/api/projects/${projectId}/checkpoints`, {
+          method: 'POST',
+          headers: { 'x-vpp-dev-identity': 'gate3-local', 'content-type': 'application/json' },
+          body: JSON.stringify({
+            arena: 'Brainstorm',
+            expectedWorkingRevision: (await talk.project()).arenas.Brainstorm.workingRevision,
+          }),
+        }),
+        { params: Promise.resolve({ projectId }) },
+      );
+    expect((await save()).status).toBe(200);
+
+    // Something put the working plan back to before the requirement existed.
+    const record = await openWebProject(projectId);
+    const { Brainstorm } = record.project.arenas;
+    const { discovery: _gone, ...earlier } = Brainstorm.workingState!.payload as Record<
+      string,
+      never
+    >;
+    void _gone;
+    const { commitArenaProject } = await import('../src/server/arena-transitions');
+    const rolledBack = await commitArenaProject(
+      record,
+      {
+        ...record.project,
+        revision: record.project.revision + 1,
+        arenas: {
+          ...record.project.arenas,
+          Brainstorm: {
+            ...Brainstorm,
+            workingRevision: Brainstorm.workingRevision + 1,
+            workingState: {
+              ...Brainstorm.workingState!,
+              revision: Brainstorm.workingRevision + 1,
+              payload: earlier,
+            },
+          },
+        },
+      },
+      record.history,
+    );
+    expect(rolledBack.ok).toBe(true);
+    await send(projectId, { action: 'discovery', add: [{ kind: 'requirement', text: 'Sell' }] });
+    expect((await itemsOf(talk)).map(({ id }) => id)).toEqual(['req-002']);
+  });
+
+  it('refuses to save a plan that contradicts itself', async () => {
+    const projectId = 'discovery-manual-conflict';
+    const talk = conversation(projectId);
+    await openWebProject(projectId);
+    await send(projectId, {
+      action: 'discovery',
+      add: [
+        { kind: 'requirement', key: 'a', text: 'Everything is public' },
+        { kind: 'requirement', key: 'b', text: 'Phone numbers stay private' },
+        { kind: 'contradiction', text: 'Public or private?', links: ['a', 'b'] },
+      ],
+    });
+    const response = await checkpoint(
+      new NextRequest(`http://localhost/api/projects/${projectId}/checkpoints`, {
+        method: 'POST',
+        headers: { 'x-vpp-dev-identity': 'gate3-local', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          arena: 'Brainstorm',
+          expectedWorkingRevision: (await talk.project()).arenas.Brainstorm.workingRevision,
+        }),
+      }),
+      { params: Promise.resolve({ projectId }) },
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatchObject({ code: 'PLAN_NOT_READY' });
+    expect((await talk.project()).arenas.Brainstorm.acceptedSnapshots).toHaveLength(0);
+  });
+});
