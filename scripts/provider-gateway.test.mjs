@@ -198,3 +198,33 @@ test('the credential is forwarded and never written down', async () => {
   assert.equal(walk(directory).join('\n').includes('very-secret-credential'), false);
   assert.equal(readLedger(directory).used, 1);
 });
+
+test('each task has its own hard limit, and nothing is sent between tasks', async () => {
+  const gateway = await open({ limit: 10, perTask: true });
+  assert.equal((await (await ask(gateway, 'early')).json()).error.code, 'NO_ACTIVE_TASK');
+  gateway.beginTask('T1', 2);
+  const replies = await Promise.all(['a', 'b', 'c', 'd'].map((input) => ask(gateway, input)));
+  assert.equal(replies.filter(({ status }) => status === 200).length, 2);
+  assert.deepEqual(await gateway.endTask(), {
+    label: 'T1',
+    limit: 2,
+    used: 2,
+    refused: 2,
+    outcomes: { answered: 2 },
+  });
+  assert.equal((await ask(gateway, 'late')).status, 403);
+  gateway.beginTask('T2', 1);
+  assert.equal((await ask(gateway, 'e')).status, 200);
+  assert.equal(received.length, 3);
+});
+
+test('ending a task stops the request it left open', async () => {
+  answer = () => undefined;
+  const gateway = await open({ limit: 10, perTask: true });
+  gateway.beginTask('T1', 5);
+  const pending = ask(gateway, 'long').catch(() => null);
+  while (received.length === 0) await new Promise((done) => setTimeout(done, 5));
+  const use = await gateway.endTask();
+  await pending;
+  assert.deepEqual(use.outcomes, { 'task-ended': 1 });
+});

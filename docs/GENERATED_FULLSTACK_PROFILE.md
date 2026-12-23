@@ -107,5 +107,8 @@ qualification run may count such an application as a pass.
   `ImplementationGap` that says anyone who can open the app can read and change
   everything (`asksForAccessControl`). An `Auth` component is reported as well.
 - The generated README says the same, and the server binds `127.0.0.1` by default.
-- None of the 12 diagnostic benchmark tasks, and neither reference application, asks for
-  access control. The benchmark therefore says nothing about it.
+- Neither reference application asks for access control.
+- In the diagnostic benchmark, VPP-BE-001 and VPP-BE-002 check role enforcement and tenant
+  isolation as a hard gate, and VPP-FULL-001 and VPP-FULL-002 include that backend stage.
+  This profile cannot pass them. VPP-IDEA-001 and VPP-FULL-001 also describe a finance lead
+  who approves expenses, without checking that only the lead can.

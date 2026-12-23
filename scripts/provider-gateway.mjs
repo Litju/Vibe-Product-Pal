@@ -39,6 +39,7 @@ export const OUTCOMES = Object.freeze([
   'provider-timeout',
   'connection-lost',
   'client-closed',
+  'task-ended',
   'run-cancelled',
 ]);
 
@@ -93,6 +94,7 @@ export const startProviderGateway = async ({
   model,
   upstream,
   requestTimeoutMs = 110_000,
+  perTask = false,
 }) => {
   if (!Number.isInteger(limit) || limit < 1) throw new Error('GATEWAY_LIMIT_INVALID');
   for (const part of ['slots', 'done', 'answers'])
@@ -123,6 +125,8 @@ export const startProviderGateway = async ({
   const inFlight = new Map();
   const controllers = new Set();
   let cancelled = null;
+  // With `perTask`, requests are allowed only inside a task, up to that task's own limit.
+  let task = null;
   const secret = randomBytes(24).toString('base64url');
   const prefix = `/${secret}`;
 
@@ -152,6 +156,7 @@ export const startProviderGateway = async ({
       controller.abort();
     };
     controller.cancelRun = () => abort('run-cancelled');
+    controller.endTask = () => abort('task-ended');
     const timer = setTimeout(() => abort('provider-timeout'), requestTimeoutMs);
     response.once('close', () => {
       if (!response.writableFinished) abort('client-closed');
@@ -259,8 +264,25 @@ export const startProviderGateway = async ({
         // Wait for the delivery already under way. If it failed, this one is a real retry.
         await first;
       }
-      const slot = reserve({ key: key.slice(0, 16), session, bytes: body.length });
+      if (perTask && task === null) {
+        refuse(response, 'NO_ACTIVE_TASK', 'No task is running, so nothing may be sent.');
+        return;
+      }
+      if (task !== null && task.used >= task.limit) {
+        task.refused += 1;
+        refuse(response, 'TASK_REQUEST_LIMIT', `This task has used its ${task.limit} requests.`);
+        return;
+      }
+      // Counted before the first wait after the check, so parallel requests cannot share a slot.
+      if (task !== null) task.used += 1;
+      const slot = reserve({
+        key: key.slice(0, 16),
+        session,
+        bytes: body.length,
+        ...(task === null ? {} : { task: task.label }),
+      });
       if (slot === null) {
+        if (task !== null) task.used -= 1;
         refuse(response, 'RUN_REQUEST_LIMIT', `This run has used all ${limit} model requests.`);
         return;
       }
@@ -298,6 +320,25 @@ export const startProviderGateway = async ({
     exhausted: () => used() >= limit,
     activeRequests: () => controllers.size,
     cancel,
+    beginTask: (label, taskLimit) => {
+      if (task !== null) throw new Error('GATEWAY_TASK_ALREADY_RUNNING');
+      if (!Number.isInteger(taskLimit) || taskLimit < 0) throw new Error('GATEWAY_LIMIT_INVALID');
+      task = { label, limit: taskLimit, used: 0, refused: 0 };
+    },
+    taskUse: () => (task === null ? null : { ...task }),
+    /** Ends the task: its open requests are stopped, and later ones have no task to run in. */
+    endTask: async () => {
+      if (task === null) return null;
+      const { label, limit: taskLimit, used: taken, refused } = task;
+      task = null;
+      for (const controller of controllers) controller.endTask();
+      await Promise.allSettled([...inFlight.values()]);
+      const outcomes = {};
+      for (const slot of readLedger(directory).slots)
+        if (slot.task === label) outcomes[slot.outcome] = (outcomes[slot.outcome] ?? 0) + 1;
+      event('task-ended', { task: label, used: taken, refused });
+      return { label, limit: taskLimit, used: taken, refused, outcomes };
+    },
     ledger: () => readLedger(directory),
     stop: async () => {
       cancel('gateway stopped');
