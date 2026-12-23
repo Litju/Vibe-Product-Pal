@@ -679,7 +679,8 @@ try {
         () => document.querySelector('button[form="export-form"]')?.disabled === false,
         { timeout: 60_000, polling: 500 },
       );
-      await page.click('button[form="export-form"]');
+      // Not page.click(): it first waits for a paint, which a covered window never does.
+      await page.evaluate(() => document.querySelector('button[form="export-form"]').click());
       await waitText(/Export saved\./u, 180_000);
       await shot('export');
       const root = existsSync(join(exported, 'package.json'))
