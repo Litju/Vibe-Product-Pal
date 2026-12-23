@@ -83,7 +83,9 @@ export const eveRuntimeEnvironment = (
     WORKFLOW_TARGET_WORLD: 'local',
     WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS: '0',
     WORKFLOW_LOCAL_BASE_URL: `http://127.0.0.1:${String(port)}`,
-    WORKFLOW_LOCAL_DATA_DIR: join(options.stateRoot, '.workflow-data'),
+    // Eve keeps its memory of conversations under the folder it is started in.
+    VPP_RUNTIME_DIRECTORY: options.stateRoot,
+    WORKFLOW_LOCAL_DATA_DIR: join(options.stateRoot, '.eve', '.workflow-data'),
     // Screenshots sent with a message. The runtime bounds what is kept there.
     VPP_ATTACHMENT_ROOT: join(options.stateRoot, 'attachments'),
     VPP_EVE_DIAGNOSTICS_FILE: join(options.stateRoot, 'eve-provider-diagnostics.log'),
