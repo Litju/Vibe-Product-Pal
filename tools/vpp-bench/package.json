@@ -1,0 +1,22 @@
+{
+  "name": "@vibeproductpal/vpp-bench",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "VPPBench: from a plain idea to an independently working repository.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "bench": "node runner/cli.ts",
+    "images": "node runner/cli.ts images",
+    "validate": "node runner/cli.ts validate",
+    "matrix": "node runner/cli.ts matrix",
+    "qualify": "node runner/cli.ts qualify",
+    "qualify:hermetic": "node runner/cli.ts qualify --hermetic",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "lint": "node ../../node_modules/eslint/bin/eslint.js --config ../../eslint.config.mjs .",
+    "format:check": "node ../../node_modules/prettier/bin/prettier.cjs --check .",
+    "test": "node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts"
+  }
+}

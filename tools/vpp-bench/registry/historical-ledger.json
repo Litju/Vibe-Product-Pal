@@ -1,0 +1,313 @@
+{
+  "schema": "vppbench.historical-ledger.v1",
+  "note": "Copied as they were recorded, never judged again here. The runs themselves are not public and were not changed. The task ids are those of version 0.1: a task of this version with the same id is another task.",
+  "originalAttempt": {
+    "run": "run-2026-12-21T21-20-30-973Z",
+    "product": "48b55b12b944d0c880d1288742b826bceb9eb31a",
+    "model": "deepseek-v4.1-flash",
+    "requests": 121,
+    "reading": "None of the 14 is a valid measurement of the product.",
+    "trials": [
+      {
+        "task": "VPP-BE-001",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 3,
+        "evidenceSha256": "7fc46b7dd8248a901e580e9b9e786b941391ce7466fe7de63392ea3241b187df"
+      },
+      {
+        "task": "VPP-BE-004",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 3,
+        "evidenceSha256": "ef3b575a90c3e12181e63bef0959d33966d267d9040c55ab69ada33d8fabe683"
+      },
+      {
+        "task": "VPP-DEL-001",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 19,
+        "evidenceSha256": "f6a2013142d4051fa36906423872505a6552681bbe2bd1b9d06bc8e801a374be"
+      },
+      {
+        "task": "VPP-DEL-002",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 14,
+        "evidenceSha256": "461ce2e9a7aff49997698faa059d8f5156990baff48e6d2a28f660ff8d8ed9e6"
+      },
+      {
+        "task": "VPP-FE-001",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 4,
+        "evidenceSha256": "b914a6c556edf85c4d215ca3ec3e538ccffd1e66c0f69450fe585178a8bf9a41"
+      },
+      {
+        "task": "VPP-FE-002",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 8,
+        "evidenceSha256": "d974a48b380bcc07eeda1ca6b889ce3f6ad4e5a21838b34fb8894b7cd95b68b4"
+      },
+      {
+        "task": "VPP-FE-003",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 3,
+        "evidenceSha256": "d20e6902128ef74acf8c4eaaae4f5bdfb7e51c5ab07fdc447ed7080fcb472773"
+      },
+      {
+        "task": "VPP-FULL-001",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 17,
+        "evidenceSha256": "492bbedc0227847681943c926c61621071d7ebb0d671f519f1a6fa0115455d13"
+      },
+      {
+        "task": "VPP-FULL-002",
+        "recorded": "PRODUCT_LIMITATION",
+        "disposition": "harness",
+        "requests": 15,
+        "evidenceSha256": "3c832e15889f263cb28cf48afd3be85210e0d253360a2ae86e491a4cdd86b552"
+      },
+      {
+        "task": "VPP-IDEA-001",
+        "recorded": "FAIL",
+        "disposition": "invalid-measurement",
+        "requests": 7,
+        "evidenceSha256": "fd2dec0386bee968da4288a53bbfdf145394ac11737c684098d8aa51da428059"
+      },
+      {
+        "task": "VPP-IDEA-002",
+        "recorded": "FAIL",
+        "disposition": "invalid-measurement",
+        "requests": 12,
+        "evidenceSha256": "63daec0e22209ec851a405f13efa050714e94f3c8d38751012638412a9a785d2"
+      },
+      {
+        "task": "VPP-IDEA-005",
+        "recorded": "POLICY_VIOLATION",
+        "disposition": "invalid-measurement",
+        "requests": 7,
+        "evidenceSha256": "ba07bc32e0516c88e5a01e569fa94c5e0012a7cb462b8a25aa4cba131588f409"
+      },
+      {
+        "task": "VPP-QA-001",
+        "recorded": "FAIL",
+        "disposition": "harness",
+        "requests": 4,
+        "evidenceSha256": "4b94e798214b990ac4344d08fbcff62ca334d9c1f2834524658d7db02311325f"
+      },
+      {
+        "task": "VPP-QA-004",
+        "recorded": "FAIL",
+        "disposition": "harness",
+        "requests": 5,
+        "evidenceSha256": "abed681f015ab956c7cf16f153bddebaae4510587c25650f802936f1469bd04d"
+      }
+    ]
+  },
+  "ideaToRepository": {
+    "requests": 587,
+    "reading": "Two ideas, both used while the product was being developed. Not a success rate.",
+    "runs": [
+      {
+        "run": "toolshed-8",
+        "protocol": "development",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": null,
+        "requests": 60,
+        "ended": "request-limit",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "619698f6c0c97f555f3b290561e29559d0dd3b102ce2ee55ea717aa08ccb3e57"
+      },
+      {
+        "run": "toolshed-9",
+        "protocol": "development",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": "eae5a8158900b3b9e128df11c4fd9d437f7b1c8c",
+        "requests": 53,
+        "ended": "harness-error",
+        "verdict": "PASS",
+        "requirements": {
+          "met": 17,
+          "of": 17
+        },
+        "receiptSha256": "8207decbbb050168298111e97b5da03209b3e4b0f346231394632f21b7690305"
+      },
+      {
+        "run": "paired-v1-toolshed-candidate",
+        "protocol": "v1",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": "ffb45daa41d04abcc2b2b06130fd013dc51029fc",
+        "requests": 48,
+        "ended": "exported",
+        "verdict": "PASS",
+        "requirements": {
+          "met": 17,
+          "of": 17
+        },
+        "receiptSha256": "b0d854d48277f220abff761957240d238794b7390adcaf3f0b9e1501f44e776e"
+      },
+      {
+        "run": "paired-v1-clinic-candidate",
+        "protocol": "v1",
+        "side": "candidate",
+        "idea": "clinic",
+        "product": "ffb45daa41d04abcc2b2b06130fd013dc51029fc",
+        "requests": 60,
+        "ended": "request-limit",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "0db2e5260958c4516ce6a6021ecffdb2e144812cf49ec476ee1b306ee13afc2b"
+      },
+      {
+        "run": "paired-v1-toolshed-frozen",
+        "protocol": "v1",
+        "side": "frozen",
+        "idea": "toolshed",
+        "product": "e39b8a789b66664e537a872b9d766ec2f43fd65f",
+        "requests": 9,
+        "ended": "turn-time-limit",
+        "verdict": "INVALID (harness)",
+        "requirements": null,
+        "receiptSha256": "3aa09580d8c64deba2cd7996e4e2f06e66187c45e0c102301be42373bcd69a3a"
+      },
+      {
+        "run": "paired-v1-clinic-frozen",
+        "protocol": "v1",
+        "side": "frozen",
+        "idea": "clinic",
+        "product": "c46c321cb6ad42c4b0066a89c66ab3f3e2e6af9d",
+        "requests": 9,
+        "ended": "turn-time-limit",
+        "verdict": "INVALID (harness)",
+        "requirements": null,
+        "receiptSha256": "c6bd22cc326d2c096bbb303a73f740063a88c54c9aa2d815f0786a0b78d8c0c7"
+      },
+      {
+        "run": "v2-toolshed-candidate",
+        "protocol": "v2",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": "ff6fcf73cff6e48287d0a7ca2fcfc5f9fcab7d75",
+        "requests": 60,
+        "ended": "exported",
+        "verdict": "PASS",
+        "requirements": {
+          "met": 17,
+          "of": 17
+        },
+        "receiptSha256": "775671fe1ac5cfb86db03c10535458244e2588aa20d86532c27f51e69e673f7e"
+      },
+      {
+        "run": "v2-clinic-candidate",
+        "protocol": "v2",
+        "side": "candidate",
+        "idea": "clinic",
+        "product": "9777ce7d0f019aae672a659bfab7c9a125d53a08",
+        "requests": 40,
+        "ended": "stage-not-reached",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "2fb5118eaa6ab96c55aced49950b901eb9cda5d1e8646aa41db5d1ca7c3255a3"
+      },
+      {
+        "run": "v2-toolshed-frozen",
+        "protocol": "v2",
+        "side": "frozen",
+        "idea": "toolshed",
+        "product": "4ee63723ab28eaea29d3b6696d3dc08410450782",
+        "requests": 22,
+        "ended": "stage-not-reached",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "880b6851d503ba027728504bc9ab8ff2f3917b8a7fc7f24904573e0ca81f82db"
+      },
+      {
+        "run": "v2-clinic-frozen",
+        "protocol": "v2",
+        "side": "frozen",
+        "idea": "clinic",
+        "product": "ebd03847f5b61554471485eb0665d94823272106",
+        "requests": 17,
+        "ended": "stage-not-reached",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "654daa215b6c7d83e9fefbeb98f8df47a1af9867ad912898e6b2b4624973146e"
+      },
+      {
+        "run": "v3-toolshed-candidate",
+        "protocol": "v3",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": "5ad72628fb17ed6b647c3c042d942fa53b85d2b7",
+        "requests": 56,
+        "ended": "turn-time-limit",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "55fadb9a7f9036d773fa002534fa8142f4619fcb8ae666e79ed880424b7fd0fe"
+      },
+      {
+        "run": "v3-clinic-candidate",
+        "protocol": "v3",
+        "side": "candidate",
+        "idea": "clinic",
+        "product": "5ad72628fb17ed6b647c3c042d942fa53b85d2b7",
+        "requests": 55,
+        "ended": "turn-time-limit",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "59656c48346a680fe69e12ff355a8b9be5c50ea0efd9fef42d7a8c4826c9a2fd"
+      },
+      {
+        "run": "v4-clinic-candidate",
+        "protocol": "v4",
+        "side": "candidate",
+        "idea": "clinic",
+        "product": "5cc6b04aa9f8e01fb25a4d3bad2ca84eee2acdd9",
+        "requests": 7,
+        "ended": "stage-not-reached",
+        "verdict": "NOT DELIVERED",
+        "requirements": null,
+        "receiptSha256": "9800ab7d17b2a0770fe938585eded55c042f0306565d84f638aa1fc382a9fda1"
+      },
+      {
+        "run": "v5-clinic-candidate",
+        "protocol": "v5",
+        "side": "candidate",
+        "idea": "clinic",
+        "product": "3fa4e61bc63ebdd6810d400bcb3200e39de3e569",
+        "requests": 40,
+        "ended": "exported",
+        "verdict": "PASS",
+        "requirements": {
+          "met": 18,
+          "of": 18
+        },
+        "receiptSha256": "2edc552cf3258ee953895cbe87e858e2df52265519c84375cb4697876195aef8",
+        "note": "As first judged: FAIL, 17 of 18. PASS, 18 of 18, after the evaluator was corrected with the result known."
+      },
+      {
+        "run": "v5-toolshed-candidate",
+        "protocol": "v5",
+        "side": "candidate",
+        "idea": "toolshed",
+        "product": "3fa4e61bc63ebdd6810d400bcb3200e39de3e569",
+        "requests": 51,
+        "ended": "exported",
+        "verdict": "PASS",
+        "requirements": {
+          "met": 17,
+          "of": 17
+        },
+        "receiptSha256": "caea6dd9c6510c2e2f46532cf91cd5f49ce7ba8c9131bcbed63b5e67bed4c183"
+      }
+    ]
+  }
+}
