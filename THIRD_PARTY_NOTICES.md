@@ -8,7 +8,7 @@ Nothing in this file is authored by the Vibe Product Pal project. Full licence
 texts ship inside each package under `node_modules/<package>/LICENSE` after
 `pnpm install`.
 
-Audited against the lockfile on 2026-08-21.
+Audited against the lockfile, transitive packages included, on 2026-12-22.
 
 ## Adapted source
 
@@ -74,8 +74,39 @@ builds of each family; the full licence text sits beside each file.
 | `ws`                          | 8.18.3  | MIT        |
 | `zod`                         | 4.4.3   | MIT        |
 
-Every production dependency is under a permissive licence (MIT, Apache-2.0 or
-ISC). No copyleft licence appears in the production dependency graph.
+Every direct production dependency is under a permissive licence (MIT, Apache-2.0 or
+ISC). An earlier version of this file said that no copyleft licence appears anywhere in
+the production graph. That was wrong: it had checked direct dependencies only. Of the 480
+installed production packages, these transitive ones are not under a plain permissive
+licence:
+
+| Package                         | Licence                          | Arrives through     | How it is used                                                                                                                                                         |
+| ------------------------------- | -------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@img/sharp-<platform>`         | Apache-2.0 AND LGPL-3.0-or-later | `next` > `sharp`    | Optional. Prebuilt image library that contains libvips (<https://github.com/libvips/libvips>). Unmodified, loaded at run time as a separate file that can be replaced. |
+| `@img/sharp-libvips-<platform>` | LGPL-3.0-or-later                | `next` > `sharp`    | Optional, Linux and macOS installs only. As above.                                                                                                                     |
+| `node-liblzma`                  | LGPL-3.0                         | `eve` > `just-bash` | Optional. Unmodified native binding to liblzma (<https://github.com/oorabona/node-liblzma>), loaded at run time as a separate package that can be replaced.            |
+| `caniuse-lite`                  | CC-BY-4.0                        | `next`              | Browser support data from caniuse.com, used while building.                                                                                                            |
+
+The LGPL components are not modified and are not linked into this project's own code. Anyone
+who redistributes a build that contains them must keep their licence text beside them and
+keep them replaceable.
+
+## Applications the product generates
+
+A generated full-stack app declares its own dependencies and installs them from the npm
+registry. This product does not redistribute them. Its production set is Hono,
+`@hono/node-server`, `@hono/zod-openapi`, Drizzle ORM, PGlite, `pg`, React and Zod, all MIT
+or Apache-2.0. The licence of every package in its lockfile, development tools included, is
+recorded in `scripts/generated-app-licenses.json` and checked by the audit.
+
+## Container images
+
+The local sandbox builds its runtime image on the user's own machine from the official
+`node:24-slim` image, pinned by digest in `packages/infrastructure/src/container-assets.ts`,
+plus pnpm (MIT). The image is pulled from Docker Hub and never redistributed by this
+project. It is based on Debian and contains packages under the GPL and other licences; the
+texts are inside the image under `/usr/share/doc`. The qualifier's optional PostgreSQL check
+pulls the official `postgres:18.7-alpine` image in the same way.
 
 Development-only tooling (Electron Forge, Vitest, ESLint, Prettier, WebdriverIO,
 Playwright/Puppeteer, axe-core) is likewise MIT or Apache-2.0 and is not
