@@ -97,6 +97,8 @@ export class Browser {
   }
 }
 
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
 const emailOf = (name) => `${name}@qualify.example`;
 
 const must = (reply, status, what) => {
@@ -393,19 +395,33 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
   });
 
   await step('password-race', async (c) => {
-    // A sign-in with the old password, sent during the change, must not outlive it.
-    const name = fresh('racer');
-    const person = await signUp(base, name);
-    const [changed, ...entries] = await Promise.all([
-      person.send('POST', '/api/auth/password', {
-        body: { current_password: PASSWORD, new_password: 'some other passphrase' },
-      }),
-      ...Array.from({ length: 6 }, () => signIn(base, name)),
-    ]);
-    c.equal(changed.status, 204, 'the change');
-    for (const { browser, reply } of entries) {
-      c.check([200, 401].includes(reply.status), `a sign-in during the change (${reply.status})`);
-      c.equal(await isSignedIn(browser), false, 'a session of the old password must be dead');
+    // A sign-in with the old password that is still running when the password changes must not
+    // outlive it. The first change only shows how long one takes; the next ones are aimed at.
+    const change = async (person, current, next) => {
+      const from = performance.now();
+      const { status } = await person.send('POST', '/api/auth/password', {
+        body: { current_password: current, new_password: next },
+      });
+      c.equal(status, 204, 'the change');
+      return performance.now() - from;
+    };
+    let takes = await change(await signUp(base, fresh('timed')), PASSWORD, 'some other passphrase');
+    for (let round = 0; round < 4; round += 1) {
+      const name = fresh('racer');
+      const person = await signUp(base, name);
+      const late = [0.4, 0.55, 0.7, 0.8, 0.9].map(async (part) => {
+        await wait(takes * part);
+        return signIn(base, name);
+      });
+      const [took, ...entries] = await Promise.all([
+        change(person, PASSWORD, 'some other passphrase'),
+        ...late,
+      ]);
+      takes = (takes + took) / 2;
+      for (const { browser, reply } of entries) {
+        c.check([200, 401].includes(reply.status), `a sign-in during the change (${reply.status})`);
+        c.equal(await isSignedIn(browser), false, 'a session of the old password must be dead');
+      }
     }
   });
 
@@ -947,8 +963,6 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
 
   return { admin, client: admin?.client };
 };
-
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /**
  * What takes time or uses up a limit. Run it against its own server and an empty database,
