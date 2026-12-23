@@ -1,6 +1,6 @@
 {
   "name": "@vibeproductpal/desktop",
-  "version": "1.0.2",
+  "version": "1.2.0-rc.0",
   "private": true,
   "main": ".webpack/main",
   "scripts": {
@@ -41,6 +41,7 @@
     "electron": "43.2.0",
     "eslint": "9.27.0",
     "prettier": "3.5.3",
+    "resedit": "2.0.3",
     "ts-loader": "9.5.2",
     "ts7": "npm:typescript@7.0.2",
     "typescript": "6.0.3",
