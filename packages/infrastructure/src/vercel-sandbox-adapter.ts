@@ -391,6 +391,17 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (content === null) throw new Error('Remote sandbox file does not exist.');
       return [{ path, content: content.slice(0, MAX_OUTPUT) }];
     }
+    if (input.request.operation === 'read_many') {
+      const read = await Promise.all(
+        input.request.paths.map(async (path) => ({
+          path,
+          content: await state.machine.readFile(posix.join(ROOT, safePath(path))),
+        })),
+      );
+      return read.flatMap(({ path, content }) =>
+        content === null ? [] : [{ path, content: content.slice(0, MAX_OUTPUT) }],
+      );
+    }
     const pattern = input.request.pattern;
     if (pattern.length === 0 || pattern.length > 240)
       throw new Error('Remote search pattern is invalid.');
@@ -440,6 +451,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (edit.content === null) await state.machine.remove(posix.join(ROOT, path));
       else
         await state.machine.writeFiles([{ path: posix.join(ROOT, path), content: edit.content }]);
+      // What is installed no longer matches, so the next check must install again.
+      if (path === 'package.json' || path === 'pnpm-lock.yaml') state.installed = false;
     }
   }
 
@@ -475,7 +488,10 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         '-not',
         '-path',
         './.vpp-sandbox-binding.json',
-        '-print',
+        '-exec',
+        'sha256sum',
+        '{}',
+        '+',
       ],
       cwd: ROOT,
       timeoutMs: 15_000,
@@ -511,16 +527,23 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     });
     if ((await linkCommand.output()).split(/\r?\n/u).some((line) => line.startsWith('symlink\t')))
       throw new Error('Remote working tree contains a symbolic link, which cannot be promoted.');
-    const currentPaths = (await pathsCommand.output())
-      .split(/\r?\n/u)
-      .filter(Boolean)
-      .map((path) => safePath(path.replace(/^\.\//u, '')));
+    // One command hashes the whole tree, so only files that changed are read back.
+    const listing = (await pathsCommand.output()).split(/\r?\n/u).filter(Boolean);
+    const hashes = new Map(
+      listing.map((line) => {
+        const match = /^([a-f0-9]{64}) [ *](.+)$/u.exec(line);
+        if (match === null) throw new Error('Remote working tree could not be read.');
+        return [safePath(match[2]!.replace(/^\.\//u, '')), match[1]!] as const;
+      }),
+    );
+    const currentPaths = [...hashes.keys()];
     if (currentPaths.length > WORKSPACE_LIMITS.maxFiles)
       throw new Error('Remote working tree exceeds the bounded source-file limit.');
     const paths = [...new Set([...state.base.keys(), ...currentPaths])].sort();
     const files = [];
     for (const path of paths) {
       const base = state.base.get(path) ?? null;
+      if (base !== null && hashes.get(path) === sha(base)) continue;
       const current = await state.machine.readFile(posix.join(ROOT, path));
       if (base === current) continue;
       files.push({

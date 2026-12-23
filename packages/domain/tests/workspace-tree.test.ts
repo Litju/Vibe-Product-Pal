@@ -359,6 +359,27 @@ describe('applyWorkspaceOperations', () => {
     ).toBe(false);
   });
 
+  it('still holds older source to the count, size and collision rules', () => {
+    const old = [...files, { path: 'notes.jsx', content: 'x' }];
+    const create = (made: readonly { path: string; content: string }[]) =>
+      applyWorkspaceOperations(
+        old,
+        made.map((file) => ({ type: 'create' as const, ...file })),
+      ).ok;
+    expect(create([{ path: 'src/ok.ts', content: 'x' }])).toBe(true);
+    expect(
+      create([
+        { path: 'src/a.ts', content: 'x' },
+        { path: 'src/a.ts/b.ts', content: 'x' },
+      ]),
+    ).toBe(false);
+    const big = 'x'.repeat(WORKSPACE_LIMITS.maxFileBytes);
+    const count = Math.ceil(WORKSPACE_LIMITS.maxTotalBytes / WORKSPACE_LIMITS.maxFileBytes) + 1;
+    expect(
+      create(Array.from({ length: count }, (_, i) => ({ path: `src/big${i}.ts`, content: big }))),
+    ).toBe(false);
+  });
+
   it('is deterministic: the same input gives the same output and changes', () => {
     const operations: WorkspaceOperation[] = [
       { type: 'create', path: 'src/b.ts', content: 'b' },

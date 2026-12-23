@@ -71,6 +71,7 @@ for (const { title, status } of (report?.testResults ?? []).flatMap((file) => fi
 const idsWhere = (wanted: boolean) => [...proven].filter(([, passed]) => passed === wanted).map(([id]) => id);
 rmSync(directory, { recursive: true, force: true });
 if (problem !== null) console.error('Tests did not pass: ' + problem + '.');
-console.log('Requirement results: ' + JSON.stringify({ passed: idsWhere(true), failed: idsWhere(false) }));
+// On the error stream, which is printed last and so survives when long output is shortened.
+console.error('Requirement results: ' + JSON.stringify({ passed: idsWhere(true), failed: idsWhere(false) }));
 process.exitCode = problem === null ? (run.status ?? 1) : run.status || 1;
 `;

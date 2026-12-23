@@ -14,6 +14,7 @@ import {
   type JsonValue,
   type ProductSourceFileV1,
   requirementCoverageFrom,
+  checkChangedOlderTree,
   validateWorkspaceTree,
   type WorkspaceChange,
   type WorkspaceError,
@@ -105,7 +106,6 @@ export interface PrototypePatchWorkingTreeCommand extends PrototypeCommandContex
 export interface PrototypeInspectCommand extends PrototypeCommandContext {
   readonly request:
     | SandboxInspectionRequest
-    | { readonly operation: 'read_many'; readonly paths: readonly string[] }
     | { readonly operation: 'runtime'; readonly focus?: 'diagnostics' | 'preview' | 'runtime' };
 }
 
@@ -210,7 +210,10 @@ const refusedChange = (
     const file = validateWorkspaceTree([{ path, content }]);
     if (!file.ok) return file.error;
   }
-  if (!validateWorkspaceTree(before).ok) return null;
+  if (!validateWorkspaceTree(before).ok) {
+    const rest = checkChangedOlderTree(before, after);
+    return rest.ok ? null : rest.error;
+  }
   const tree = validateWorkspaceTree(after);
   return tree.ok ? null : tree.error;
 };
@@ -516,35 +519,25 @@ export class PrototypeApplicationService {
     const paths = [...new Set(requested)];
     if (paths.length === 0 || paths.length > READ_MANY_LIMIT)
       return failure('INVALID_OPERATION', `Read between 1 and ${READ_MANY_LIMIT} files at once.`);
-    const results: PrototypeReadResult[] = [];
-    let characters = 0;
-    for (const path of paths) {
-      if (characters >= READ_MANY_CHARACTERS) {
-        results.push({ path, error: 'Not read: this answer is full. Ask for it separately.' });
-        continue;
-      }
-      try {
-        const [file] = await this.execution.inspectWorkingTree({
+    const found = new Map(
+      (
+        await this.execution.inspectWorkingTree({
           sandbox: workspace.sandbox,
           canonicalRevision: workspace.canonicalRevision,
           workspaceFingerprint: workspace.workspaceFingerprint,
-          request: { operation: 'read', path },
-        });
-        const content = file?.content;
-        if (content === undefined) results.push({ path, error: 'The file could not be read.' });
-        else if (results.length > 0 && characters + content.length > READ_MANY_CHARACTERS)
-          results.push({ path, error: 'Not read: this answer is full. Ask for it separately.' });
-        else {
-          characters += content.length;
-          results.push({ path, content });
-        }
-      } catch (caught) {
-        results.push({
-          path,
-          error: caught instanceof Error ? caught.message : 'The file could not be read.',
-        });
-      }
-    }
+          request: { operation: 'read_many', paths },
+        })
+      ).map(({ path, content }) => [path, content]),
+    );
+    let characters = 0;
+    const results = paths.map((path): PrototypeReadResult => {
+      const content = found.get(path);
+      if (content === undefined) return { path, error: 'There is no such file.' };
+      if (characters > 0 && characters + content.length > READ_MANY_CHARACTERS)
+        return { path, error: 'Not read: this answer is full. Ask for it separately.' };
+      characters += content.length;
+      return { path, content };
+    });
     return this.success<ResultData>(workspace, results);
   }
 

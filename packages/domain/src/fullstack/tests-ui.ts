@@ -190,6 +190,18 @@ const seedRow = (entity: SystemEntity): Record<string, unknown> => ({
   ),
 });
 
+/** Every path at which the generated App shows the screen in this file. */
+const routesServing = (screen: string, client: readonly GeneratedFile[]): string[] => {
+  const component = /export function (\w+)\(/.exec(screen)?.[1];
+  const app = client.find(({ path }) => path === 'src/App.tsx')?.content ?? '';
+  return app.split('\n').flatMap((line) => {
+    const path = /path: ("(?:[^"\\]|\\.)*")/.exec(line)?.[1];
+    return path !== undefined && line.includes('Screen: ' + component + ' }')
+      ? [JSON.parse(path) as string]
+      : [];
+  });
+};
+
 interface FormPlace {
   readonly path: string;
   readonly formId: string;
@@ -198,23 +210,18 @@ interface FormPlace {
 
 /** Where the generated client put the form that creates an entity, or null when it has none. */
 const createFormOf = (entity: SystemEntity, client: readonly GeneratedFile[]): FormPlace | null => {
-  const app = client.find(({ path }) => path === 'src/App.tsx')?.content ?? '';
   for (const { path, content } of client) {
     if (!path.startsWith('src/screens/')) continue;
     const name = componentPrefix(entity) + 'Form mode="create" fields={';
     const start = content.indexOf('<' + name);
-    const component = /export function (\w+)\(/.exec(content)?.[1];
-    if (start < 0 || component === undefined) continue;
+    if (start < 0) continue;
     const props = /^(\[[^\]]*\])\} formId=\{"([^"]+)"\}/.exec(
       content.slice(start + name.length + 1),
     );
-    const route = app
-      .split('\n')
-      .find((line) => line.includes('Screen: ' + component + ' }'))
-      ?.match(/path: ("(?:[^"]|\\")*")/)?.[1];
+    const route = routesServing(content, client)[0];
     if (props === null || route === undefined) continue;
     return {
-      path: JSON.parse(route) as string,
+      path: route,
       formId: props[2]!,
       fields: JSON.parse(props[1]!) as string[],
     };
@@ -294,13 +301,15 @@ const interactionTests = (
   const model = spec.dataModel;
   return spec.predicates.flatMap((predicate) => {
     if (predicate.kind === 'ui-navigation') {
-      const route = / at (\/\S*?)\.?$/.exec(predicate.statement)?.[1];
-      const generated = client.some(
+      const screen = client.find(
         ({ path, content }) =>
           path.startsWith('src/screens/') &&
           content.includes('data-screen=' + lit(predicate.target)),
       );
-      return route !== undefined && generated ? [navigationTest(predicate, route)] : [];
+      // The client's own route table, because it tidies a route and may serve a screen at '/'.
+      const routes = screen === undefined ? [] : routesServing(screen.content, client);
+      const route = routes.includes('/') ? '/' : routes[0];
+      return route === undefined ? [] : [navigationTest(predicate, route)];
     }
     if (predicate.kind !== 'ui-form-submit') return [];
     const entity = model.entities.find(({ name }) => name === predicate.target.split('.')[0]);

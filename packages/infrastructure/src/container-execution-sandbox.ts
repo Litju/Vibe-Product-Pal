@@ -156,6 +156,8 @@ export class DockerCliRuntime implements ContainerRuntime {
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/** The files that decide what is installed. */
+const PACKAGE_FILES: ReadonlySet<string> = new Set(['package.json', 'pnpm-lock.yaml']);
 const INSTALL_TIMEOUT_MS = 300_000;
 const BUILD_TIMEOUT_MS = 180_000;
 // The generated test suite alone needs about a minute on an idle computer.
@@ -1272,6 +1274,13 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       if (content === undefined) throw new Error('Sandbox file does not exist.');
       return [{ path, content: content.slice(0, MAX_OUTPUT_BYTES) }];
     }
+    if (input.request.operation === 'read_many')
+      return input.request.paths.flatMap((requested) => {
+        const content = tree.get(normalizeSandboxPath(requested));
+        return content === undefined
+          ? []
+          : [{ path: requested, content: content.slice(0, MAX_OUTPUT_BYTES) }];
+      });
     if (input.request.operation === 'glob') {
       const matcher = globRegExp(input.request.pattern);
       return [...tree.keys()]
@@ -1354,6 +1363,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       await this.copyIn(session, volume, writes);
       for (const path of deletes) session.files.delete(path);
       for (const [path, content] of writes) session.files.set(path, content);
+      // What is installed no longer matches, so the next check must install again.
+      if (edits.some(({ path }) => PACKAGE_FILES.has(path))) session.installed = false;
     });
   }
 

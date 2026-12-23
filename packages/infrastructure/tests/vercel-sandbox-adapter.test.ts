@@ -72,7 +72,13 @@ class FakeMachine implements RemoteSandboxMachine {
       .sort();
     const output =
       input.cmd === 'find'
-        ? relativeFiles.join('\n')
+        ? relativeFiles
+            .map((path) =>
+              input.args.includes('sha256sum')
+                ? `${sha(this.stored.get(`${input.cwd}/${path.slice(2)}`) ?? '')}  ${path}`
+                : path,
+            )
+            .join('\n')
         : input.cmd === 'grep'
           ? relativeFiles
               .filter((path) =>
@@ -271,6 +277,19 @@ describe('RemoteProductionSandboxBackend', () => {
     const names = () =>
       factory.machines[0]!.commands.filter(({ cmd }) => cmd === 'pnpm').map(({ args }) => args[0]);
     expect(names()).toEqual(['install', 'run']);
+    // Changing what is installed must not let the next check pass on the old packages.
+    await backend.editWorkingTree({
+      ...revision,
+      edits: [
+        {
+          path: 'pnpm-lock.yaml',
+          expectedSha256: sha(canonical[1]!.content),
+          content: 'lockfileVersion: "9.1"',
+        },
+      ],
+    });
+    await backend.executeTask({ ...revision, task: { task: 'test' } });
+    expect(names()).toEqual(['install', 'run', 'install', 'run']);
     expect(await backend.preview({ ...revision, action: 'start' })).toEqual({
       status: 'running',
       url: 'https://sandbox.example.test:3000',

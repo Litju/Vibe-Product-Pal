@@ -510,6 +510,20 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       if (content === null) throw new Error('Sandbox file does not exist.');
       return [{ path, content: content.slice(0, MAX_OUTPUT_BYTES) }];
     }
+    if (input.request.operation === 'read_many') {
+      const read = await Promise.all(
+        input.request.paths.map(async (path) => ({
+          path,
+          content: await readFile(
+            safeInside(state.stagingRoot, normalizeSandboxPath(path)),
+            'utf8',
+          ).catch(() => null),
+        })),
+      );
+      return read.flatMap(({ path, content }) =>
+        content === null ? [] : [{ path, content: content.slice(0, MAX_OUTPUT_BYTES) }],
+      );
+    }
     const paths = await filesUnder(state.stagingRoot);
     if (input.request.operation === 'glob') {
       const matcher = globRegExp(input.request.pattern);

@@ -209,6 +209,8 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       },
     );
     await this.preparing;
+    // A check that began before the image existed must not answer for after.
+    this.selection = null;
     return (await this.selected()).probe;
   }
 

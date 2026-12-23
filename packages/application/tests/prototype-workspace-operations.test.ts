@@ -117,6 +117,11 @@ class FakeExecutionSandbox implements ExecutionSandboxPort {
   public async inspectWorkingTree(
     input: Parameters<ExecutionSandboxPort['inspectWorkingTree']>[0],
   ) {
+    if (input.request.operation === 'read_many')
+      return input.request.paths.flatMap((path) => {
+        const content = this.files.get(path);
+        return content === undefined ? [] : [{ path, content }];
+      });
     if (input.request.operation !== 'read') return [];
     const content = this.files.get(input.request.path);
     return content === undefined ? [] : [{ path: input.request.path, content }];

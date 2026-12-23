@@ -67,7 +67,7 @@ import {
   type BrainstormArenaSession,
 } from '../studio/arena-sessions';
 import { arenaLabel, type PresentationArena } from './JourneyRail';
-import { verificationHeadline } from '../studio/app-status';
+import { planStatusFor, verificationHeadline } from '../studio/app-status';
 import type { ProductSessionSnapshot } from '../studio/arena-sessions';
 import { describeWorkspaceChanges, type ProposedFileChange } from '../studio/workspace-tree';
 import type { SystemArenaSession } from '../studio/arena-sessions';
@@ -685,7 +685,13 @@ const problemsLabel = (count: number): string =>
 const checkLabelFor = (snapshot: ProductSessionSnapshot): string =>
   snapshot.diagnostics.length > 0
     ? problemsLabel(snapshot.diagnostics.length)
-    : verificationHeadline(snapshot.verification, snapshot.checkProfile, 0, snapshot.requirements);
+    : verificationHeadline(
+        snapshot.verification,
+        snapshot.checkProfile,
+        0,
+        snapshot.requirements,
+        planStatusFor(snapshot.artifact?.implementation, snapshot.project).behind,
+      );
 
 /**
  * Whether a prepared change still waits for a decision. The server applies one only to the

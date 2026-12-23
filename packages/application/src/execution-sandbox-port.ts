@@ -77,6 +77,8 @@ export interface CleanroomQualificationResult {
 
 export type SandboxInspectionRequest =
   | { readonly operation: 'read'; readonly path: string }
+  /** Answers only for the files that exist. Read together, because one read costs a container. */
+  | { readonly operation: 'read_many'; readonly paths: readonly string[] }
   | { readonly operation: 'glob'; readonly pattern: string }
   | { readonly operation: 'grep'; readonly pattern: string; readonly path?: string };
 

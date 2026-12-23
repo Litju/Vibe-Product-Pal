@@ -504,7 +504,10 @@ export const compileScreens = (
       // A form that leaves out a required field could never be submitted.
       const missing =
         node.binding.mode === 'create' && declared.length > 0
-          ? entity.fields.filter(({ name, required }) => required && !declared.includes(name))
+          ? entity.fields.filter(
+              ({ name, required, defaultValue }) =>
+                required && defaultValue === undefined && !declared.includes(name),
+            )
           : [];
       if (missing.length > 0)
         gaps.add(

@@ -206,6 +206,25 @@ describe('running app preview', () => {
     );
   });
 
+  it('starts the app when source was saved behind the page, asking again once', async () => {
+    const { session, mutateResult } = setup();
+    const stale = {
+      ok: false,
+      body: { success: false, error: { code: 'STALE_REVISION', message: 'stale' } },
+    };
+    mutateResult
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValue(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
+    session.startAppPreview('start');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
+    expect(mutateResult).toHaveBeenCalledTimes(2);
+    mutateResult.mockClear();
+    mutateResult.mockResolvedValue(stale);
+    session.startAppPreview('restart');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('failed'));
+    expect(mutateResult).toHaveBeenCalledTimes(2);
+  });
+
   it('sets the computer up only when asked, then starts the app', async () => {
     const { session, mutateResult, queryResult: query } = setup();
     query.mockResolvedValue(ok({ detail: 'ready' }));

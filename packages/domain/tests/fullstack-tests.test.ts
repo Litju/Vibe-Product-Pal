@@ -673,7 +673,7 @@ ${body}`,
       const run = spawnSync(process.execPath, [join(root, 'tests', 'run.ts')], {
         encoding: 'utf8',
       });
-      return { code: run.status, stderr: run.stderr, stdout: run.stdout };
+      return { code: run.status, stderr: run.stderr };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -694,7 +694,7 @@ ${body}`,
     const outcome = runWith(
       `report(['a.test.ts', 'b.test.ts'], { testResults: ${JSON.stringify(results)} });`,
     );
-    expect(outcome.stdout).toContain('Requirement results: {"passed":["p1"],"failed":["p2"]}');
+    expect(outcome.stderr).toContain('Requirement results: {"passed":["p1"],"failed":["p2"]}');
   });
 
   it('passes when every test file reported and passed', () => {

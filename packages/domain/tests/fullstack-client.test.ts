@@ -3,6 +3,7 @@ import { createDesignSceneArtifact, type DesignSceneArtifactV1 } from '../src';
 import type { ImplementationSpecV1 } from '../src/implementation-spec';
 import type { SystemDataModel } from '../src/system-data-model';
 import { collectDesignGaps, generateClientFiles } from '../src/fullstack/client';
+import { generateTestFiles } from '../src/fullstack/tests';
 import { contrastRatio, ensureContrast } from '../src/fullstack/client-util';
 
 const model: SystemDataModel = {
@@ -305,6 +306,51 @@ describe('contrast correction', () => {
         .map(({ reason }) => reason)
         .join(' '),
     ).toContain('leaves out Capacity');
+  });
+
+  it('does not force a required field that has a default into a designed form', () => {
+    const withDefault = structuredClone(model) as SystemDataModel;
+    Object.assign(withDefault.entities[0]!.fields[1]!, { defaultValue: 4 });
+    const scene = design();
+    const without = {
+      ...scene,
+      nodes: scene.nodes.filter(
+        ({ binding }) => !(binding?.kind === 'field' && binding.field === 'capacity'),
+      ),
+    };
+    const reasons = collectDesignGaps(spec(withDefault), without).map(({ reason }) => reason);
+    expect(reasons.join(' ')).not.toContain('leaves out');
+  });
+
+  it('tests navigation at the address the client really links to', () => {
+    const scene = design();
+    const untidy = {
+      ...scene,
+      screens: scene.screens.map((screen) =>
+        screen.route === '/'
+          ? { ...screen, route: '/home' }
+          : { ...screen, route: `${screen.route}/` },
+      ),
+    };
+    const wanted = {
+      ...spec(model),
+      predicates: untidy.screens.map((screen) => ({
+        id: `ui-navigation:${screen.id}`,
+        kind: 'ui-navigation' as const,
+        statement: `Navigation reaches "${screen.name}" at ${screen.route}.`,
+        requirementIds: [],
+        target: screen.id,
+      })),
+    };
+    const ui = generateTestFiles(wanted, generateClientFiles(wanted, untidy)).find(
+      ({ path }) => path === 'tests/ui.test.tsx',
+    )!.content;
+    const targets = [...ui.matchAll(/followLinksTo\(("[^"]*")\)/gu)].map((match) =>
+      JSON.parse(match[1]!),
+    );
+    expect(targets).toContain('/');
+    expect(targets).toContain('/rooms');
+    expect(targets).not.toContain('/home');
   });
 
   it('links a screen no button leads to from the header, and only such a screen', () => {

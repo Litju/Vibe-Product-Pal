@@ -862,8 +862,25 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     this.previewError = null;
     this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
     this.refreshFromAuthority();
-    void this.controller
-      .mutateResult('Product', '/commands/prototype', { action: 'preview', previewAction: action })
+    const ask = () =>
+      this.controller.mutateResult('Product', '/commands/prototype', {
+        action: 'preview',
+        previewAction: action,
+      });
+    void ask()
+      .then((result) => {
+        // Refused because this page was behind: something else saved source. The refusal brought
+        // the page up to date, and starting an app changes nothing, so ask once more.
+        const error = this.isRecord(result.body.error) ? result.body.error : {};
+        if (
+          result.ok ||
+          request !== this.previewRequest ||
+          !String(error.code).startsWith('STALE_')
+        )
+          return result;
+        this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
+        return ask();
+      })
       .then((result) => {
         if (request !== this.previewRequest) return;
         const data = this.isRecord(result.body.data) ? result.body.data : {};

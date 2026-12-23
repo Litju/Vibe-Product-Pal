@@ -279,6 +279,32 @@ const checkTree = (
   return ok(files.map((file) => ({ path: file.path, content: file.content })).sort(byPath));
 };
 
+/**
+ * Whole-tree rules for source in which some file breaks a rule that is newer than the file.
+ * Such a file is overlooked only while nobody touches it. Counts, sizes and collisions still
+ * hold for everything else, and may not get worse where the older source already broke them.
+ */
+export const checkChangedOlderTree = (
+  before: readonly WorkspaceFile[],
+  after: readonly WorkspaceFile[],
+): WorkspaceResult<true> => {
+  const old = new Map(before.map(({ path, content }) => [path, content]));
+  const kept = after.filter(
+    (file) => old.get(file.path) !== file.content || checkTree([file], false).ok,
+  );
+  const tree = checkTree(kept, false);
+  if (!tree.ok) return tree;
+  const bytes = after.reduce((total, { content }) => total + utf8Length(content), 0);
+  if (after.length > Math.max(WORKSPACE_LIMITS.maxFiles, before.length))
+    return fail('LIMIT_EXCEEDED', '', 'The workspace has more files than the allowed limit.');
+  if (
+    bytes > WORKSPACE_LIMITS.maxTotalBytes &&
+    bytes > before.reduce((total, { content }) => total + utf8Length(content), 0)
+  )
+    return fail('LIMIT_EXCEEDED', '', 'The workspace is larger than the total byte limit.');
+  return ok(true);
+};
+
 const HEX_SHA256 = /^[a-f0-9]{64}$/u;
 
 /**
@@ -443,7 +469,11 @@ export const applyWorkspaceOperations = (
   }
 
   const finalFiles = checkTree([...state.values()], false);
-  if (!finalFiles.ok && baseIsValid) return finalFiles;
+  if (!finalFiles.ok) {
+    if (baseIsValid) return finalFiles;
+    const rest = checkChangedOlderTree(files, [...state.values()]);
+    if (!rest.ok) return rest;
+  }
 
   const changed: WorkspaceChange[] = [];
   for (const key of touched) {

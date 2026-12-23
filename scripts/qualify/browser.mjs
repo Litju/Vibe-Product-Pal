@@ -111,15 +111,14 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
     await step(
       `form:${entity.name}`,
       async () => {
-        if (!uniqueField) throw new Error(`no text field to recognise ${entity.name} rows by`);
         submissions += 1;
-        const marker = `Browser ${tag} ${submissions}`.slice(0, uniqueField.maxLength ?? 60);
+        const marker = `Browser ${tag} ${submissions}`.slice(0, uniqueField?.maxLength ?? 60);
         const status = await open(path);
         if (status !== 200) throw new Error(`GET ${path} returned ${status}`);
         const day = `2041-03-${String(10 + submissions).padStart(2, '0')}`;
         for (const field of entity.fields) {
           const value =
-            field.name === uniqueField.name
+            field.name === uniqueField?.name
               ? marker
               : field.type === 'datetime'
                 ? `${day}T${String(8 + entity.fields.indexOf(field)).padStart(2, '0')}:00`
@@ -223,6 +222,21 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
             if (!retry) throw new Error(`could not choose ${field.label}`);
           }
         }
+        // Rows without any text of their own are recognised by there being one more of them.
+        const rowCount = () => page.evaluate(() => document.querySelectorAll('tbody tr').length);
+        const rowsBefore = await rowCount();
+        const shown = () =>
+          uniqueField === undefined
+            ? page.waitForFunction(
+                (before) => document.querySelectorAll('tbody tr').length > before,
+                { timeout: 10000 },
+                rowsBefore,
+              )
+            : page.waitForFunction(
+                (text) => document.body.innerText.includes(text),
+                { timeout: 10000 },
+                marker,
+              );
         const responsePromise = page.waitForResponse(
           (response) =>
             response.request().method() === 'POST' &&
@@ -237,17 +251,9 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
         const response = await responsePromise;
         if (response.status() !== 201)
           throw new Error(`submitting the ${entity.label} form returned ${response.status()}`);
-        await page.waitForFunction(
-          (text) => document.body.innerText.includes(text),
-          { timeout: 10000 },
-          marker,
-        );
+        await shown();
         await page.reload({ waitUntil: 'networkidle0' });
-        await page.waitForFunction(
-          (text) => document.body.innerText.includes(text),
-          { timeout: 10000 },
-          marker,
-        );
+        await shown();
         return `created and still present after reload: ${marker}`;
       },
       ['browser:links'],
