@@ -11,6 +11,7 @@
  * the external qualifier run as a child process.
  */
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -44,13 +45,14 @@ export const MUTATIONS = [
     name: 'delete-204-without-delete',
     file: 'server/app.ts',
     from: 'const [gone] = id < 0 ? [] : await db.delete(rooms).where(eq(rooms.id, id)).returning({ id: rooms.id });',
-    replacement: 'const [gone] = id < 0 ? [] : await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, id));',
+    replacement:
+      'const [gone] = id < 0 ? [] : await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, id));',
     note: 'DELETE answers 204 and keeps the row',
   },
   {
     name: 'list-ignores-filters',
     file: 'server/app.ts',
-    from: 'const where = query.active === undefined ? undefined : eq(rooms.active, query.active === \'true\');',
+    from: "const where = query.active === undefined ? undefined : eq(rooms.active, query.active === 'true');",
     replacement: 'const where = query.active === undefined ? undefined : undefined;',
     note: 'GET /api/rooms?active= returns every row',
   },
@@ -92,20 +94,61 @@ export const MUTATIONS = [
 ];
 
 /** Qualifier receipts that come from the repo's own static checks, not black-box evidence. */
-const STATIC_STEPS = new Set(['scan', 'copy', 'install', 'typecheck', 'unit', 'build', 'migrate-1', 'migrate-2']);
+const STATIC_STEPS = new Set([
+  'scan',
+  'copy',
+  'install',
+  'typecheck',
+  'unit',
+  'build',
+  'migrate-1',
+  'migrate-2',
+]);
 
 const run = (command, args, options = {}) =>
   new Promise((resolveRun) => {
-    execFile(command, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 900000, ...options }, (error, stdout, stderr) => {
-      resolveRun({ exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0, output: `${stdout}${stderr}`.slice(-2000) });
-    });
+    execFile(
+      command,
+      args,
+      { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 900000, ...options },
+      (error, stdout, stderr) => {
+        resolveRun({
+          exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
+          output: `${stdout}${stderr}`.slice(-2000),
+        });
+      },
+    );
   });
+
+/**
+ * A defect is judged as a re-exported build, so its manifest entry is recomputed. Otherwise
+ * the qualifier's checksum step would reject every mutant and take the credit from the checks
+ * that actually see the defect.
+ */
+const refreshChecksum = async (folder, file) => {
+  const manifest = join(folder, '.vpp', 'SHA256SUMS.txt');
+  let listing;
+  try {
+    listing = await readFile(manifest, 'utf8');
+  } catch {
+    return;
+  }
+  const hash = createHash('sha256')
+    .update(await readFile(join(folder, file)))
+    .digest('hex');
+  const next = listing
+    .split(/\r?\n/)
+    .map((line) => (line.endsWith('  ' + file) ? `${hash}  ${file}` : line))
+    .join('\n');
+  await writeFile(manifest, next);
+};
 
 const copyClean = async (from, to) => {
   await rm(to, { recursive: true, force: true });
   await cp(from, to, {
     recursive: true,
-    filter: (src) => !['node_modules', 'dist', 'data', '.git'].includes(src.split(/[\\/]/).pop() ?? ''),
+    filter: (src) =>
+      !['node_modules', 'dist', 'data', '.git'].includes(src.split(/[\\/]/).pop() ?? ''),
   });
 };
 
@@ -118,8 +161,14 @@ const writeGeneratedTests = async (generator, specPath, folder) => {
   }
 };
 
-const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator }) => {
-  const result = { name: mutation?.name ?? 'baseline', applied: false, typecheck: null, generated: null, qualifier: null };
+const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator, keepTests }) => {
+  const result = {
+    name: mutation?.name ?? 'baseline',
+    applied: false,
+    typecheck: null,
+    generated: null,
+    qualifier: null,
+  };
   const folder = join(work, result.name);
   await copyClean(repo, folder);
 
@@ -132,15 +181,21 @@ const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator }) 
       return result;
     }
     await writeFile(path, text.split(mutation.from).join(mutation.replacement));
+    await refreshChecksum(folder, mutation.file);
   }
   result.applied = true;
-  await writeGeneratedTests(generator, spec, folder);
+  // A generated app is judged with the tests it was built with; the reference judges its regenerated suite.
+  if (!keepTests) await writeGeneratedTests(generator, spec, folder);
 
   // Typecheck with the repo's dependencies linked in, in a separate copy.
   const linked = `${folder}-typed`;
   await copyClean(folder, linked);
   await symlink(deps, join(linked, 'node_modules'), 'junction');
-  const typed = await run(process.execPath, [join(deps, 'typescript', 'bin', 'tsc'), '--noEmit', '-p', '.'], { cwd: linked });
+  const typed = await run(
+    process.execPath,
+    [join(deps, 'typescript', 'bin', 'tsc'), '--noEmit', '-p', '.'],
+    { cwd: linked },
+  );
   result.typecheck = typed.exitCode === 0 ? 'passed' : 'failed';
   if (typed.exitCode !== 0) {
     result.invalid = `typecheck failed: ${typed.output.slice(-300)}`;
@@ -148,7 +203,9 @@ const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator }) 
   }
 
   // Generated suite: the repo's dependencies are linked into the typed copy.
-  const generated = await run(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run'], { cwd: linked });
+  const generated = await run(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run'], {
+    cwd: linked,
+  });
   result.generated = generated.exitCode === 0 ? 'survived' : 'killed';
   // Remove the junction itself, never what it points at.
   await rmdir(join(linked, 'node_modules')).catch(() => {});
@@ -157,7 +214,15 @@ const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator }) 
   const qualifierOutput = join(work, `${result.name}.qualifier.json`);
   const qualified = await run(
     process.execPath,
-    [join(repoRoot, 'scripts', 'qualify-generated-repository.mjs'), folder, '--spec', spec, '--json', qualifierOutput, ...(pnpmPath ? ['--pnpm', pnpmPath] : [])],
+    [
+      join(repoRoot, 'scripts', 'qualify-generated-repository.mjs'),
+      folder,
+      '--spec',
+      spec,
+      '--json',
+      qualifierOutput,
+      ...(pnpmPath ? ['--pnpm', pnpmPath] : []),
+    ],
     { cwd: repoRoot, timeout: 1200000 },
   );
   let receipts = [];
@@ -192,21 +257,47 @@ const main = async () => {
   const pnpmPath = option('--pnpm') ? resolve(option('--pnpm')) : null;
   const only = option('--only');
   const jsonOut = option('--json');
-  if (!repo || !spec || !deps) throw new Error('usage: --repo <export> --spec <spec.json> --deps <node_modules dir>');
+  if (!repo || !spec || !deps)
+    throw new Error('usage: --repo <export> --spec <spec.json> --deps <node_modules dir>');
 
   const work = await mkdtemp(join(tmpdir(), 'vpp-mutants-'));
   const generator = join(work, 'tests-generator.mjs');
-  const bundled = await run(process.execPath, [esbuildBin, generatorSource, '--bundle', '--format=esm', '--platform=node', `--outfile=${generator}`, '--log-level=warning']);
-  if (bundled.exitCode !== 0) throw new Error(`could not bundle the test generator: ${bundled.output}`);
+  const bundled = await run(process.execPath, [
+    esbuildBin,
+    generatorSource,
+    '--bundle',
+    '--format=esm',
+    '--platform=node',
+    `--outfile=${generator}`,
+    '--log-level=warning',
+  ]);
+  if (bundled.exitCode !== 0)
+    throw new Error(`could not bundle the test generator: ${bundled.output}`);
 
-  const selected = [{ mutation: null }, ...MUTATIONS.map((mutation) => ({ mutation }))].filter(
+  // A generated app has its own code, so its defects are anchored in its own files: --mutations loads them.
+  const mutationsFile = option('--mutations');
+  const defects = mutationsFile
+    ? JSON.parse(await readFile(resolve(mutationsFile), 'utf8'))
+    : MUTATIONS;
+  const selected = [{ mutation: null }, ...defects.map((mutation) => ({ mutation }))].filter(
     ({ mutation }) => !only || (mutation?.name ?? 'baseline') === only,
   );
   const rows = [];
   for (const { mutation } of selected) {
-    const outcome = await judge({ mutation, repo, spec, deps, pnpmPath, work, generator });
+    const outcome = await judge({
+      mutation,
+      repo,
+      spec,
+      deps,
+      pnpmPath,
+      work,
+      generator,
+      keepTests: args.includes('--keep-tests'),
+    });
     rows.push({ ...outcome, note: mutation?.note ?? 'no defect (must not be killed)' });
-    console.log(`${outcome.name.padEnd(36)} generated=${outcome.generated ?? '-'} qualifier=${outcome.qualifier ?? '-'}${outcome.invalid ? `  INVALID: ${outcome.invalid.slice(0, 120)}` : ''}`);
+    console.log(
+      `${outcome.name.padEnd(36)} generated=${outcome.generated ?? '-'} qualifier=${outcome.qualifier ?? '-'}${outcome.invalid ? `  INVALID: ${outcome.invalid.slice(0, 120)}` : ''}`,
+    );
   }
 
   const tally = (key) => {
@@ -219,12 +310,26 @@ const main = async () => {
   };
   const baseline = rows.find((row) => row.name === 'baseline');
   const summary = {
-    baseline: { generated: baseline?.generated, qualifier: baseline?.qualifier, invalid: baseline?.invalid ?? null },
+    baseline: {
+      generated: baseline?.generated,
+      qualifier: baseline?.qualifier,
+      invalid: baseline?.invalid ?? null,
+    },
     generatedTests: tally('generated'),
     qualifier: tally('qualifier'),
     rows,
   };
-  console.log(JSON.stringify({ baseline: summary.baseline, generatedTests: summary.generatedTests, qualifier: summary.qualifier }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        baseline: summary.baseline,
+        generatedTests: summary.generatedTests,
+        qualifier: summary.qualifier,
+      },
+      null,
+      2,
+    ),
+  );
   if (jsonOut) await writeFile(resolve(jsonOut), JSON.stringify(summary, null, 2));
   await rm(work, { recursive: true, force: true }).catch(() => {});
 };

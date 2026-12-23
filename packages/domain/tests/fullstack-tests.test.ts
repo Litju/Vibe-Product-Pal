@@ -1,7 +1,246 @@
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
+import {
+  composeSystemArchitecture,
+  createSystemPayloadFromBrainstorm,
+  deriveImplementationSpec,
+  type AcceptedSnapshot,
+  type DeriveImplementationSpecInput,
+  type SystemArchitectureDraft,
+  type SystemDataModel,
+  type SystemPayloadV1,
+} from '../src';
 import type { ImplementationSpecV1 } from '../src/implementation-spec';
 import { generateTestFiles } from '../src/fullstack/tests';
+
+/* Fixture copied from implementation-spec.test.ts, the derivation test. */
+const snapshot = (direction = 'Track expenses for freelancers.'): AcceptedSnapshot => ({
+  id: 'snap-brainstorm-1',
+  projectId: 'spec-app',
+  arena: 'Brainstorm',
+  version: 1,
+  sourceWorkingRevision: 2,
+  acceptedAt: '2026-08-17T00:00:00.000Z',
+  origin: 'user-manual',
+  dependencySnapshotIds: [],
+  payload: {
+    decisions: [
+      {
+        id: 'product-direction',
+        label: 'Direction',
+        value: direction,
+        status: 'Confirmed',
+        lineage: [],
+      },
+      {
+        id: 'core-use-cases',
+        label: 'Use cases',
+        value: 'Record spending.',
+        status: 'Confirmed',
+        lineage: [],
+      },
+      {
+        id: 'primary-user',
+        label: 'User',
+        value: 'A freelancer.',
+        status: 'Confirmed',
+        lineage: [],
+      },
+    ],
+    directions: [],
+    unresolvedItems: [],
+    contradictions: [],
+  },
+});
+
+const model: SystemDataModel = {
+  entities: [
+    {
+      name: 'expense',
+      plural: 'expenses',
+      label: 'Expense',
+      description: 'One spend.',
+      fields: [
+        { name: 'amount', label: 'Amount', type: 'number', required: true, min: 0, max: 100 },
+        {
+          name: 'receipt_no',
+          label: 'Receipt',
+          type: 'text',
+          required: true,
+          unique: true,
+          maxLength: 20,
+        },
+      ],
+      operations: ['list', 'read', 'create', 'update', 'delete'],
+      invariants: [],
+      brainstormRefs: ['core-use-cases'],
+    },
+    {
+      name: 'note',
+      plural: 'notes',
+      label: 'Note',
+      description: 'Free text.',
+      fields: [{ name: 'body', label: 'Body', type: 'text', required: true, maxLength: 200 }],
+      operations: ['list'],
+      invariants: [],
+      brainstormRefs: [],
+    },
+  ],
+};
+
+const draft = (
+  extra: Partial<SystemArchitectureDraft> = {},
+  withModel = true,
+): SystemArchitectureDraft => ({
+  actors: [{ name: 'Freelancer', summary: 'Records spending.', traceIds: ['primary-user'] }],
+  components: [
+    {
+      name: 'Web app',
+      boundary: 'Screens.',
+      kind: 'Client',
+      capabilities: ['Record'],
+      traceIds: ['core-use-cases'],
+    },
+    {
+      name: 'API',
+      boundary: 'Rules.',
+      kind: 'API',
+      capabilities: ['Record'],
+      traceIds: ['core-use-cases'],
+    },
+    {
+      name: 'Store',
+      boundary: 'Data.',
+      kind: 'Database',
+      capabilities: ['Record'],
+      traceIds: ['core-use-cases'],
+    },
+    { name: 'Login', boundary: 'Accounts.', kind: 'Auth', traceIds: ['primary-user'] },
+    { name: 'Mailer', boundary: 'Email.', kind: 'ExternalService', traceIds: ['core-use-cases'] },
+    { name: 'Sync', boundary: 'Background jobs.', kind: 'Worker', traceIds: ['core-use-cases'] },
+    { name: 'Jobs', boundary: 'Queue.', kind: 'Queue', traceIds: ['core-use-cases'] },
+  ],
+  capabilities: [
+    {
+      name: 'Record',
+      outcome: 'Spend is recorded.',
+      components: ['API', 'Store'],
+      traceIds: ['core-use-cases'],
+    },
+  ],
+  responsibilities: [
+    {
+      name: 'Keep',
+      description: 'Keeps records.',
+      owner: 'Freelancer',
+      capabilities: ['Record'],
+      traceIds: ['core-use-cases'],
+    },
+  ],
+  flows: [
+    {
+      name: 'Record flow',
+      flowType: 'information',
+      steps: [
+        {
+          from: { kind: 'actor', name: 'Freelancer' },
+          to: { kind: 'component', name: 'API' },
+          description: 'Send.',
+        },
+      ],
+    },
+    {
+      name: 'Approve',
+      flowType: 'control',
+      steps: [
+        {
+          from: { kind: 'component', name: 'API' },
+          to: { kind: 'component', name: 'Store' },
+          description: 'Approve.',
+        },
+      ],
+    },
+  ],
+  rules: [
+    {
+      name: 'Positive',
+      condition: 'Amount is negative.',
+      effect: 'Refuse.',
+      appliesTo: [{ kind: 'component', name: 'API' }],
+    },
+  ],
+  constraints: [{ name: 'Exact money', description: 'Store cents.', traceIds: ['core-use-cases'] }],
+  failureModes: [
+    {
+      name: 'Store down',
+      description: 'No database.',
+      affectedComponents: ['Store'],
+      mitigations: ['Retry'],
+      detection: 'Health',
+      traceIds: ['core-use-cases'],
+    },
+  ],
+  stateModels: [
+    {
+      name: 'Receipt state',
+      subject: { kind: 'component', name: 'API' },
+      states: [
+        { name: 'open', description: 'Open.' },
+        { name: 'done', description: 'Done.' },
+      ],
+      initialState: 'open',
+      transitions: [{ from: 'open', to: 'done', trigger: 'Close' }],
+    },
+  ],
+  ...(withModel
+    ? {
+        dataModel: {
+          entities: model.entities.map((entity) => ({
+            ...entity,
+            traceIds: [...entity.brainstormRefs],
+          })),
+        } as never,
+      }
+    : {}),
+  ...extra,
+});
+
+const composed = (direction?: string, withModel = true): SystemPayloadV1 => {
+  const base = createSystemPayloadFromBrainstorm('spec-app', snapshot(direction));
+  if (!base.ok) throw new Error(base.error.message);
+  const result = composeSystemArchitecture(base.value, draft({}, withModel), 'spec-app');
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+};
+
+const input = (
+  overrides: Partial<DeriveImplementationSpecInput> = {},
+): DeriveImplementationSpecInput => ({
+  projectId: 'spec-app',
+  brainstormSnapshotId: 'snap-brainstorm-1',
+  systemSnapshotId: 'snap-system-1',
+  designSnapshotId: 'snap-design-1',
+  system: composed(),
+  design: {
+    projectId: 'spec-app',
+    upstreamSystemSnapshotId: 'snap-system-1',
+    screens: [{ id: 'screen-main', name: 'Expenses', route: '/', rootNodeId: 'n1' }],
+    nodes: [
+      {
+        id: 'n1',
+        screenId: 'screen-main',
+        parentId: null,
+        order: 0,
+        kind: 'frame',
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+      },
+    ],
+  } as never,
+  ...overrides,
+});
 
 /* A room-booking spec: rooms, and bookings with a reference, ordering, no-overlap and transitions. */
 const spec = {
@@ -218,21 +457,21 @@ const spec = {
       kind: 'invariant',
       statement: 'A booking ends after it starts.',
       requirementIds: ['req-bookings'],
-      target: 'i-ordered',
+      target: 'booking.i-ordered',
     },
     {
       id: 'p-booking-no-overlap',
       kind: 'invariant',
       statement: 'A room cannot be double booked.',
       requirementIds: ['req-bookings'],
-      target: 'i-no-overlap',
+      target: 'booking.i-no-overlap',
     },
     {
       id: 'p-booking-transitions',
       kind: 'invariant',
       statement: 'Booking status moves only along allowed transitions.',
       requirementIds: ['req-bookings'],
-      target: 'i-transitions',
+      target: 'booking.i-transitions',
     },
     {
       id: 'p-booking-persistence',
@@ -244,14 +483,14 @@ const spec = {
     {
       id: 'p-rooms-screen',
       kind: 'ui-screen',
-      statement: 'The rooms screen lists rooms from the API.',
+      statement: 'Screen "Room" renders at /rooms.',
       requirementIds: ['req-rooms'],
       target: 'room',
     },
     {
       id: 'p-bookings-screen',
       kind: 'ui-screen',
-      statement: 'The bookings screen lists bookings from the API.',
+      statement: 'Screen "Booking" renders at /bookings.',
       requirementIds: ['req-bookings'],
       target: 'booking',
     },
@@ -274,6 +513,10 @@ const spec = {
   gaps: [],
 } as unknown as ImplementationSpecV1;
 
+/* api shards (tests/api-2.test.ts and so on) are API tests too. */
+const normalise = (file: string): string =>
+  file.startsWith('tests/api') ? 'tests/api.test.ts' : file;
+
 const titlesIn = (content: string): string[] =>
   [...content.matchAll(/it\(["']\[([^\]]+)\]/g)].map((match) => match[1] ?? '');
 
@@ -282,7 +525,11 @@ describe('generated test suite', () => {
   const byPath = Object.fromEntries(files.map((file) => [file.path, file.content]));
 
   it('emits helpers, api, persistence and ui tests', () => {
-    expect(Object.keys(byPath).sort()).toEqual([
+    expect(
+      Object.keys(byPath)
+        .filter((path) => !path.startsWith('tests/api-'))
+        .sort(),
+    ).toEqual([
       'tests/api.test.ts',
       'tests/helpers.ts',
       'tests/persistence.test.ts',
@@ -328,7 +575,7 @@ describe('generated test suite', () => {
       const hits = Object.entries(byPath)
         .filter(([, content]) => titlesIn(content).includes(predicate.id))
         .map(([file]) => file);
-      expect(hits, predicate.id).toEqual([path]);
+      expect(hits.map(normalise), predicate.id).toEqual([path]);
     }
   });
 
@@ -345,5 +592,54 @@ describe('generated test suite', () => {
 
   it('never asserts a constant truth', () => {
     for (const file of files) expect(file.content).not.toMatch(/expect\(true\)/);
+  });
+});
+
+/* The derivation's own targets must generate cleanly, so the two cannot drift apart. */
+describe('a derived spec goes through the generator without drift', () => {
+  const derived = deriveImplementationSpec(input());
+  const derivedFiles = generateTestFiles(derived);
+  const contentOf = Object.fromEntries(derivedFiles.map((file) => [file.path, file.content]));
+  const expectedFile = (kind: string): string | null => {
+    if (kind === 'persistence-restart') return 'tests/persistence.test.ts';
+    if (kind === 'ui-screen') return 'tests/ui.test.tsx';
+    if (kind === 'ui-navigation' || kind === 'ui-form-submit') return null;
+    return 'tests/api.test.ts';
+  };
+
+  it('gives every derived predicate one test in its expected file, and omits only what it cannot assert', () => {
+    for (const predicate of derived.predicates) {
+      const path = expectedFile(predicate.kind);
+      const hits = Object.entries(contentOf)
+        .filter(([, content]) => titlesIn(content).includes(predicate.id))
+        .map(([file]) => file);
+      if (path === null) {
+        expect(hits, predicate.id).toEqual([]);
+      } else if (predicate.kind === 'ui-screen') {
+        expect(hits.length, predicate.id).toBeLessThanOrEqual(1);
+        expect(
+          hits.map(normalise).every((file) => file === path),
+          predicate.id,
+        ).toBe(true);
+      } else {
+        expect(hits.map(normalise), predicate.id).toEqual([path]);
+      }
+    }
+  });
+
+  it('never emits a test whose predicate target fails to resolve', () => {
+    for (const content of Object.values(contentOf)) {
+      expect(content).not.toContain('does not resolve');
+      expect(content).not.toContain('no refused transition');
+      expect(content).not.toContain('no updatable field');
+    }
+  });
+
+  it('tests the derived screen the design asks for, with its route', () => {
+    const screens = derived.predicates.filter((predicate) => predicate.kind === 'ui-screen');
+    expect(screens.length).toBeGreaterThan(0);
+    for (const screen of screens) {
+      expect(titlesIn(contentOf['tests/ui.test.tsx'] ?? '')).toContain(screen.id);
+    }
   });
 });

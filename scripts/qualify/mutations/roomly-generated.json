@@ -1,0 +1,65 @@
+[
+  {
+    "name": "unique-not-mapped-to-409",
+    "file": "server/errors.ts",
+    "from": "case '23505':",
+    "replacement": "case '99999':",
+    "note": "a duplicate unique value falls through to a 500"
+  },
+  {
+    "name": "overlap-check-removed-for-create-and-patch",
+    "file": "server/routes/bookings.ts",
+    "from": "    const [clash] = await tx.select({ id: bookingsTable.id }).from(bookingsTable).where(and(...clashes)).limit(1);",
+    "replacement": "    const [clash] = [] as { id: number }[];",
+    "note": "the shared no-overlap check never finds a clash, so PATCH (and create) skip it"
+  },
+  {
+    "name": "delete-204-without-delete",
+    "file": "server/routes/rooms.ts",
+    "from": "const [deleted] = await db.delete(roomsTable).where(eq(roomsTable.id, id)).returning({ id: roomsTable.id });",
+    "replacement": "const [deleted] = await db.select({ id: roomsTable.id }).from(roomsTable).where(eq(roomsTable.id, id));",
+    "note": "DELETE answers 204 and keeps the row"
+  },
+  {
+    "name": "list-ignores-filters",
+    "file": "server/routes/bookings.ts",
+    "from": "filters.push(query.room_id === undefined ? undefined : eq(bookingsTable.room_id, query.room_id));",
+    "replacement": "filters.push(undefined);",
+    "note": "GET /api/bookings?room_id= returns every row"
+  },
+  {
+    "name": "validation-removed-for-one-field",
+    "file": "server/routes/rooms.ts",
+    "from": "const CreateBody = z.object({\n  name: z.string().min(1).max(60),\n  capacity: z.number().int().min(1).max(200),",
+    "replacement": "const CreateBody = z.object({\n  name: z.string().min(1).max(60),\n  capacity: z.number().int().min(1),",
+    "note": "capacity has no upper bound on create in the API schema; the database CHECK still refuses 201 (equivalent mutant)"
+  },
+  {
+    "name": "data-kept-in-memory-only",
+    "file": "server/db.ts",
+    "from": "const client = new PGlite(dataDir);",
+    "replacement": "const client = new PGlite();",
+    "note": "PGlite ignores DATA_DIR"
+  },
+  {
+    "name": "form-submit-does-nothing",
+    "file": "src/entities/rooms.tsx",
+    "from": "        await api.rooms.create(input);",
+    "replacement": "        void input;",
+    "note": "the create form never calls the API"
+  },
+  {
+    "name": "wrong-status-for-missing-row",
+    "file": "server/routes/rooms.ts",
+    "from": "if (row === undefined) throw notFound(\"Room\");",
+    "replacement": "if (row === undefined) return c.json({} as never, 200);",
+    "note": "GET of a missing room answers 200"
+  },
+  {
+    "name": "transitions-not-enforced-on-update",
+    "file": "server/routes/bookings.ts",
+    "from": "} else if (previous !== null && previous.status !== merged.status) {",
+    "replacement": "} else if (previous !== null && previous.status === \"__never__\") {",
+    "note": "PATCH moves a booking along any edge"
+  }
+]

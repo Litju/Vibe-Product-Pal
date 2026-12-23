@@ -25,7 +25,9 @@ export const walk = async (root) => {
       if (stats.isSymbolicLink()) symlinks.push(rel);
       const anyDepth = ['node_modules', '.git', '.opencode', '.vpp-private'];
       const topLevel = ['data', '.env'];
-      const hit = anyDepth.some((name) => rel.split('/').includes(name)) || topLevel.some((name) => rel === name || rel.startsWith(name + '/'));
+      const hit =
+        anyDepth.some((name) => rel.split('/').includes(name)) ||
+        topLevel.some((name) => rel === name || rel.startsWith(name + '/'));
       if (hit) {
         forbidden.push(rel);
         continue;
@@ -59,7 +61,9 @@ export const verifyChecksums = async (root, files) => {
       mismatches.push(`listed but missing: ${path}`);
       continue;
     }
-    const actual = createHash('sha256').update(await readFile(join(root, path))).digest('hex');
+    const actual = createHash('sha256')
+      .update(await readFile(join(root, path)))
+      .digest('hex');
     checked += 1;
     if (actual !== expected) mismatches.push(`hash differs: ${path}`);
   }

@@ -79,10 +79,29 @@ repository's own static checks.
 
 ```sh
 node scripts/qualify/mutation-controls.mjs --repo <clean export> --spec <spec.json> \
-  --deps <dir containing node_modules> --pnpm <path to pnpm.cjs> [--only <name>] [--json out.json]
+  --deps <dir containing node_modules> --pnpm <path to pnpm.cjs> [--only <name>] [--json out.json] \
+  [--mutations <defects.json>]
 ```
 
 The known-good repository is also judged, as a baseline. It must not be killed.
+A generated app has its own code, so its defects are anchored in its own files and
+passed with `--mutations`. `scripts/qualify/mutations/roomly-generated.json` is the
+list for the Roomly application.
+
+## Test layout and time
+
+The API predicates are split over up to four files (`tests/api.test.ts`,
+`tests/api-2.test.ts`, and so on). Vitest runs files in parallel but tests within a
+file in sequence, and each test still opens its own fresh database. Migrations run
+once per test file into a template database that is copied for each test. On the
+five-entity application (43 tests) the suite took 97 s of wall time with other heavy
+jobs running. The earlier single-file layout took about six minutes under the same load.
+
+## Exit codes
+
+The qualifier exits 0 only when every receipt passed, 1 when a step failed or was not
+run, and 2 when it crashed. It exits promptly after its verdict: any server it started
+is stopped and every child process it spawned is awaited before the process ends.
 
 ## What a pass does not prove
 

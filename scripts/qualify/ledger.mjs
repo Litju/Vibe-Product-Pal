@@ -51,7 +51,15 @@ export class Ledger {
 
   /** Record a step that was not attempted because the run has no basis for it. */
   skip(id, name, reason) {
-    this.receipts.push({ id, name, status: 'not-run', command: null, exitCode: null, durationMs: 0, detail: reason });
+    this.receipts.push({
+      id,
+      name,
+      status: 'not-run',
+      command: null,
+      exitCode: null,
+      durationMs: 0,
+      detail: reason,
+    });
   }
 
   counts() {
@@ -62,6 +70,8 @@ export class Ledger {
 
   /** Exit 0 only when every receipt passed and there is at least one. */
   allPassed() {
-    return this.receipts.length > 0 && this.receipts.every((receipt) => receipt.status === 'passed');
+    return (
+      this.receipts.length > 0 && this.receipts.every((receipt) => receipt.status === 'passed')
+    );
   }
 }

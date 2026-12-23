@@ -48,7 +48,7 @@ docs/requirements.md docs/architecture.md docs/traceability.md
 
 `package.json` carries `"vpp": { "profile": "fullstack-hono-pglite.v1" }`.
 Scripts: `dev`, `build` (`tsc --noEmit && vite build`), `start`
-(`node server/index.ts`), `migrate`, `seed`, `typecheck`, `test` (`vitest run`).
+(`node server/index.ts`), `migrate`, `seed`, `typecheck`, `test` (`vitest run --maxWorkers=2`).
 
 ## HTTP contract
 

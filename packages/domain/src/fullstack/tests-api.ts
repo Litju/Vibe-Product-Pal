@@ -21,15 +21,18 @@ export const entityFor = (model: SystemDataModel, target: string): SystemEntity 
   );
 };
 
+/** Derived invariant targets are `<entity>.<invariantId>`, for example `booking.free`. */
 const invariantFor = (
   model: SystemDataModel,
-  id: string,
+  target: string,
 ): { entity: SystemEntity; invariant: EntityInvariant } | undefined => {
-  for (const entity of model.entities) {
-    const invariant = entity.invariants.find((candidate) => candidate.id === id);
-    if (invariant) return { entity, invariant };
-  }
-  return undefined;
+  const [head, ...rest] = target.split('.');
+  const id = rest.join('.');
+  const entity = model.entities.find(
+    (candidate) => candidate.name === head || candidate.plural === head,
+  );
+  const invariant = entity?.invariants.find((candidate) => candidate.id === id);
+  return entity && invariant ? { entity, invariant } : undefined;
 };
 
 const fieldOf = (entity: SystemEntity, name: string | undefined): EntityField | undefined =>
@@ -440,6 +443,13 @@ const bodyFor = (
     if (!found) return unresolved();
     return { entity: found.entity, lines: invariantTests(found.entity, found.invariant) };
   }
+  if (predicate.kind === 'db-unique' && predicate.target.split('.').length > 1) {
+    // A unique-together rule is targeted by its invariant id; a unique field by its name.
+    const shared = invariantFor(model, predicate.target);
+    if (shared && shared.invariant.kind === 'unique-together') {
+      return { entity: shared.entity, lines: invariantTests(shared.entity, shared.invariant) };
+    }
+  }
   const entity = entityFor(model, predicate.target);
   if (!entity) return unresolved();
   switch (predicate.kind) {
@@ -524,15 +534,33 @@ const baseline = (model: SystemDataModel): string => {
 const suite = (name: string, blocks: readonly string[]): string =>
   [HEADER, 'describe(' + lit(name) + ', () => {', ...blocks, '});', ''].join('\n');
 
-export const apiTestSource = (spec: ImplementationSpecV1): string => {
+/**
+ * Vitest runs test files in parallel but tests within one file in sequence, and each
+ * test opens its own database. The API predicates are therefore spread over several
+ * files, so the suite's wall time falls with the number of files. Each test still gets
+ * a fresh database.
+ */
+export const API_SHARDS = 4;
+
+export const apiTestFiles = (spec: ImplementationSpecV1): { path: string; content: string }[] => {
   const predicates = spec.predicates.filter(
     (predicate) => predicate.kind !== 'persistence-restart' && !predicate.kind.startsWith('ui-'),
   );
-  return suite('generated API contract', [
-    baseline(spec.dataModel),
-    ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
-  ]);
+  const files: { path: string; content: string }[] = [];
+  for (let shard = 0; shard < API_SHARDS; shard += 1) {
+    const chunk = predicates.filter((_, index) => index % API_SHARDS === shard);
+    if (shard > 0 && chunk.length === 0) continue;
+    const tests = chunk.map((predicate) => predicateTest(spec.dataModel, predicate));
+    const blocks = shard === 0 ? [baseline(spec.dataModel), ...tests] : tests;
+    files.push({
+      path: shard === 0 ? 'tests/api.test.ts' : `tests/api-${shard + 1}.test.ts`,
+      content: suite('generated API contract', blocks),
+    });
+  }
+  return files;
 };
+
+export const apiTestSource = (spec: ImplementationSpecV1): string => apiTestFiles(spec)[0]!.content;
 
 export const persistenceTestSource = (spec: ImplementationSpecV1): string => {
   const predicates = spec.predicates.filter(

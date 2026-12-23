@@ -66,7 +66,7 @@ const packageJson = (spec: ImplementationSpecV1): string =>
         migrate: 'node server/migrate.ts',
         seed: 'node server/seed.ts',
         typecheck: 'tsc --noEmit',
-        test: 'vitest run',
+        test: 'vitest run --maxWorkers=2',
       },
       dependencies: FULLSTACK_DEPENDENCIES,
       devDependencies: FULLSTACK_DEV_DEPENDENCIES,

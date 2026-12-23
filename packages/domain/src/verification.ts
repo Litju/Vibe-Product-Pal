@@ -146,7 +146,7 @@ export const summarizePredicates = (
 
 const fileKindOf = (name: string): 'api' | 'persistence' | 'ui' | null => {
   const base = name.replace(/\\/g, '/').split('/').pop() ?? '';
-  if (base === 'api.test.ts') return 'api';
+  if (/^api(-\d+)?\.test\.ts$/.test(base)) return 'api';
   if (base === 'persistence.test.ts') return 'persistence';
   if (base === 'ui.test.tsx') return 'ui';
   return null;

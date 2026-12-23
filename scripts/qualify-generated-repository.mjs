@@ -16,7 +16,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Ledger } from './qualify/ledger.mjs';
-import { freePort, isAlive, killTree, portOpen, redact, run, scrubbedEnv, sleep, spawnLong } from './qualify/process.mjs';
+import {
+  freePort,
+  isAlive,
+  killTree,
+  portOpen,
+  redact,
+  run,
+  scrubbedEnv,
+  sleep,
+  spawnLong,
+} from './qualify/process.mjs';
 import { scanSecrets, verifyChecksums, walk } from './qualify/scan.mjs';
 import { checkPersistence, makeClient, runApiSteps } from './qualify/api.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
@@ -36,7 +46,10 @@ const parseArgs = (argv) => {
     else if (!options.folder) options.folder = arg;
     else throw new Error(`unexpected argument ${arg}`);
   }
-  if (!options.folder) throw new Error('usage: qualify-generated-repository.mjs <folder> [--spec spec.json] [--postgres] [--json out.json]');
+  if (!options.folder)
+    throw new Error(
+      'usage: qualify-generated-repository.mjs <folder> [--spec spec.json] [--postgres] [--json out.json]',
+    );
   return options;
 };
 
@@ -63,6 +76,8 @@ const main = async () => {
   let server = null;
 
   const startServer = async (extraEnv = {}) => {
+    // A server left running by an earlier step would keep the process alive and be orphaned.
+    if (server) await stopServer();
     const port = await freePort();
     const { child, state } = spawnLong(`${pnpm} run start`, {
       cwd: work,
@@ -77,7 +92,10 @@ const main = async () => {
     const deadline = Date.now() + 120000;
     const client = makeClient(server.base);
     while (Date.now() < deadline) {
-      if (server.state.exited) throw new Error(`${label}: server exited with ${server.state.exitCode}: ${server.state.output.slice(-400)}`);
+      if (server.state.exited)
+        throw new Error(
+          `${label}: server exited with ${server.state.exitCode}: ${server.state.output.slice(-400)}`,
+        );
       try {
         const reply = await client('GET', '/api/health');
         if (reply.status === 200) return reply;
@@ -117,7 +135,10 @@ const main = async () => {
         ];
         if (!inventory.files.includes('package.json')) problems.push('package.json is missing');
         if (problems.length > 0) throw new Error(problems.join('; '));
-        return { ok: true, detail: `${inventory.files.length} files; checksums ${checksums.present ? `${checksums.checked} verified` : 'absent'}` };
+        return {
+          ok: true,
+          detail: `${inventory.files.length} files; checksums ${checksums.present ? `${checksums.checked} verified` : 'absent'}`,
+        };
       },
     });
 
@@ -142,17 +163,32 @@ const main = async () => {
         requires,
         command: commandLine,
         run: async () => {
-          const outcome = await run(commandLine, { cwd: work, env: scrubbedEnv({ DATA_DIR: dataDir, ...extraEnv }) });
-          return { ok: outcome.exitCode === 0, exitCode: outcome.exitCode, command: commandLine, detail: outcome.output.slice(-1200) };
+          const outcome = await run(commandLine, {
+            cwd: work,
+            env: scrubbedEnv({ DATA_DIR: dataDir, ...extraEnv }),
+          });
+          return {
+            ok: outcome.exitCode === 0,
+            exitCode: outcome.exitCode,
+            command: commandLine,
+            detail: outcome.output.slice(-1200),
+          };
         },
       });
 
-    await shell('install', 'pnpm install --frozen-lockfile --ignore-scripts', `${pnpm} install --frozen-lockfile --ignore-scripts`, ['copy']);
+    await shell(
+      'install',
+      'pnpm install --frozen-lockfile --ignore-scripts',
+      `${pnpm} install --frozen-lockfile --ignore-scripts`,
+      ['copy'],
+    );
     await shell('typecheck', 'typecheck', `${pnpm} run typecheck`, ['install']);
     await shell('unit', "the repository's own tests", `${pnpm} test`, ['install']);
     await shell('build', 'build', `${pnpm} run build`, ['install']);
     await shell('migrate-1', 'migrate (first run)', `${pnpm} run migrate`, ['install']);
-    await shell('migrate-2', 'migrate (second run, idempotent)', `${pnpm} run migrate`, ['migrate-1']);
+    await shell('migrate-2', 'migrate (second run, idempotent)', `${pnpm} run migrate`, [
+      'migrate-1',
+    ]);
 
     // --- served app over HTTP, PGlite ----------------------------------
     await ledger.step({
@@ -173,12 +209,20 @@ const main = async () => {
       requires: ['start'],
       run: async () => {
         const reply = await makeClient(server.base)('GET', '/api/health');
-        if (reply.status !== 200 || reply.json?.status !== 'ok' || reply.json?.database !== 'ok') throw new Error(`health was ${reply.status} ${reply.text}`);
+        if (reply.status !== 200 || reply.json?.status !== 'ok' || reply.json?.database !== 'ok')
+          throw new Error(`health was ${reply.status} ${reply.text}`);
         return { ok: true, detail: reply.text };
       },
     });
 
-    const sampler = await runApiSteps({ ledger, prefix: 'api', base: server?.base ?? '', spec, tag, requires: ['health'] });
+    const sampler = await runApiSteps({
+      ledger,
+      prefix: 'api',
+      base: server?.base ?? '',
+      spec,
+      tag,
+      requires: ['health'],
+    });
 
     await ledger.step({
       id: 'stop-1',
@@ -186,8 +230,10 @@ const main = async () => {
       requires: ['start'],
       run: async () => {
         const stopped = await stopServer();
-        if (await portOpen(stopped.port)) throw new Error(`port ${stopped.port} still open after stop`);
-        if (isAlive(stopped.pid)) throw new Error(`server process ${stopped.pid} still alive after stop`);
+        if (await portOpen(stopped.port))
+          throw new Error(`port ${stopped.port} still open after stop`);
+        if (isAlive(stopped.pid))
+          throw new Error(`server process ${stopped.pid} still alive after stop`);
         return { ok: true, detail: `pid ${stopped.pid} and port ${stopped.port} released` };
       },
     });
@@ -203,7 +249,13 @@ const main = async () => {
       },
     });
 
-    await checkPersistence({ ledger, prefix: 'api', base: server?.base ?? '', sampler, requires: ['restart'] });
+    await checkPersistence({
+      ledger,
+      prefix: 'api',
+      base: server?.base ?? '',
+      sampler,
+      requires: ['restart'],
+    });
 
     // --- browser --------------------------------------------------------
     const browserHandle = await runBrowserSteps({
@@ -238,8 +290,16 @@ const main = async () => {
             name: 'migrate against PostgreSQL',
             requires: ['pg:container', 'install'],
             run: async () => {
-              const outcome = await run(`${pnpm} run migrate`, { cwd: work, env: scrubbedEnv(env) });
-              return { ok: outcome.exitCode === 0, exitCode: outcome.exitCode, command: `${pnpm} run migrate`, detail: redact(outcome.output.slice(-600), secrets) };
+              const outcome = await run(`${pnpm} run migrate`, {
+                cwd: work,
+                env: scrubbedEnv(env),
+              });
+              return {
+                ok: outcome.exitCode === 0,
+                exitCode: outcome.exitCode,
+                command: `${pnpm} run migrate`,
+                detail: redact(outcome.output.slice(-600), secrets),
+              };
             },
           });
           await ledger.step({
@@ -262,7 +322,14 @@ const main = async () => {
               return { ok: true, detail: reply.text };
             },
           });
-          await runApiSteps({ ledger, prefix: 'pg', base: server.base, spec, tag: `${tag}p`, requires: ['pg:health'] });
+          await runApiSteps({
+            ledger,
+            prefix: 'pg',
+            base: server.base,
+            spec,
+            tag: `${tag}p`,
+            requires: ['pg:health'],
+          });
           await stopServer();
         }
       } finally {
@@ -271,7 +338,10 @@ const main = async () => {
           await ledger.step({
             id: 'pg:cleanup',
             name: 'remove the disposable container',
-            run: async () => ({ ok: gone === true, detail: gone ? 'removed' : 'container still present' }),
+            run: async () => ({
+              ok: gone === true,
+              detail: gone ? 'removed' : 'container still present',
+            }),
           });
         }
       }
@@ -288,11 +358,22 @@ const main = async () => {
     detail: redact(receipt.detail, secrets),
   }));
   const passed = ledger.allPassed();
-  const verdict = { passed, counts: ledger.counts(), folder, spec: options.spec, postgres: options.postgres, receipts };
+  const verdict = {
+    passed,
+    counts: ledger.counts(),
+    folder,
+    spec: options.spec,
+    postgres: options.postgres,
+    receipts,
+  };
   for (const receipt of receipts) {
-    console.log(`${receipt.status.padEnd(8)} ${receipt.id.padEnd(34)} ${String(receipt.exitCode ?? '').padStart(4)} ${String(receipt.durationMs).padStart(7)}ms  ${receipt.name}${receipt.status === 'failed' ? `\n         ${receipt.detail.split('\n').slice(-3).join('\n         ')}` : ''}`);
+    console.log(
+      `${receipt.status.padEnd(8)} ${receipt.id.padEnd(34)} ${String(receipt.exitCode ?? '').padStart(4)} ${String(receipt.durationMs).padStart(7)}ms  ${receipt.name}${receipt.status === 'failed' ? `\n         ${receipt.detail.split('\n').slice(-3).join('\n         ')}` : ''}`,
+    );
   }
-  console.log(`\nqualification ${passed ? 'PASSED' : 'FAILED'}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run`);
+  console.log(
+    `\nqualification ${passed ? 'PASSED' : 'FAILED'}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run`,
+  );
   if (options.json) await writeFile(resolve(options.json), JSON.stringify(verdict, null, 2));
   process.exitCode = passed ? 0 : 1;
 };

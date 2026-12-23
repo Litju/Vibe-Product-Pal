@@ -5,7 +5,8 @@ import type { SystemDataModel } from '../system-data-model';
  * through `createApp(db).request(...)`, with a fresh database directory per test.
  * The generated source avoids template literals so this file stays plain text.
  */
-const HELPERS = `import { mkdtemp, rm } from 'node:fs/promises';
+const HELPERS = `import { rmSync } from 'node:fs';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from 'vitest';
@@ -55,24 +56,44 @@ export const entityNamed = (name: string): EntityMeta => {
   return found;
 };
 
-const start = async (ctx: TestContext): Promise<void> => {
+const open = async (ctx: TestContext): Promise<void> => {
   const handle = await openDatabase();
-  await runMigrations(handle);
   ctx.app = createApp(handle.db);
   ctx.close = handle.close;
 };
 
+// Migrations run once per test file, into a template database that is copied for each test.
+// Every test still gets its own fresh, migrated database directory.
+let template: string | null = null;
+
+const templateData = async (): Promise<string> => {
+  if (template === null) {
+    const dir = await mkdtemp(join(tmpdir(), 'vpp-template-'));
+    process.env.DATA_DIR = join(dir, 'data');
+    const handle = await openDatabase();
+    await runMigrations(handle);
+    await handle.close();
+    template = dir;
+    process.on('exit', () => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+  }
+  return join(template, 'data');
+};
+
 export const openTestApp = async (): Promise<TestContext> => {
   const dir = await mkdtemp(join(tmpdir(), 'vpp-test-'));
-  process.env.DATA_DIR = join(dir, 'data');
+  const data = join(dir, 'data');
+  await cp(await templateData(), data, { recursive: true });
+  process.env.DATA_DIR = data;
   const ctx: TestContext = { dir, seq: 0, app: undefined, close: async () => {} };
-  await start(ctx);
+  await open(ctx);
   return ctx;
 };
 
 export const restartTestApp = async (ctx: TestContext): Promise<void> => {
   await ctx.close();
-  await start(ctx);
+  await open(ctx);
 };
 
 export const disposeTestApp = async (ctx: TestContext): Promise<void> => {

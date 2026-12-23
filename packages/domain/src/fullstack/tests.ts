@@ -1,5 +1,5 @@
 import type { GeneratedFile, ImplementationSpecV1 } from '../implementation-spec';
-import { apiTestSource, persistenceTestSource } from './tests-api';
+import { apiTestFiles, persistenceTestSource } from './tests-api';
 import { helpersSource } from './tests-runtime';
 import { uiTestSource } from './tests-ui';
 
@@ -15,7 +15,7 @@ import { uiTestSource } from './tests-ui';
  */
 export const generateTestFiles = (spec: ImplementationSpecV1): readonly GeneratedFile[] => [
   { path: 'tests/helpers.ts', content: helpersSource(spec.dataModel) },
-  { path: 'tests/api.test.ts', content: apiTestSource(spec) },
+  ...apiTestFiles(spec),
   { path: 'tests/persistence.test.ts', content: persistenceTestSource(spec) },
   { path: 'tests/ui.test.tsx', content: uiTestSource(spec) },
 ];

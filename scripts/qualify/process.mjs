@@ -3,9 +3,27 @@ import { createServer, connect } from 'node:net';
 
 /** Only these variables reach a generated repository. Everything else is dropped. */
 const ALLOWED = [
-  'PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'windir', 'COMSPEC', 'ComSpec',
-  'TEMP', 'TMP', 'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
-  'ProgramFiles', 'ProgramFiles(x86)', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SystemRoot',
+  'SYSTEMROOT',
+  'windir',
+  'COMSPEC',
+  'ComSpec',
+  'TEMP',
+  'TMP',
+  'USERPROFILE',
+  'HOME',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'OS',
 ];
 
 export const scrubbedEnv = (extra = {}) => {
@@ -67,7 +85,9 @@ export const killTree = (pid) =>
   new Promise((resolve) => {
     if (!pid) return resolve();
     if (process.platform === 'win32') {
-      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () =>
+        resolve(),
+      );
     } else {
       try {
         process.kill(-pid, 'SIGKILL');

@@ -30,7 +30,8 @@ export const LIMITS = Object.freeze({
   model: 'deepseek-v4.1-flash',
   providerRequests: 60,
   wallMs: 45 * 60_000,
-  turnMs: 6 * 60_000,
+  // Raised from 6 after run toolshed-7, which was still installing, testing and building.
+  turnMs: 15 * 60_000,
   turnsPerStage: 6,
 });
 
@@ -58,7 +59,9 @@ const ideaId = args[0];
 const outIndex = args.indexOf('--out');
 const idea = IDEAS[ideaId];
 if (idea === undefined || outIndex < 0) {
-  process.stderr.write(`usage: run-idea-to-app.mjs <${Object.keys(IDEAS).join('|')}> --out <dir>\n`);
+  process.stderr.write(
+    `usage: run-idea-to-app.mjs <${Object.keys(IDEAS).join('|')}> --out <dir>\n`,
+  );
   process.exit(2);
 }
 const out = resolve(args[outIndex + 1]);
@@ -177,7 +180,8 @@ try {
       (source, root) => {
         const match = new RegExp(source, 'iu');
         const button = [...document.querySelectorAll(`${root} button`)].find(
-          (item) => match.test((item.textContent ?? '').trim()) && !item.disabled && item.offsetParent,
+          (item) =>
+            match.test((item.textContent ?? '').trim()) && !item.disabled && item.offsetParent,
         );
         button?.click();
         return button?.textContent?.trim() ?? null;
@@ -222,16 +226,13 @@ try {
       await sleep(1000);
     }
     await sleep(2500);
-    const reply = await page.evaluate(
-      ([complete]) => {
-        const done = [...document.querySelectorAll('.message-assistant.message-complete')];
-        const bad = [...document.querySelectorAll('.message-assistant.message-failed')];
-        return done.length > complete
-          ? { ok: true, text: done.at(-1).textContent.trim() }
-          : { ok: false, text: bad.at(-1)?.textContent?.trim() ?? '' };
-      },
-      before,
-    );
+    const reply = await page.evaluate(([complete]) => {
+      const done = [...document.querySelectorAll('.message-assistant.message-complete')];
+      const bad = [...document.querySelectorAll('.message-assistant.message-failed')];
+      return done.length > complete
+        ? { ok: true, text: done.at(-1).textContent.trim() }
+        : { ok: false, text: bad.at(-1)?.textContent?.trim() ?? '' };
+    }, before);
     receipt.conversation.push({ who: 'product-pal', ...reply, requests: requests() });
     say(`pal${reply.ok ? '' : ' (FAILED)'}: ${reply.text.replace(/\s+/gu, ' ').slice(0, 220)}`);
     save();
@@ -267,9 +268,15 @@ try {
     async (turn) => {
       if (turn === 0) return tell(idea.idea);
       if (turn === 1) return tell(idea.facts);
-      if (turn === 2) return tell('Yes, that is right. Please write all of that into the plan and mark it confirmed.');
-      if (turn === 3) return tell('That is the plan I want. Lock it in and move on to the structure.');
-      return tell('Is anything still missing from the plan? If not, save it and go on to the structure.');
+      if (turn === 2)
+        return tell(
+          'Yes, that is right. Please write all of that into the plan and mark it confirmed.',
+        );
+      if (turn === 3)
+        return tell('That is the plan I want. Lock it in and move on to the structure.');
+      return tell(
+        'Is anything still missing from the plan? If not, save it and go on to the structure.',
+      );
     },
   );
   await stage(
@@ -279,8 +286,11 @@ try {
       const composed = (state.arenas.System.workingState?.payload?.components?.length ?? 0) > 0;
       if (composed) return tell('That looks right. Save the structure and move on to the design.');
       if (turn === 0)
-        return tell('Please propose how this app should be put together, including everything it has to remember and the rules it must keep.');
-      if (await press(/^(apply proposal|apply structure|apply architecture|apply)$/u)) return undefined;
+        return tell(
+          'Please propose how this app should be put together, including everything it has to remember and the rules it must keep.',
+        );
+      if (await press(/^(apply proposal|apply structure|apply architecture|apply)$/u))
+        return undefined;
       return tell('Yes, I am happy with that proposal. Please apply it.');
     },
   );
@@ -308,13 +318,24 @@ try {
   await stage(
     'Change',
     (state) => state.arenas.Product.workingRevision > originalRevision,
-    async (turn) =>
-      tell(turn === 0 ? idea.change : 'That change is not in the app yet. Please try again and save it.'),
+    async (turn) => {
+      if (await press(/^apply change$/u)) return undefined;
+      return tell(
+        turn === 0
+          ? idea.change
+          : 'That change is not in the app yet. Please try again and save it.',
+      );
+    },
   );
   await stage(
     'Preview',
     (state) => accepted(state, 'Product') !== undefined && state.activeArena === 'Export',
-    async (turn) => tell(turn === 0 ? 'Good. Save the app and get it ready to export.' : 'Please save the app and move on to export.'),
+    async (turn) =>
+      tell(
+        turn === 0
+          ? 'Good. Save the app and get it ready to export.'
+          : 'Please save the app and move on to export.',
+      ),
   );
 
   say('== Export');

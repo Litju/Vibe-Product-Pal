@@ -850,6 +850,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         memory: '2g',
         cpus: '1',
         pids: 256,
+        // Two test workers each hold a template database and a copy, about 40 MB apiece.
+        tmpfsSize: '512m',
         command: ['pnpm', 'run', script],
       },
       timeoutMs,
