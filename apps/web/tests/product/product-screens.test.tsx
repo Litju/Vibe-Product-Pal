@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FullStackPreview } from '../../src/product/studio/ProductWorkspace';
 import { DataModelView } from '../../src/product/studio/DataModelView';
-import { preparedSourceChangeFrom } from '../../src/product/components/ProductPalRail';
+import {
+  isChangeStillOpen,
+  preparedSourceChangeFrom,
+} from '../../src/product/components/ProductPalRail';
 import type { ProductSessionSnapshot } from '../../src/product/studio/arena-sessions';
 
 afterEach(cleanup);
@@ -251,6 +254,14 @@ describe('a prepared change with several files', () => {
     });
     expect(prepared?.files[3]).toMatchObject({ before: '', after: 'fresh' });
     expect(prepared?.promotion).toBe(promotion);
+  });
+
+  it('offers a prepared change only while the app is at the revision it was prepared from', () => {
+    const change = { promotion: { baseWorkingRevision: 1 } };
+    expect(isChangeStillOpen(change, 1)).toBe(true);
+    // Product Pal applied it itself, so the app moved on and nothing is left to decide.
+    expect(isChangeStillOpen(change, 2)).toBe(false);
+    expect(isChangeStillOpen(change, undefined)).toBe(true);
   });
 
   it('names one file in the summary when only one changed, and shows nothing when nothing changed', () => {

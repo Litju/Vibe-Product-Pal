@@ -687,6 +687,19 @@ const checkLabelFor = (snapshot: ProductSessionSnapshot): string =>
     ? problemsLabel(snapshot.diagnostics.length)
     : verificationHeadline(snapshot.verification, snapshot.checkProfile, 0);
 
+/**
+ * Whether a prepared change still waits for a decision. The server applies one only to the
+ * revision it was prepared from. Once the app has moved on, usually because Product Pal
+ * applied it itself, pressing Apply could only fail, so it is not offered.
+ */
+export const isChangeStillOpen = (
+  change: { readonly promotion: unknown },
+  workingRevision: number | undefined,
+): boolean => {
+  const base = asRecord(change.promotion)?.baseWorkingRevision;
+  return typeof base !== 'number' || workingRevision === undefined || base === workingRevision;
+};
+
 const COMPOSER_PLACEHOLDERS: Readonly<Record<PresentationArena, string>> = {
   Brainstorm: 'Describe what you want to make…',
   System: 'Ask about the structure…',
@@ -2740,7 +2753,11 @@ export const ProductPalRail = ({
                   toolActivities={toolActivities}
                 />
               )}
-              {preparedChange === null ? null : (
+              {preparedChange === null ||
+              !isChangeStillOpen(
+                preparedChange,
+                productSnapshot.project.arenas?.Product?.workingRevision,
+              ) ? null : (
                 <div className="pal-outcome-cards" id="product-pal-change-preview">
                   <ProductPalApproval
                     summary={preparedChange.summary}

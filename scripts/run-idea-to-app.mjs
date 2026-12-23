@@ -391,13 +391,12 @@ try {
   await stage(
     'Change',
     (state) => state.arenas.Product.workingRevision > originalRevision,
+    // The request comes first, whatever is already on the page. After that a person presses
+    // Apply when it is offered, and asks again when that did not do it.
     async (turn) => {
-      if (await press(/^apply change$/u)) return undefined;
-      return tell(
-        turn === 0
-          ? idea.change
-          : 'That change is not in the app yet. Please try again and save it.',
-      );
+      if (turn === 0) return tell(idea.change);
+      if (turn % 2 === 1 && (await press(/^apply change$/u))) return undefined;
+      return tell('That change is not in the app yet. Please try again and save it.');
     },
   );
   await stage(
