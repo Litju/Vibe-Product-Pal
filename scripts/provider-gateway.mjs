@@ -1,0 +1,309 @@
+/**
+ * The one door between a measured run and the model provider.
+ *
+ * A limit read from a log after the fact cannot stop the request that breaks it: one run
+ * capped at 60 sent 66. Here a request reaches the provider only after it has taken a
+ * numbered slot on disk, so request N+1 has nowhere to go, whoever sends it: a parallel
+ * step, an SDK retry, a workflow redelivery, or a second process sharing the ledger.
+ *
+ * Ledger directory:
+ *   run.json         the run id, limit and model, written once and never changed
+ *   slots/0001.json  taken before dispatch, exclusively, and flushed to disk
+ *   done/0001.json   how that request ended; a slot without one still counts
+ *   answers/         recorded answers, so an identical redelivery is answered, not resent
+ *   events.jsonl     refusals, replays and cancellation
+ *
+ * Request headers are never written, because they carry the credential.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  writeSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+/** Outcomes a request can end in. `client-closed` is the caller giving up or being cancelled. */
+export const OUTCOMES = Object.freeze([
+  'answered',
+  'provider-error',
+  'provider-timeout',
+  'connection-lost',
+  'client-closed',
+  'run-cancelled',
+]);
+
+/** Creates a file only when it does not exist, and returns once it is on disk. */
+const writeOnce = (path, value) => {
+  let handle;
+  try {
+    handle = openSync(path, 'wx', 0o600);
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+  try {
+    writeSync(handle, typeof value === 'string' ? value : JSON.stringify(value));
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
+  return true;
+};
+
+const slotName = (slot) => `${String(slot).padStart(4, '0')}.json`;
+
+/** Everything the ledger proves about a run, read from disk only. */
+export const readLedger = (directory) => {
+  const run = JSON.parse(readFileSync(join(directory, 'run.json'), 'utf8'));
+  const slots = readdirSync(join(directory, 'slots'))
+    .sort()
+    .map((name) => {
+      const done = join(directory, 'done', name);
+      return {
+        ...JSON.parse(readFileSync(join(directory, 'slots', name), 'utf8')),
+        ...(existsSync(done)
+          ? JSON.parse(readFileSync(done, 'utf8'))
+          : { outcome: 'unknown-in-flight-at-exit' }),
+      };
+    });
+  const eventsPath = join(directory, 'events.jsonl');
+  const events = existsSync(eventsPath)
+    ? readFileSync(eventsPath, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
+  return { ...run, used: slots.length, slots, events };
+};
+
+export const startProviderGateway = async ({
+  directory,
+  runId,
+  limit,
+  model,
+  upstream,
+  requestTimeoutMs = 110_000,
+}) => {
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('GATEWAY_LIMIT_INVALID');
+  for (const part of ['slots', 'done', 'answers'])
+    mkdirSync(join(directory, part), { recursive: true });
+  const declared = { runId, limit, model };
+  if (!writeOnce(join(directory, 'run.json'), declared)) {
+    // A restart continues the same allowance. It can never open a new or larger one.
+    const existing = JSON.parse(readFileSync(join(directory, 'run.json'), 'utf8'));
+    if (JSON.stringify(existing) !== JSON.stringify(declared))
+      throw new Error('GATEWAY_RUN_ALREADY_DECLARED_DIFFERENTLY');
+  }
+
+  const used = () => readdirSync(join(directory, 'slots')).length;
+  const event = (type, detail = {}) =>
+    appendFileSync(
+      join(directory, 'events.jsonl'),
+      `${JSON.stringify({ at: new Date().toISOString(), type, ...detail })}\n`,
+    );
+  const reserve = (detail) => {
+    for (let slot = 1; slot <= limit; slot += 1) {
+      const path = join(directory, 'slots', slotName(slot));
+      if (existsSync(path)) continue;
+      if (writeOnce(path, { slot, at: new Date().toISOString(), ...detail })) return slot;
+    }
+    return null;
+  };
+
+  const inFlight = new Map();
+  const controllers = new Set();
+  let cancelled = null;
+  const secret = randomBytes(24).toString('base64url');
+  const prefix = `/${secret}`;
+
+  // 403 is not in the SDK's list of statuses worth retrying, so a refusal is final.
+  const refuse = (response, code, message) => {
+    event('refused', { code });
+    response
+      .writeHead(403, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ error: { type: 'run_policy', code, message } }));
+  };
+  const send = (response, answer) =>
+    response.writeHead(answer.status, { 'content-type': answer.contentType }).end(answer.body);
+
+  const recordedAnswer = (key) => {
+    const path = join(directory, 'answers', `${key}.json`);
+    if (!existsSync(path)) return null;
+    const { status, contentType, body } = JSON.parse(readFileSync(path, 'utf8'));
+    return { status, contentType, body: Buffer.from(body, 'base64') };
+  };
+
+  const dispatch = async ({ slot, key, path, headers, body, response }) => {
+    const controller = new AbortController();
+    controllers.add(controller);
+    let reason = null;
+    const abort = (why) => {
+      reason ??= why;
+      controller.abort();
+    };
+    controller.cancelRun = () => abort('run-cancelled');
+    const timer = setTimeout(() => abort('provider-timeout'), requestTimeoutMs);
+    response.once('close', () => {
+      if (!response.writableFinished) abort('client-closed');
+    });
+    const from = Date.now();
+    const finish = (outcome, detail = {}) => {
+      writeOnce(join(directory, 'done', slotName(slot)), {
+        outcome,
+        ms: Date.now() - from,
+        ...detail,
+      });
+      return outcome;
+    };
+    try {
+      const reply = await fetch(`${upstream}${path}`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      const contentType = reply.headers.get('content-type') ?? 'application/json';
+      response.writeHead(reply.status, { 'content-type': contentType });
+      const chunks = [];
+      for await (const chunk of reply.body ?? []) {
+        chunks.push(Buffer.from(chunk));
+        response.write(chunk);
+      }
+      const answer = { status: reply.status, contentType, body: Buffer.concat(chunks) };
+      const requestId = reply.headers.get('x-request-id') ?? undefined;
+      // Recorded before the caller sees the end, so a redelivery can never race past it.
+      if (reply.ok)
+        writeOnce(join(directory, 'answers', `${key}.json`), {
+          ...answer,
+          body: answer.body.toString('base64'),
+        });
+      finish(reply.ok ? 'answered' : 'provider-error', { status: reply.status, requestId });
+      response.end();
+      return reply.ok ? answer : null;
+    } catch (error) {
+      const outcome = finish(reason ?? 'connection-lost', {
+        error: error instanceof Error ? (error.cause?.code ?? error.name) : 'unknown',
+      });
+      if (response.headersSent) response.destroy();
+      else if (outcome === 'run-cancelled')
+        refuse(response, 'RUN_CANCELLED', 'This run was cancelled.');
+      else
+        response.writeHead(outcome === 'provider-timeout' ? 504 : 502).end(
+          JSON.stringify({
+            error: { type: 'gateway', code: outcome.toUpperCase().replaceAll('-', '_') },
+          }),
+        );
+      return null;
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(controller);
+    }
+  };
+
+  const server = createServer((request, response) => {
+    void (async () => {
+      const path = request.url ?? '/';
+      if (request.method !== 'POST' || !path.startsWith(`${prefix}/`)) {
+        response.writeHead(404).end();
+        return;
+      }
+      const parts = [];
+      let size = 0;
+      for await (const chunk of request) {
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          refuse(response, 'REQUEST_TOO_LARGE', 'The request is larger than this run allows.');
+          return;
+        }
+        parts.push(chunk);
+      }
+      const body = Buffer.concat(parts);
+      let asked;
+      try {
+        asked = JSON.parse(body.toString('utf8')).model;
+      } catch {
+        asked = undefined;
+      }
+      if (asked !== model) {
+        refuse(response, 'MODEL_NOT_ALLOWED', `This run may use only ${model}.`);
+        return;
+      }
+      const session = String(request.headers['x-opencode-session'] ?? '');
+      const route = path.slice(prefix.length);
+      // The same conversation sending the same bytes is the same step delivered again.
+      const key = createHash('sha256').update(`${session}\n${route}\n`).update(body).digest('hex');
+      for (;;) {
+        const recorded = recordedAnswer(key);
+        if (recorded !== null) {
+          event('replayed', { key: key.slice(0, 16) });
+          send(response, recorded);
+          return;
+        }
+        if (cancelled !== null) {
+          refuse(response, 'RUN_CANCELLED', 'This run was cancelled.');
+          return;
+        }
+        const first = inFlight.get(key);
+        if (first === undefined) break;
+        // Wait for the delivery already under way. If it failed, this one is a real retry.
+        await first;
+      }
+      const slot = reserve({ key: key.slice(0, 16), session, bytes: body.length });
+      if (slot === null) {
+        refuse(response, 'RUN_REQUEST_LIMIT', `This run has used all ${limit} model requests.`);
+        return;
+      }
+      const headers = Object.fromEntries(
+        ['authorization', 'content-type', 'accept', 'user-agent', 'x-opencode-session']
+          .filter((name) => typeof request.headers[name] === 'string')
+          .map((name) => [name, request.headers[name]]),
+      );
+      const work = dispatch({ slot, key, path: route, headers, body, response });
+      inFlight.set(key, work);
+      await work.finally(() => inFlight.delete(key));
+    })().catch((error) => {
+      // The ledger could not be used, so nothing may be sent.
+      event('failed-closed', { error: error instanceof Error ? error.message : 'unknown' });
+      if (response.headersSent) response.destroy();
+      else refuse(response, 'LEDGER_UNAVAILABLE', 'The request ledger could not be used.');
+    });
+  });
+  server.requestTimeout = 0;
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const cancel = (reason) => {
+    if (cancelled !== null) return;
+    cancelled = reason;
+    event('cancelled', { reason });
+    for (const controller of controllers) controller.cancelRun();
+  };
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}${prefix}`,
+    limit,
+    used,
+    exhausted: () => used() >= limit,
+    activeRequests: () => controllers.size,
+    cancel,
+    ledger: () => readLedger(directory),
+    stop: async () => {
+      cancel('gateway stopped');
+      await Promise.allSettled([...inFlight.values()]);
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+};

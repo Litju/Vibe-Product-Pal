@@ -9,7 +9,8 @@
  * state only to decide which ordinary sentence comes next and to record what
  * happened. The export is written by the product through the folder picker.
  *
- * Limits are fixed here, before any run. Reaching one ends the run as a failure.
+ * Limits are fixed here, before any run. Reaching one ends the run as a failure. The
+ * request limit is enforced by provider-gateway.mjs, before a request is sent.
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -24,7 +25,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { chromeExecutable, sleep, startWebHost } from './twin-parity.mjs';
+import { startProviderGateway } from './provider-gateway.mjs';
+import { chromeExecutable, realProviderEnvironment, sleep, startWebHost } from './twin-parity.mjs';
 
 export const LIMITS = Object.freeze({
   model: 'deepseek-v4.1-flash',
@@ -78,20 +80,41 @@ const receipt = {
   exportedFiles: 0,
   outcome: 'incomplete',
 };
+/** Why a run ended. A stage not reached is the product's result; the others are the run's. */
+class RunEnded extends Error {
+  constructor(outcome, message) {
+    super(message);
+    this.outcome = outcome;
+  }
+}
 const save = () => writeFileSync(join(out, 'receipt.json'), JSON.stringify(receipt, null, 2));
 const say = (line) => process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${line}\n`);
 const started = Date.now();
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'vpp-idea-to-app-'));
+// The runtime is given the gateway's address in place of the provider's, so every request
+// it can make, including a retry or a redelivered step, has to take a slot first.
+const gateway = await startProviderGateway({
+  directory: join(out, 'requests'),
+  runId: `idea-to-app:${ideaId}`,
+  limit: LIMITS.providerRequests,
+  model: LIMITS.model,
+  upstream: (realProviderEnvironment().VPP_EVE_BASE_URL ?? 'https://opencode.ai/zen/go/v1').replace(
+    /\/+$/u,
+    '',
+  ),
+});
+process.env.VPP_EVE_BASE_URL = gateway.baseUrl;
 const host = await startWebHost(dataRoot, hostToken, { realProvider: true });
-const requests = () =>
-  (readFileSync(host.eveDiagnosticsPath, 'utf8').match(/provider=opencode-go/gu) ?? []).length;
+const requests = () => gateway.used();
 const guard = () => {
   receipt.providerRequests = requests();
-  if (receipt.providerRequests >= LIMITS.providerRequests)
-    throw new Error(`LIMIT: ${receipt.providerRequests} provider requests used.`);
-  if (Date.now() - started > LIMITS.wallMs) throw new Error('LIMIT: wall time used.');
+  if (gateway.ledger().events.some(({ code }) => code === 'RUN_REQUEST_LIMIT'))
+    throw new RunEnded('request-limit', `All ${LIMITS.providerRequests} model requests were used.`);
+  if (Date.now() - started > LIMITS.wallMs)
+    throw new RunEnded('wall-time-limit', `The run passed ${LIMITS.wallMs / 60_000} minutes.`);
 };
+process.once('SIGINT', () => gateway.cancel('interrupted'));
 
 const browser = await puppeteer.launch({
   executablePath: chromeExecutable(),
@@ -217,12 +240,36 @@ try {
     await composer.type(text, { delay: 1 });
     await page.keyboard.press('Enter');
     // The caps also hold inside a turn: a long one must not overrun them unseen.
-    const turnDeadline = Date.now() + LIMITS.turnMs;
+    const turnStarted = Date.now();
+    let reported = turnStarted;
+    let lastWork = '';
     for (;;) {
       const now = await count();
       if (now[0] > before[0] || now[1] > before[1]) break;
       guard();
-      if (Date.now() > turnDeadline) throw new Error('LIMIT: turn time used.');
+      // A long turn is described by what it is doing, never by how long it has been quiet.
+      if (Date.now() - reported > 30_000) {
+        reported = Date.now();
+        const work = readFileSync(host.toolDispatchLog, 'utf8').trim().split('\n').at(-1) ?? '';
+        const state =
+          gateway.activeRequests() > 0
+            ? 'waiting for the model'
+            : work === lastWork
+              ? 'still in the same step'
+              : 'working';
+        lastWork = work;
+        const progress = {
+          seconds: Math.round((reported - turnStarted) / 1000),
+          requests: requests(),
+          state,
+          lastTool: work.slice(0, 160),
+        };
+        receipt.conversation.push({ who: 'progress', ...progress });
+        say(`  ... ${progress.seconds}s, ${progress.requests} requests, ${state}`);
+        save();
+      }
+      if (Date.now() - turnStarted > LIMITS.turnMs)
+        throw new RunEnded('turn-time-limit', `One turn passed ${LIMITS.turnMs / 60_000} minutes.`);
       await sleep(1000);
     }
     await sleep(2500);
@@ -249,7 +296,7 @@ try {
     receipt.stages.push({ name, complete, requests: requests(), at: new Date().toISOString() });
     await shot(name.toLowerCase());
     save();
-    if (!complete) throw new Error(`STAGE_NOT_REACHED: ${name}`);
+    if (!complete) throw new RunEnded('stage-not-reached', `STAGE_NOT_REACHED: ${name}`);
     say(`== ${name} done (${requests()} requests)`);
   };
 
@@ -357,15 +404,25 @@ try {
   if (!existsSync(join(exported, 'package.json'))) throw new Error('EXPORT_NOT_WRITTEN');
   receipt.outcome = 'exported';
 } catch (error) {
+  receipt.outcome = error instanceof RunEnded ? error.outcome : 'harness-error';
   receipt.error = error instanceof Error ? error.message : String(error);
+  // Nothing may go on spending after the run has ended.
+  gateway.cancel(receipt.outcome);
   say(`STOPPED: ${receipt.error}`);
   if (page !== undefined) await shot('stopped');
 } finally {
-  receipt.providerRequests = requests();
-  receipt.finishedAt = new Date().toISOString();
-  save();
   await browser.close().catch(() => undefined);
   await host.stop();
+  await gateway.stop();
+  const ledger = gateway.ledger();
+  receipt.providerRequests = ledger.used;
+  receipt.requestOutcomes = ledger.slots.reduce(
+    (counts, { outcome }) => ({ ...counts, [outcome]: (counts[outcome] ?? 0) + 1 }),
+    {},
+  );
+  receipt.replayedDeliveries = ledger.events.filter(({ type }) => type === 'replayed').length;
+  receipt.finishedAt = new Date().toISOString();
+  save();
   // Kept beside the receipt, so a failed run can be examined without another provider call.
   cpSync(dataRoot, join(out, 'project-data'), { recursive: true });
   rmSync(dataRoot, { recursive: true, force: true });
