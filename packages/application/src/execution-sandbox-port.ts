@@ -35,6 +35,8 @@ export type SandboxTask =
         | 'lint'
         | 'test'
         | 'build'
+        /** Not a script: the evaluator observes the running app from outside. */
+        | 'requirements'
         | 'lock_dependencies'
         | 'install_dependencies'
         | 'verify_checksums';
@@ -51,7 +53,7 @@ export interface SandboxTaskResult {
   readonly timedOut: boolean;
   /** Set when this is the recorded pass for the very same source, and nothing was run again. */
   readonly reused?: true;
-  /** For the tests of a generated app: which of the plan's requirements they proved. */
+  /** For a generated app: which requirements are proved, or for `test`, which it claims. */
   readonly requirements?: RequirementCoverage;
 }
 
@@ -101,6 +103,19 @@ export interface SandboxWorkingTreeDiff {
   }[];
 }
 
+/**
+ * A second instance of the app, for the evaluator alone: the same source, a new empty database,
+ * and no connection to the app a person is using. Closing it removes its data.
+ */
+export interface AcceptanceTarget {
+  /** Where it runs, for the evidence. */
+  readonly environment: string;
+  readonly url: string;
+  /** Stops the process and starts it again on the same data. Answers with its address. */
+  restart(): Promise<string>;
+  close(): Promise<void>;
+}
+
 export interface ExecutionSandboxPort {
   probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
   /** Optional: a one-time setup of this computer, run only when a person asks for it. */
@@ -132,6 +147,12 @@ export interface ExecutionSandboxPort {
     /** Optional: true only after the app answered its readiness check. */
     readonly ready?: boolean;
   }>;
+  /** Optional: absent where the host cannot serve an app the evaluator can reach. */
+  openAcceptance?(input: {
+    readonly sandbox: SandboxHandle;
+    readonly canonicalRevision: number;
+    readonly workspaceFingerprint: string;
+  }): Promise<AcceptanceTarget>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;

@@ -149,10 +149,11 @@ describe('checks', () => {
       'typecheck',
       'test',
       'build',
+      'requirements',
     ]);
     expect(
       checkPlanFor('app', ['package.json', 'pnpm-lock.yaml']).steps.map((step) => step.task),
-    ).toEqual(['install_dependencies', 'typecheck', 'test', 'build']);
+    ).toEqual(['install_dependencies', 'typecheck', 'test', 'build', 'requirements']);
   });
 
   it('keeps the V1 steps and says only that types were checked', () => {
@@ -167,10 +168,19 @@ describe('checks', () => {
   });
 
   it('says all checks passed only for a full-stack app, and names failures by count', () => {
-    expect(verificationHeadline('passed', 'app', 0)).toBe('All checks passed');
-    const some = { total: 14, passed: 12, unproven: ['a', 'b'] };
+    expect(verificationHeadline('passed', 'app', 0)).toBe(
+      'Checks passed · requirements not verified',
+    );
+    const some = { total: 14, passed: 12, unproven: ['a', 'b'], basis: 'evaluator' as const };
+    // What the app's own tests say is a claim, however good it looks.
+    expect(
+      verificationHeadline('passed', 'app', 0, { ...some, passed: 14, basis: 'app-claim' }),
+    ).toBe('Checks passed · requirements not verified');
+    expect(verificationHeadline('passed', 'app', 0, { ...some, passed: 14 })).toBe(
+      'All checks passed',
+    );
     expect(verificationHeadline('passed', 'app', 0, some)).toBe(
-      'Checks passed · 12 of 14 requirements tested',
+      'Checks passed · 12 of 14 requirements verified',
     );
     expect(verificationHeadline('passed', 'app', 0, null, true)).toBe(
       'Checks passed for the earlier plan',

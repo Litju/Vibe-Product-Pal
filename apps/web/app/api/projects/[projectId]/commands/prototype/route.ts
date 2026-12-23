@@ -46,6 +46,7 @@ const taskNames = new Set([
   'lint',
   'test',
   'build',
+  'requirements',
   'lock_dependencies',
   'install_dependencies',
   'verify_checksums',

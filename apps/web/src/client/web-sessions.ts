@@ -41,6 +41,7 @@ const CHECK_FALLBACKS: Readonly<Record<CheckTask, string>> = {
   typecheck: 'The app checks did not finish.',
   test: 'The app tests did not finish.',
   build: 'The app could not be built.',
+  requirements: 'The app could not be observed.',
 };
 
 const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null => {
@@ -1276,7 +1277,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       verification,
       steps,
       checkProfile: plan.checkProfile,
-      requirements: receipts.find(({ task }) => task === 'test')?.requirements ?? null,
+      requirements: receipts.find(({ task }) => task === 'requirements')?.requirements ?? null,
     };
   };
 
@@ -1338,7 +1339,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           this.outcome = 'App checks found issues.';
           return;
         }
-        if (step.task === 'test')
+        if (step.task === 'requirements')
           this.requirements = (data.requirements as RequirementCoverage | undefined) ?? null;
         this.setCheckStatus(step.task, 'passed');
       }

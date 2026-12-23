@@ -11,9 +11,11 @@ import {
   WORKSPACE_LIMITS,
   workspaceChangesToDiff,
   workspaceLanguageFor,
+  type AcceptanceEvidence,
   type JsonValue,
   type ProductSourceFileV1,
-  requirementCoverageFrom,
+  claimedCoverageFrom,
+  provenCoverageFrom,
   checkChangedFile,
   checkChangedOlderTree,
   validateWorkspaceTree,
@@ -22,6 +24,7 @@ import {
   type WorkspaceErrorCode,
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
+import { observeRequirements } from './acceptance/observe.mjs';
 import { sha256FileContent } from './export-service';
 import {
   canonicalProjectFingerprint,
@@ -276,7 +279,7 @@ const READ_MANY_LIMIT = 20;
 const READ_MANY_CHARACTERS = 200_000;
 /** A new check does not start after this long, so the caller's request can still be answered. */
 const CHECKS_START_BUDGET_MS = 100_000;
-const CHECK_TASKS = ['typecheck', 'lint', 'test', 'build'] as const;
+const CHECK_TASKS = ['typecheck', 'lint', 'test', 'build', 'requirements'] as const;
 type CheckTask = (typeof CHECK_TASKS)[number];
 const isCheckTask = (task: string): task is CheckTask =>
   (CHECK_TASKS as readonly string[]).includes(task);
@@ -660,7 +663,11 @@ export class PrototypeApplicationService {
       const manifest = draft.find(({ path }) => path === 'package.json');
       const hasLockfile = draft.some(({ path }) => path === 'pnpm-lock.yaml');
       const scripts = manifest === undefined ? null : parseManifest(manifest.content)?.scripts;
-      const planned = CHECK_TASKS.filter((task) => scripts?.[task] !== undefined);
+      const planned = CHECK_TASKS.filter((task) =>
+        task === 'requirements'
+          ? workspace.artifact.implementation?.profile === 'fullstack-hono-pglite.v1'
+          : scripts?.[task] !== undefined,
+      );
       if (planned.length === 0)
         return failure('INVALID_OPERATION', 'This source defines no checks to run.');
       const checks: SandboxTaskResult[] = [];
@@ -741,23 +748,19 @@ export class PrototypeApplicationService {
       const earlier = await this.earlierPass(workspace, name);
       if (earlier !== undefined) return earlier;
     }
-    const execute = () =>
-      this.execution.executeTask({
-        sandbox: workspace.sandbox,
-        canonicalRevision: workspace.canonicalRevision,
-        workspaceFingerprint: workspace.workspaceFingerprint,
-        task,
-      });
-    if (!isCheckTask(name)) return execute();
+    if (!isCheckTask(name)) return this.execution.executeTask({ ...bindingOf(workspace), task });
     const before = workspaceFingerprintFor(await this.draftFiles(workspace));
     const startedAt = Date.now();
-    const ran = await execute();
+    const ran =
+      name === 'requirements'
+        ? await this.observeRequirements(workspace, before)
+        : await this.execution.executeTask({ ...bindingOf(workspace), task });
     const durationMs = Date.now() - startedAt;
     const implementation = workspace.artifact.implementation;
     const result: SandboxTaskResult =
       name !== 'test' || implementation === undefined
         ? ran
-        : { ...ran, requirements: requirementCoverageFrom(implementation.predicates, ran.output) };
+        : { ...ran, requirements: claimedCoverageFrom(implementation.predicates, ran.output) };
     // A check that rewrote the source says nothing about either version of it.
     if (before !== workspaceFingerprintFor(await this.draftFiles(workspace))) return result;
     // The answer matters more than its record, so a failed write does not fail the check.
@@ -780,6 +783,65 @@ export class PrototypeApplicationService {
     else results.delete(name);
     this.passes.set(workspace.sandbox.id, { source: before, results });
     return result;
+  }
+
+  /**
+   * Observes a separate instance of the app from outside it. The app's output is not read, so a
+   * replaced test script, a missing test or a forged report changes nothing here.
+   */
+  private async observeRequirements(
+    workspace: Workspace,
+    sourceFingerprint: string,
+  ): Promise<SandboxTaskResult> {
+    const base = {
+      task: 'requirements' as const,
+      canonicalRevision: workspace.canonicalRevision,
+      workspaceFingerprint: workspace.workspaceFingerprint,
+      timedOut: false,
+    };
+    const spec = workspace.artifact.implementation;
+    if (spec === undefined)
+      return { ...base, ok: false, exitCode: 2, output: 'This app was not built from a plan.' };
+    if (this.execution.openAcceptance === undefined)
+      return {
+        ...base,
+        ok: true,
+        exitCode: 0,
+        output: 'This computer cannot run the app where the evaluator can observe it.',
+        requirements: { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' },
+      };
+    const startedAt = this.options.now();
+    const target = await this.execution.openAcceptance(bindingOf(workspace));
+    let run;
+    try {
+      run = await observeRequirements({ spec, target });
+    } finally {
+      await target.close();
+    }
+    const evidence: AcceptanceEvidence = {
+      format: 'vpp-acceptance.v1',
+      environment: target.environment,
+      sourceFingerprint,
+      specFingerprint: spec.specFingerprint,
+      startedAt,
+      finishedAt: this.options.now(),
+      ...run,
+    };
+    const failed = run.observations.filter(({ status }) => status === 'failed');
+    const unseen = run.observations.filter(({ status }) => status === 'not-observed');
+    const requirements = provenCoverageFrom(spec, evidence, sourceFingerprint);
+    return {
+      ...base,
+      ok: run.complete && failed.length === 0,
+      exitCode: run.complete && failed.length === 0 ? 0 : 1,
+      output: [
+        `${requirements.passed} of ${requirements.total} requirements were observed to hold.`,
+        ...(run.complete ? [] : ['The evaluation ended early, so none of it counts.']),
+        ...failed.map(({ predicateId, detail }) => `FAILED ${predicateId}: ${detail}`),
+        ...unseen.map(({ predicateId, detail }) => `not observed ${predicateId}: ${detail}`),
+      ].join('\n'),
+      requirements,
+    };
   }
 
   public async previewPrototype(
@@ -1279,6 +1341,12 @@ interface Workspace extends CanonicalWorkspace {
   readonly sandboxSessionId: string;
   readonly sandbox: Awaited<ReturnType<ExecutionSandboxPort['ensurePrototypeSession']>>;
 }
+
+const bindingOf = ({ sandbox, canonicalRevision, workspaceFingerprint }: Workspace) => ({
+  sandbox,
+  canonicalRevision,
+  workspaceFingerprint,
+});
 
 interface PromotionWorkspace extends CanonicalWorkspace {
   readonly sandboxSessionId: string;

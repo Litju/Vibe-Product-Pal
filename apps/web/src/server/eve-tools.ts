@@ -669,6 +669,7 @@ const runTool = async (
               taskName === 'lint' ||
               taskName === 'test' ||
               taskName === 'build' ||
+              taskName === 'requirements' ||
               taskName === 'lock_dependencies' ||
               taskName === 'install_dependencies' ||
               taskName === 'verify_checksums'

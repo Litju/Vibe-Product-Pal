@@ -68,9 +68,10 @@ describe('full-stack checks', () => {
     const tasks = mutateResult.mock.calls
       .filter(([, path, body]) => path === '/commands/prototype' && body.action === 'execute')
       .map(([, , body]) => (body as { task: string }).task);
-    expect(tasks).toEqual(['install_dependencies', 'typecheck', 'test', 'build']);
+    expect(tasks).toEqual(['install_dependencies', 'typecheck', 'test', 'build', 'requirements']);
     expect(session.getSnapshot().checkProfile).toBe('app');
     expect(session.getSnapshot().checkSteps.map((step) => step.status)).toEqual([
+      'passed',
       'passed',
       'passed',
       'passed',
@@ -84,10 +85,12 @@ describe('full-stack checks', () => {
       task,
       ok,
       sourceFingerprint,
-      ...(task === 'test' ? { requirements: { total: 3, passed: 2, unproven: ['x'] } } : {}),
+      ...(task === 'requirements'
+        ? { requirements: { total: 3, passed: 2, unproven: ['x'] } }
+        : {}),
     });
     const record = fullStackRecord({ lockfile: true });
-    const all = [receipt('typecheck'), receipt('test'), receipt('build')];
+    const all = [receipt('typecheck'), receipt('test'), receipt('build'), receipt('requirements')];
     const shown = (checkReceipts: readonly ReturnType<typeof receipt>[]) =>
       setup({ ...record, checkReceipts } as WebWorkspaceRecord).session.getSnapshot();
     expect(shown(all)).toMatchObject({
@@ -121,6 +124,7 @@ describe('full-stack checks', () => {
       ['typecheck', 'failed'],
       ['test', 'not-run'],
       ['build', 'not-run'],
+      ['requirements', 'not-run'],
     ]);
     expect(session.getSnapshot().diagnostics).toMatchObject([
       { file: 'src/App.tsx', severity: 'error' },

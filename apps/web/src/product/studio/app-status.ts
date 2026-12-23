@@ -20,7 +20,8 @@ export type CheckTask =
   | 'install_dependencies'
   | 'typecheck'
   | 'test'
-  | 'build';
+  | 'build'
+  | 'requirements';
 
 export type CheckStepStatus = 'not-run' | 'running' | 'passed' | 'failed';
 
@@ -39,9 +40,10 @@ const CHECK_LABELS: Readonly<Record<CheckTask, string>> = {
   typecheck: 'Types checked',
   test: 'Tests run',
   build: 'Built',
+  requirements: 'Requirements observed',
 };
 
-/** The checks a product runs, in order. Full-stack apps also run tests and a build. */
+/** The checks a product runs, in order. A full-stack app is also tested, built and observed. */
 export const checkPlanFor = (
   profile: 'app' | 'v1',
   sourcePaths: readonly string[],
@@ -55,6 +57,7 @@ export const checkPlanFor = (
           'typecheck',
           'test',
           'build',
+          'requirements',
         ]
       : ['lock_dependencies', 'install_dependencies', 'typecheck'];
   return {
@@ -151,8 +154,10 @@ export const verificationHeadline = (
     case 'passed':
       if (checkProfile !== 'app') return 'Types checked';
       if (behindPlan) return 'Checks passed for the earlier plan';
-      return requirements !== null && requirements.passed < requirements.total
-        ? `Checks passed · ${requirements.passed} of ${requirements.total} requirements tested`
+      // Only the evaluator's own observations count. What the app's tests say is its claim.
+      if (requirements?.basis !== 'evaluator') return 'Checks passed · requirements not verified';
+      return requirements.passed < requirements.total
+        ? `Checks passed · ${requirements.passed} of ${requirements.total} requirements verified`
         : 'All checks passed';
     case 'failed':
       return problems > 0 ? `${problems} problem${problems === 1 ? '' : 's'}` : 'Checks failed';
