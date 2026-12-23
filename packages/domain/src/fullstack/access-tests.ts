@@ -15,12 +15,105 @@ import { mutableFieldOf, updateValue } from './tests-api';
 const lit = (value: unknown): string => JSON.stringify(value);
 
 /**
- * tests/helpers.ts where every request has a person behind it. The first administrator signs up
- * once for each file, in the template database, because hashing a password takes a moment.
+ * Accounts and the database for tests/helpers.ts. Opening a database takes about a second, and
+ * these apps have twice as many tests, so a file opens one and empties it before each test.
  */
-export const accessHelpers = (source: string, access: SystemAccess): string =>
+const ACCOUNT_HELPERS = String.raw`export const PASSWORD = 'correct horse battery';
+const ORIGIN = 'http://localhost';
+const ACCOUNT_TABLES = ['users', 'organizations', 'memberships', 'sessions'];
+const TABLES = [...ACCOUNT_TABLES, 'invitations', 'auth_attempts', ...ENTITIES.map((entity) => entity.plural)];
+
+let shared: TestContext | null = null;
+let people = 0;
+
+const open = async (ctx: TestContext): Promise<void> => {
+  process.env.DATA_DIR = ctx.dir;
+  const handle = await openDatabase();
+  await runMigrations(handle);
+  ctx.db = handle.db;
+  ctx.app = createApp(handle.db);
+  ctx.close = handle.close;
+};
+
+const openShared = async (): Promise<TestContext> => {
+  const dir = await mkdtemp(join(tmpdir(), 'vpp-test-'));
+  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  const ctx: TestContext = { dir, seq: 0, app: undefined, db: undefined as unknown as Database, cookie: '', role: '', close: async () => {} };
+  await open(ctx);
+  // Hashing a password takes a moment, so the first administrator signs up once and is put back for each test.
+  const first = await signUp(ctx, 'first');
+  for (const table of ACCOUNT_TABLES) await ctx.db.execute(sql.raw('create table saved_' + table + ' as select * from ' + table));
+  return { ...first, seq: 0 };
+};
+
+/** An empty app with one organization, seen by its administrator. */
+export const openTestApp = async (): Promise<TestContext> => {
+  shared ??= await openShared();
+  await shared.db.execute(sql.raw('truncate table ' + TABLES.join(', ') + ' restart identity cascade'));
+  for (const table of ACCOUNT_TABLES) {
+    await shared.db.execute(sql.raw('insert into ' + table + ' overriding system value select * from saved_' + table));
+    await shared.db.execute(sql.raw("select setval(pg_get_serial_sequence('" + table + "', 'id'), 1)"));
+  }
+  people = 0;
+  return { ...shared };
+};
+
+export const restartTestApp = async (ctx: TestContext): Promise<void> => {
+  await ctx.close();
+  await open(ctx);
+  shared = { ...ctx, seq: 0 };
+};
+
+/** The next test empties the database, so there is nothing to remove here. */
+export const disposeTestApp = async (_ctx: TestContext): Promise<void> => {};
+
+const cookieFrom = (response: Response): string => (response.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+const signedInBy = async (ctx: TestContext, path: string, body: Record<string, unknown>, role: string): Promise<TestContext> => {
+  const response = await ctx.app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error('setup: POST ' + path + ' returned ' + response.status + ' ' + (await response.text()));
+  people += 1;
+  // Sample values are numbered. Each person starts at another number, so theirs never clash.
+  return { ...ctx, cookie: cookieFrom(response), role, seq: people * 500 };
+};
+
+export const visitor = (ctx: TestContext): TestContext => ({ ...ctx, cookie: '', role: '' });
+
+/** A new organization, seen by its administrator. */
+export const signUp = (ctx: TestContext, name: string): Promise<TestContext> =>
+  signedInBy(ctx, '/api/auth/register', { organization_name: name, name, email: name + '@example.com', password: PASSWORD }, 'admin');
+
+export const signIn = (ctx: TestContext, name: string, password = PASSWORD): Promise<TestContext> =>
+  signedInBy(ctx, '/api/auth/sign-in', { email: name + '@example.com', password }, ctx.role);
+
+/** Someone who joins the organization of admin with an invitation. */
+export const addMember = async (admin: TestContext, name: string, role: string): Promise<TestContext> => {
+  const invitation = await call(admin, 'POST', '/api/auth/invitations', { email: name + '@example.com', role });
+  return signedInBy(admin, '/api/auth/invitations/accept', { token: invitation.body.token, name, password: PASSWORD }, role);
+};
+
+`;
+
+/** tests/helpers.ts where every request has a person behind it. */
+export const accessHelpers = (source: string, access: SystemAccess): string => {
+  const start = source.indexOf('const open = async');
+  const end = source.indexOf('export interface Reply {');
+  if (start < 0 || end < start) throw new Error('tests/helpers.ts has another shape.');
+  const helpers = source.slice(0, start) + ACCOUNT_HELPERS + source.slice(end);
+  return adaptHelpers(helpers) + actorHelpers(access);
+};
+
+const adaptHelpers = (helpers: string): string =>
   (
     [
+      [
+        "import { cp, mkdtemp, rm } from 'node:fs/promises';\n",
+        "import { mkdtemp } from 'node:fs/promises';\n",
+      ],
+      [
+        "import { expect } from 'vitest';\n",
+        "import { sql } from 'drizzle-orm';\nimport { expect } from 'vitest';\n",
+      ],
       [
         "import { openDatabase } from '../server/db.ts';\n",
         "import { openDatabase, type Database } from '../server/db.ts';\n",
@@ -32,56 +125,6 @@ export const accessHelpers = (source: string, access: SystemAccess): string =>
       [
         '  app: any;\n',
         "  app: any;\n  db: Database;\n  /** Who sends the requests. '' is a visitor. */\n  cookie: string;\n  role: string;\n",
-      ],
-      [
-        '  ctx.app = createApp(handle.db);\n',
-        '  ctx.db = handle.db;\n  ctx.app = createApp(handle.db);\n',
-      ],
-      [
-        'let template: string | null = null;\n',
-        [
-          'let template: string | null = null;',
-          "let firstAdmin = '';",
-          '',
-          "export const PASSWORD = 'correct horse battery';",
-          "const ORIGIN = 'http://localhost';",
-          '',
-          '/** Sends a request like a page of the app does, with the cookie of ctx or of no one. */',
-          'const cookieFrom = (response: Response): string => (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";',
-          '',
-          'const signedInBy = async (ctx: TestContext, path: string, body: Record<string, unknown>, role: string): Promise<TestContext> => {',
-          "  const response = await ctx.app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN }, body: JSON.stringify(body) });",
-          "  if (!response.ok) throw new Error('setup: POST ' + path + ' returned ' + response.status + ' ' + (await response.text()));",
-          '  people += 1;',
-          '  // Sample values are numbered. Each person starts at another number, so theirs never clash.',
-          '  return { ...ctx, cookie: cookieFrom(response), role, seq: people * 500 };',
-          '};',
-          'let people = 0;',
-          '',
-          'export const visitor = (ctx: TestContext): TestContext => ({ ...ctx, cookie: "", role: "" });',
-          '',
-          '/** A new organization, seen by its administrator. */',
-          'export const signUp = (ctx: TestContext, name: string): Promise<TestContext> =>',
-          "  signedInBy(ctx, '/api/auth/register', { organization_name: name, name, email: name + '@example.com', password: PASSWORD }, 'admin');",
-          '',
-          'export const signIn = (ctx: TestContext, name: string, password = PASSWORD): Promise<TestContext> =>',
-          "  signedInBy(ctx, '/api/auth/sign-in', { email: name + '@example.com', password }, ctx.role);",
-          '',
-          '/** Someone who joins the organization of admin with an invitation. */',
-          'export const addMember = async (admin: TestContext, name: string, role: string): Promise<TestContext> => {',
-          "  const invitation = await call(admin, 'POST', '/api/auth/invitations', { email: name + '@example.com', role });",
-          "  return signedInBy(admin, '/api/auth/invitations/accept', { token: invitation.body.token, name, password: PASSWORD }, role);",
-          '};',
-          '',
-        ].join('\n'),
-      ],
-      [
-        '    await runMigrations(handle);\n    await handle.close();\n',
-        "    await runMigrations(handle);\n    const app = createApp(handle.db);\n    firstAdmin = (await signUp({ dir, seq: 0, app, db: handle.db, cookie: '', role: '', close: async () => {} }, 'first')).cookie;\n    await handle.close();\n",
-      ],
-      [
-        '{ dir, seq: 0, app: undefined, close: async () => {} };',
-        "{ dir, seq: 0, app: undefined, db: undefined as unknown as Database, cookie: firstAdmin, role: 'admin', close: async () => {} };",
       ],
       [
         '  text: string;\n  body: any;\n}\n',
@@ -104,7 +147,9 @@ export const accessHelpers = (source: string, access: SystemAccess): string =>
         '  return { status: response.status, text, body, headers: response.headers };\n',
       ],
     ] as const
-  ).reduce((text, [from, to]) => swap(text, from, to), source) +
+  ).reduce((text, [from, to]) => swap(text, from, to), helpers);
+
+const actorHelpers = (access: SystemAccess): string =>
   [
     '/**',
     ' * A body that actor may send. The rows it points at come from the administrator, except where',
