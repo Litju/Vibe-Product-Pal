@@ -246,7 +246,9 @@ export const startProviderGateway = async ({
       }
       const session = String(request.headers['x-opencode-session'] ?? '');
       const route = path.slice(prefix.length);
-      // The same conversation sending the same bytes is the same step delivered again.
+      // The same conversation sending the same bytes is the same step delivered again: each
+      // step's request carries everything before it, so a new step never repeats an old one.
+      // The runtime sends no request id that could tell more.
       const key = createHash('sha256').update(`${session}\n${route}\n`).update(body).digest('hex');
       for (;;) {
         const recorded = recordedAnswer(key);
@@ -323,7 +325,9 @@ export const startProviderGateway = async ({
     beginTask: (label, taskLimit) => {
       if (task !== null) throw new Error('GATEWAY_TASK_ALREADY_RUNNING');
       if (!Number.isInteger(taskLimit) || taskLimit < 0) throw new Error('GATEWAY_LIMIT_INVALID');
-      task = { label, limit: taskLimit, used: 0, refused: 0 };
+      // What this task already used, before a restart or in another process, still counts.
+      const already = readLedger(directory).slots.filter((slot) => slot.task === label).length;
+      task = { label, limit: taskLimit, used: already, refused: 0 };
     },
     taskUse: () => (task === null ? null : { ...task }),
     /** Ends the task: its open requests are stopped, and later ones have no task to run in. */

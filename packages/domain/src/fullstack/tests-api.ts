@@ -534,33 +534,16 @@ const baseline = (model: SystemDataModel): string => {
 const suite = (name: string, blocks: readonly string[]): string =>
   [HEADER, 'describe(' + lit(name) + ', () => {', ...blocks, '});', ''].join('\n');
 
-/**
- * Vitest runs test files in parallel but tests within one file in sequence, and each
- * test opens its own database. The API predicates are therefore spread over several
- * files, so the suite's wall time falls with the number of files. Each test still gets
- * a fresh database.
- */
-export const API_SHARDS = 4;
-
-export const apiTestFiles = (spec: ImplementationSpecV1): { path: string; content: string }[] => {
+/** One file, so the suite starts one database for all of these and copies it for each test. */
+export const apiTestSource = (spec: ImplementationSpecV1): string => {
   const predicates = spec.predicates.filter(
     (predicate) => predicate.kind !== 'persistence-restart' && !predicate.kind.startsWith('ui-'),
   );
-  const files: { path: string; content: string }[] = [];
-  for (let shard = 0; shard < API_SHARDS; shard += 1) {
-    const chunk = predicates.filter((_, index) => index % API_SHARDS === shard);
-    if (shard > 0 && chunk.length === 0) continue;
-    const tests = chunk.map((predicate) => predicateTest(spec.dataModel, predicate));
-    const blocks = shard === 0 ? [baseline(spec.dataModel), ...tests] : tests;
-    files.push({
-      path: shard === 0 ? 'tests/api.test.ts' : `tests/api-${shard + 1}.test.ts`,
-      content: suite('generated API contract', blocks),
-    });
-  }
-  return files;
+  return suite('generated API contract', [
+    baseline(spec.dataModel),
+    ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
+  ]);
 };
-
-export const apiTestSource = (spec: ImplementationSpecV1): string => apiTestFiles(spec)[0]!.content;
 
 export const persistenceTestSource = (spec: ImplementationSpecV1): string => {
   const predicates = spec.predicates.filter(

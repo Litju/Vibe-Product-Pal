@@ -377,7 +377,6 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
     const earlierConversation = state.replacesSession
       ? await this.earlierConversation(input, controller.signal)
       : [];
-    state.replacesSession = false;
     clientContext = {
       vpp: {
         projectId: boundInput.projectId,
@@ -399,6 +398,8 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
     }
     if (first.done || first.value.type !== 'turn.started')
       throw new Error('The assistant could not start.');
+    // Only now has the new session been told. A send that failed must tell it again.
+    state.replacesSession = false;
     const turnId = first.value.data.turnId;
     const handle: ProductPalTurnHandle = {
       idempotencyKey: input.idempotencyKey,

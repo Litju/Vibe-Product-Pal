@@ -109,8 +109,9 @@ texts are inside the image under `/usr/share/doc`. The qualifier's optional Post
 pulls the official `postgres:18.7-alpine` image in the same way.
 
 Development-only tooling (Electron Forge, Vitest, ESLint, Prettier, WebdriverIO,
-Playwright/Puppeteer, axe-core) is likewise MIT or Apache-2.0 and is not
-redistributed with the product.
+Puppeteer, axe-core) is not redistributed with the product. Most of it is MIT, ISC, BSD or
+Apache-2.0; axe-core is MPL-2.0. The audit covers what is installed in production and does
+not review development tooling.
 
 ## Regenerating this file
 

@@ -153,19 +153,41 @@ const productNameFrom = (input: DeriveImplementationSpecInput): string => {
   return sentence.length > 0 ? sentence.slice(0, 60) : input.projectId;
 };
 
-const ACCESS_CONTROL =
-  /\b(?:sign(?:s|ed|ing)?[ -]?(?:in|up)|log(?:s|ged|ging)?[ -]?(?:in|on)|passwords?|user accounts?|roles?|permissions?|admins?|administrators?|tenants?|only (?:the |an? )?\w+ (?:can|may) (?:see|view|edit|change|delete|approve))\b/iu;
-const RULED_OUT = /\b(?:no|not|without|never|don't|doesn't|isn't|aren't|nobody|none)\b/iu;
+/** Words for a way in, or for kinds of user. These can be ruled out: "no sign-in is needed". */
+const SIGN_IN =
+  /\b(?:sign(?:s|ed|ing)?[ -]?(?:in|up)|log(?:s|ged|ging)?[ -]?(?:in|on)|passwords?|user accounts?|roles?|permissions?|admins?|administrators?|tenants?)\b/giu;
+const RULED_OUT_BEFORE =
+  /\b(?:no|not|without|never|(?:don|doesn|isn|aren|won)['’]t)\b[^,:]{0,24}$/iu;
+const RULED_OUT_AFTER =
+  /^[^,:]{0,16}\b(?:not|isn['’]t|aren['’]t) (?:needed|required|wanted|necessary)\b/iu;
+/** Limits on who may do or see something. Here "not" is the limit itself, so it rules nothing out. */
+const RESTRICTION = new RegExp(
+  [
+    String.raw`\bonly (?:the |an? )?\w+(?: \w+)? (?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b`,
+    String.raw`\b(?:can|may|should) only (?:see|view|read|edit|change|delete|access|manage) (?:their|his|her|its|his or her) own\b`,
+    String.raw`\b(?:see|view|read|edit|change|delete|access|manage)s? only (?:their|his|her) own\b`,
+    String.raw`\b(?:users?|people|staff|members?|employees?|volunteers?|customers?|clients?|patients?|visitors?|guests?|viewers?|editors?|managers?|others?|anyone else|nobody else|no one else) (?:\w+ ){0,3}(?:can|may|must|should)(?: ?not|['’]t)? (?:see|view|read|edit|change|delete|approve|access)\b`,
+    String.raw`\b(?:private|confidential) to\b`,
+  ].join('|'),
+  'iu',
+);
 
 /**
- * Whether an accepted decision asks for sign-in, roles or private data. A clause that rules
- * it out ("no sign-in is needed") does not count. It errs towards saying yes, because a
- * needless warning costs a line and a missing one leaves private data open.
+ * Whether an accepted decision asks for sign-in, roles or private data. It errs towards
+ * saying yes, because a needless warning costs a line and a missing one leaves data open.
  */
 export const asksForAccessControl = (statement: string): boolean =>
   statement
-    .split(/[.;!?\n]|, (?:and|but) /u)
-    .some((clause) => ACCESS_CONTROL.test(clause) && !RULED_OUT.test(clause));
+    .split(/[.;!?\n]/u)
+    .some(
+      (sentence) =>
+        RESTRICTION.test(sentence) ||
+        [...sentence.matchAll(SIGN_IN)].some(
+          (match) =>
+            !RULED_OUT_BEFORE.test(sentence.slice(0, match.index)) &&
+            !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
+        ),
+    );
 
 /**
  * Derives the implementation contract from exact accepted snapshots.
@@ -375,8 +397,13 @@ export const deriveImplementationSpec = (
         component.id,
         `${component.kind} component "${component.name}" is not generated in the frontend-only profile; the data model is empty.`,
       );
+    if (component.kind === 'Auth')
+      gap(
+        'system',
+        `${component.id}-access-control`,
+        `Auth component "${component.name}" is not generated. This app has no sign-in or roles: anyone who can open it can read and change everything in it.`,
+      );
     if (
-      component.kind === 'Auth' ||
       component.kind === 'Worker' ||
       component.kind === 'Queue' ||
       component.kind === 'ExternalService' ||
@@ -385,7 +412,7 @@ export const deriveImplementationSpec = (
       gap(
         'system',
         component.id,
-        `${component.kind} component "${component.name}" is not generated; authentication, background work, queues, external services and file storage are out of scope for this profile.`,
+        `${component.kind} component "${component.name}" is not generated; background work, queues, external services and file storage are out of scope for this profile.`,
       );
   }
 

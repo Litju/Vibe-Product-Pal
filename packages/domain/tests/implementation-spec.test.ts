@@ -384,6 +384,11 @@ describe('access control that the profile does not generate', () => {
     'There are two roles, editor and viewer.',
     'Each tenant has its own data. No email is sent.',
     'No email is needed, but users log in with a code.',
+    'Users may only view their own invoices.',
+    'Users with no roles may not approve invoices.',
+    'Each client sees only their own bookings.',
+    'Visitors cannot edit anything.',
+    'Notes are private to the therapist.',
   ])('is reported when a decision asks for it: %s', (statement) => {
     expect(asksForAccessControl(statement)).toBe(true);
   });
@@ -394,6 +399,10 @@ describe('access control that the profile does not generate', () => {
     'Use made-up data only, without logins.',
     'The coordinator adds rooms and books them.',
     'A drill bit rolls off the bench.',
+    'Sign-in is not needed for this.',
+    'I must not be able to delete an exercise that is assigned to someone.',
+    'It is only for me at my practice, one computer, no sign-in.',
+    'Two people use one shared log, no accounts to manage.',
   ])('is not reported otherwise: %s', (statement) => {
     expect(asksForAccessControl(statement)).toBe(false);
   });

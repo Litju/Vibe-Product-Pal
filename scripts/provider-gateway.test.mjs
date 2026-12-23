@@ -228,3 +228,15 @@ test('ending a task stops the request it left open', async () => {
   await pending;
   assert.deepEqual(use.outcomes, { 'task-ended': 1 });
 });
+
+test('a task that begins again after a restart keeps what it had used', async () => {
+  const first = await open({ limit: 10, perTask: true });
+  first.beginTask('T1', 2);
+  await ask(first, 'a');
+  await first.stop();
+  const second = await open({ limit: 10, perTask: true });
+  second.beginTask('T1', 2);
+  assert.equal((await ask(second, 'b')).status, 200);
+  assert.equal((await ask(second, 'c')).status, 403);
+  assert.equal(received.length, 2);
+});

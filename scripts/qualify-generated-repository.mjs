@@ -176,6 +176,23 @@ const main = async () => {
         },
       });
 
+    // This profile generates no access control, so an app that asks for it cannot qualify,
+    // however well the rest works.
+    if (spec !== null) {
+      await ledger.step({
+        id: 'supported-scope',
+        name: 'the approved plan asks for nothing this profile leaves open',
+        requires: ['copy'],
+        command: 'read the gaps in the specification',
+        run: async () => {
+          const open = (spec.gaps ?? []).filter(({ id }) => id.endsWith('-access-control'));
+          return {
+            ok: open.length === 0,
+            detail: open.map(({ reason }) => reason).join(' ') || 'no access control was asked for',
+          };
+        },
+      });
+    }
     await shell(
       'install',
       'pnpm install --frozen-lockfile --ignore-scripts',

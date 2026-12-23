@@ -63,6 +63,9 @@ node scripts/qualify-generated-repository.mjs <folder> \
   overlapping bookings must produce exactly one `201` and three `409`. The
   container is removed in a `finally`, and removal is verified.
 
+When the specification reports that sign-in, roles or private data were asked for, the
+step `supported-scope` fails, because this profile generates none of them.
+
 Every step is a receipt with its command, exit code, duration and status. A step
 whose prerequisite did not pass is `not-run`, never `failed`. The process exits 0
 only when every receipt passed.
@@ -90,10 +93,10 @@ list for the Roomly application.
 
 ## Test layout and time
 
-The API predicates are split over up to four files (`tests/api.test.ts`,
-`tests/api-2.test.ts`, and so on). Vitest runs files in parallel but tests within a
-file in sequence, and each test still opens its own fresh database. Migrations run
-once per test file into a template database that is copied for each test.
+The API predicates share one file, `tests/api.test.ts`. Migrations run once per test file
+into a template database, which is copied for each test, so every test has its own fresh
+database. Splitting the file over four was measured and removed: with one worker it only
+starts the database more often (114 s against 91 s for the same 23 tests on Windows).
 
 `pnpm test` runs `tests/run.ts`, which uses one worker. A file's database takes about
 one gigabyte while it starts, and inside the sandbox (one CPU, 2 GB) a second worker was
