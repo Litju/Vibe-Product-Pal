@@ -31,6 +31,6 @@ Set `VPP_PUBLIC_REGISTRATION=true` to enable public Google registration. Legacy 
 
 Run `pnpm install --frozen-lockfile` and `pnpm package` from a clean checkout on Windows with Node.js 24 and pnpm 9.15.4. The packaging script stages the application and Product Pal alongside Electron. Package the entire `apps/desktop/out/VibeProductPal-win32-x64/` directory as a ZIP and verify the extracted copy on a disposable Windows profile. Include the license and third-party notices with the distribution.
 
-Run the packaged journey, lifecycle checks and real provider qualification. Check the Authenticode status on the executable and report it in the release notes. Generate a SHA-256 digest of the final ZIP and publish it in `SHA256SUMS.txt` alongside the exact file tested.
+Run `node scripts/check-screenshot-turn.mjs` on the build first: it sends Product Pal messages that carry a screenshot, which no other gate does. Run the packaged journey, lifecycle checks and real provider qualification. Check the Authenticode status on the executable and report it in the release notes. Generate a SHA-256 digest of the final ZIP and publish it in `SHA256SUMS.txt` alongside the exact file tested.
 
 The desktop app reads OpenCode Go credentials from the current user's existing OpenCode login or `OPENCODE_API_KEY`. It also reads `.env` from the `VibeProductPal` folder in the user's Documents directory. Keep this file outside the distributable. Start the app again after changing the configuration.
