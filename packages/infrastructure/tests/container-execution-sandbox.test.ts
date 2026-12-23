@@ -67,6 +67,24 @@ afterEach(() => {
   else process.env.VPP_UNIT_HOST_CANARY = previous;
 });
 
+describe('image preparation', () => {
+  const prepared = async (here: readonly string[]) => {
+    const runtime = new FakeRuntime((args) =>
+      args[0] === 'image'
+        ? { exitCode: here.some((name) => args[2]!.startsWith(name)) ? 0 : 1 }
+        : undefined,
+    );
+    await ContainerExecutionSandboxPort.prepareImage(runtime);
+    return runtime.calls.map(([command]) => command).filter((command) => command !== 'image');
+  };
+
+  it('downloads and builds only what is not here yet, so it works offline once set up', async () => {
+    expect(await prepared([])).toEqual(['pull', 'build']);
+    expect(await prepared(['node:24-slim@sha256:'])).toEqual(['build']);
+    expect(await prepared(['vpp-sandbox-runtime:'])).toEqual([]);
+  });
+});
+
 const syncedPort = async (
   runtime: FakeRuntime,
   manifest?: { readonly scripts: Readonly<Record<string, string>> },

@@ -579,10 +579,21 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         };
   }
 
-  /** Explicit image preparation: pulls the pinned base, then builds the runtime tag. */
+  /**
+   * Explicit image preparation. Both names are exact, one by digest and one by the hash of its
+   * Dockerfile, so an image that is already here is the right one and needs no download.
+   */
   public static async prepareImage(runtime: ContainerRuntime): Promise<string> {
-    const pull = await runtime.invoke(['pull', SANDBOX_BASE_IMAGE], { timeoutMs: 600_000 });
-    if (pull.exitCode !== 0) throw new Error(`Pulling ${SANDBOX_BASE_IMAGE} failed.`);
+    const present = async (image: string): Promise<boolean> =>
+      (await runtime.invoke(['image', 'inspect', image], { timeoutMs: 30_000 })).exitCode === 0;
+    if (await present(RUNTIME_IMAGE_TAG)) return RUNTIME_IMAGE_TAG;
+    if (!(await present(SANDBOX_BASE_IMAGE))) {
+      const pull = await runtime.invoke(['pull', SANDBOX_BASE_IMAGE], { timeoutMs: 600_000 });
+      if (pull.exitCode !== 0)
+        throw new Error(
+          `Pulling ${SANDBOX_BASE_IMAGE} failed: ${redactSandboxOutput(pull.stderr).trim().slice(-300)}`,
+        );
+    }
     const directory = await mkdtemp(join(tmpdir(), 'vpp-sandbox-image-'));
     try {
       await writeFile(join(directory, 'Dockerfile'), RUNTIME_DOCKERFILE, 'utf8');
