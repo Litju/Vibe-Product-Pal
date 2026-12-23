@@ -25,6 +25,8 @@ class FakeEngine implements ContainerRuntime {
   public readonly networks = new Map<string, string>();
   public readonly volumes = new Map<string, string>();
   public imageReady = true;
+  /** `docker inspect` runs into its time limit, as it does on a busy computer. */
+  public silent = false;
   /** Containers `docker rm` cannot remove. */
   public stuck = false;
   public constructor(private readonly port: () => number) {}
@@ -74,6 +76,7 @@ class FakeEngine implements ContainerRuntime {
         if (!this.stuck) this.containers.delete(args.at(-1) ?? '');
         return undefined;
       case 'inspect':
+        if (this.silent) return { exitCode: 1, timedOut: true };
         return { stdout: this.containers.has(args.at(-1) ?? '') ? 'true' : '' };
       case 'port':
         return { stdout: `127.0.0.1:${this.port()}` };
@@ -160,6 +163,17 @@ describe('the apps a project is running', () => {
     await expect(port.stopApps('mine')).rejects.toThrow(/still running/u);
     expect(await port.runningApps('mine')).toHaveLength(1);
     engine.stuck = false;
+    expect(await port.stopApps('mine')).toBe(1);
+  });
+
+  it('does not take a silent Docker for a stopped app', async () => {
+    const engine = await engineWithApp();
+    const port = new ContainerExecutionSandboxPort(engine);
+    await start(port, 'mine', 'person');
+    engine.silent = true;
+    await expect(port.runningApps('mine')).rejects.toThrow(/did not say/u);
+    await expect(port.stopApps('mine')).rejects.toThrow(/did not say/u);
+    engine.silent = false;
     expect(await port.stopApps('mine')).toBe(1);
   });
 
