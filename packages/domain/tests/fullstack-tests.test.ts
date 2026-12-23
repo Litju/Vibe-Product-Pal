@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 import {
@@ -533,6 +537,7 @@ describe('generated test suite', () => {
       'tests/api.test.ts',
       'tests/helpers.ts',
       'tests/persistence.test.ts',
+      'tests/run.ts',
       'tests/ui.test.tsx',
     ]);
   });
@@ -641,5 +646,55 @@ describe('a derived spec goes through the generator without drift', () => {
     for (const screen of screens) {
       expect(titlesIn(contentOf['tests/ui.test.tsx'] ?? '')).toContain(screen.id);
     }
+  });
+});
+
+describe('tests/run.ts, the generated test script', () => {
+  const source =
+    generateTestFiles(spec).find((file) => file.path === 'tests/run.ts')?.content ?? '';
+
+  /** Runs the real script against a stand-in for Vitest that behaves as `body` says. */
+  const runWith = (body: string) => {
+    const root = mkdtempSync(join(tmpdir(), 'vpp-run-ts-'));
+    try {
+      mkdirSync(join(root, 'tests'));
+      mkdirSync(join(root, 'node_modules', 'vitest'), { recursive: true });
+      writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+      writeFileSync(join(root, 'tests', 'run.ts'), source);
+      writeFileSync(join(root, 'tests', 'a.test.ts'), '');
+      writeFileSync(join(root, 'tests', 'b.test.ts'), '');
+      writeFileSync(
+        join(root, 'node_modules', 'vitest', 'vitest.mjs'),
+        `import { writeFileSync } from 'node:fs';
+const out = process.argv.find((arg) => arg.startsWith('--outputFile.json=')).split('=')[1];
+const report = (names, extra = {}) => writeFileSync(out, JSON.stringify({ success: true, numTotalTests: names.length, testResults: names.map((name) => ({ name: '/app/tests/' + name })), ...extra }));
+${body}`,
+      );
+      const run = spawnSync(process.execPath, [join(root, 'tests', 'run.ts')], {
+        encoding: 'utf8',
+      });
+      return { code: run.status, stderr: run.stderr };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it('passes when every test file reported and passed', () => {
+    expect(runWith("report(['a.test.ts', 'b.test.ts']);").code).toBe(0);
+  });
+
+  it.each([
+    ['Vitest exits 0 and reports nothing', '', 'before it reported a result'],
+    ['no test ran', 'report([]);', 'no test ran'],
+    ['a test file never reported', "report(['a.test.ts']);", 'b.test.ts'],
+    [
+      'a test failed but the exit code says 0',
+      "report(['a.test.ts', 'b.test.ts'], { success: false });",
+      'a test failed',
+    ],
+  ])('fails when %s', (_name, body, message) => {
+    const outcome = runWith(body);
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toContain(message);
   });
 });

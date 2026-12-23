@@ -183,7 +183,31 @@ const main = async () => {
       ['copy'],
     );
     await shell('typecheck', 'typecheck', `${pnpm} run typecheck`, ['install']);
-    await shell('unit', "the repository's own tests", `${pnpm} test`, ['install']);
+    // The exit code is not enough: a suite whose workers were killed has exited 0 with nothing run.
+    // So the count of passed tests must cover every predicate that a generated test can carry.
+    const carried = (spec?.predicates ?? []).filter(
+      (predicate) => predicate.kind !== 'ui-navigation' && predicate.kind !== 'ui-form-submit',
+    ).length;
+    await ledger.step({
+      id: 'unit',
+      name: "the repository's own tests",
+      requires: ['install'],
+      command: `${pnpm} test`,
+      run: async () => {
+        const outcome = await run(`${pnpm} test`, {
+          cwd: work,
+          env: scrubbedEnv({ DATA_DIR: dataDir, NO_COLOR: '1' }),
+        });
+        const needed = Math.max(1, carried);
+        const passed = Number(/^\s*Tests\s.*?(\d+) passed/mu.exec(outcome.output)?.[1] ?? 0);
+        return {
+          ok: outcome.exitCode === 0 && passed >= needed,
+          exitCode: outcome.exitCode,
+          command: `${pnpm} test`,
+          detail: `${passed} passed, at least ${needed} needed; ${outcome.output.slice(-1200)}`,
+        };
+      },
+    });
     await shell('build', 'build', `${pnpm} run build`, ['install']);
     await shell('migrate-1', 'migrate (first run)', `${pnpm} run migrate`, ['install']);
     await shell('migrate-2', 'migrate (second run, idempotent)', `${pnpm} run migrate`, [

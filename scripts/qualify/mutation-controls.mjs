@@ -203,7 +203,7 @@ const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator, ke
   }
 
   // Generated suite: the repo's dependencies are linked into the typed copy.
-  const generated = await run(process.execPath, [join(deps, 'vitest', 'vitest.mjs'), 'run'], {
+  const generated = await run(process.execPath, [join(linked, 'tests', 'run.ts')], {
     cwd: linked,
   });
   result.generated = generated.exitCode === 0 ? 'survived' : 'killed';

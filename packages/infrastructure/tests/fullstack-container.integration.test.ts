@@ -156,6 +156,8 @@ describe.skipIf(!enabled)(
       for (const task of ['install_dependencies', 'typecheck', 'test', 'build'] as const) {
         const result = await port.executeTask({ sandbox, ...binding, task: { task } });
         expect(result.ok, `${task}\n${result.output.slice(-2500)}`).toBe(true);
+        // Exit 0 once meant that the test workers had been killed and nothing had run.
+        if (task === 'test') expect(result.output).toMatch(/Tests\s+\d+ passed/u);
       }
       // Running the checks must not look like a source change waiting for approval.
       expect((await port.extractWorkingTreeDiff({ sandbox, ...binding })).files).toEqual([]);

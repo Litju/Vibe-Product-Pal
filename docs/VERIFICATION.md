@@ -93,9 +93,19 @@ list for the Roomly application.
 The API predicates are split over up to four files (`tests/api.test.ts`,
 `tests/api-2.test.ts`, and so on). Vitest runs files in parallel but tests within a
 file in sequence, and each test still opens its own fresh database. Migrations run
-once per test file into a template database that is copied for each test. On the
-five-entity application (43 tests) the suite took 97 s of wall time with other heavy
-jobs running. The earlier single-file layout took about six minutes under the same load.
+once per test file into a template database that is copied for each test.
+
+`pnpm test` runs `tests/run.ts`, which uses one worker. A file's database takes about
+one gigabyte while it starts, and inside the sandbox (one CPU, 2 GB) a second worker was
+both slower and fatal: the kernel stopped both workers, and Vitest exited 0 without
+running a test. Three separate checks now refuse that result:
+
+- `tests/run.ts` needs a finished report that names every test file.
+- The container sandbox fails any script during which a process was killed for memory.
+- The qualifier needs at least as many passed tests as the spec has testable predicates.
+
+Measured in the sandbox on the two-entity Roomly application (24 tests): 46 s with one
+worker, 52 to 57 s with two workers and enough memory.
 
 ## Exit codes
 

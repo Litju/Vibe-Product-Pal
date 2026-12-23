@@ -136,6 +136,7 @@ createServer((request, response) => {
     writeFileSync(counterFile, String(next));
     return json(response, 200, { count: next });
   }
+  if (request.url === '/') return void response.writeHead(200, { 'content-type': 'text/html' }).end('<p>canary</p>');
   return json(response, 404, { error: { code: 'NOT_FOUND' } });
 }).listen(port, host);
 `,
@@ -320,6 +321,20 @@ console.log('${RESULT_PREFIX}' + JSON.stringify({ allocatedMB: chunks.length * 1
     const result = await runProbe(sandbox, revision);
     expect(result.ok).toBe(false);
     expect(result.output).not.toContain('allocatedMB":4800');
+  });
+
+  it('fails a script whose child was killed for memory, even when the script itself exits 0', async () => {
+    const sandbox = await newHandle('quiet-memory-hog');
+    const revision = await load(sandbox, [
+      probeFile(`const { spawnSync } = require('node:child_process');
+spawnSync(process.execPath, ['-e', 'const held = []; for (;;) held.push(Buffer.alloc(32 * 1024 * 1024, 1))']);
+console.log('${RESULT_PREFIX}' + JSON.stringify({ finished: true }));`),
+    ]);
+    const result = await runProbe(sandbox, revision);
+    expect(resultOf(result.output)).toEqual({ finished: true });
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(137);
+    expect(result.output).toContain('ran out of memory');
   });
 
   it('kills the whole process tree when a task times out', async () => {

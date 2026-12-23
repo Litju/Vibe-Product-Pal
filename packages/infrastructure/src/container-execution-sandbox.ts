@@ -346,6 +346,21 @@ const runArguments = (spec: RunSpec): string[] => [
   ...spec.command,
 ];
 
+/**
+ * Runs a package script and fails it when the kernel killed any of its processes for
+ * memory. A tool whose worker was killed can still exit 0, so its exit code alone would
+ * report work that never happened as a pass.
+ */
+const PACKAGE_SCRIPT_RUNNER = [
+  'pnpm run "$1"; code=$?',
+  // cgroup v2, then v1. Both list the count of processes killed for memory in this container.
+  'if grep -hs "^oom_kill " /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control | grep -qv " 0$"; then',
+  'echo "The script ran out of memory and part of it was stopped, so its result cannot be trusted." >&2',
+  '[ "$code" -ne 0 ] || code=137',
+  'fi',
+  'exit "$code"',
+].join('\n');
+
 interface PnpmRun {
   readonly ok: boolean;
   readonly exitCode: number;
@@ -846,13 +861,14 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         role: 'run',
         network: 'none',
         volumes: [`${this.workVolume(session, session.generation)}:/workspace`],
-        env: RUNTIME_ENV,
+        // React's production build has no act(), so component tests cannot run under it.
+        env: script === 'test' ? { ...RUNTIME_ENV, NODE_ENV: 'test' } : RUNTIME_ENV,
         memory: '2g',
         cpus: '1',
         pids: 256,
-        // Two test workers each hold a template database and a copy, about 40 MB apiece.
+        // A test file holds a template database and a copy per test, about 40 MB apiece.
         tmpfsSize: '512m',
-        command: ['pnpm', 'run', script],
+        command: ['sh', '-c', PACKAGE_SCRIPT_RUNNER, 'sh', script],
       },
       timeoutMs,
     );
