@@ -72,9 +72,9 @@ const HEADER = [
   '',
 ].join('\n');
 
-/** The route a screen predicate names in its statement, or null. */
+/** The route a screen or navigation predicate names in its statement, or null. */
 export const routeOf = (predicate: AcceptancePredicate): string | null => {
-  const match = /renders at (\/\S*?)\.?$/.exec(predicate.statement);
+  const match = / at (\/\S*?)\.?$/.exec(predicate.statement);
   return match?.[1] ?? null;
 };
 
@@ -306,10 +306,15 @@ const interactionTests = (
           path.startsWith('src/screens/') &&
           content.includes('data-screen=' + lit(predicate.target)),
       );
-      // The client's own route table, because it tidies a route and may serve a screen at '/'.
-      const routes = screen === undefined ? [] : routesServing(screen.content, client);
-      const route = routes.includes('/') ? '/' : routes[0];
-      return route === undefined ? [] : [navigationTest(predicate, route)];
+      // The address is the one the plan names. A screen the client also serves elsewhere, for
+      // example at '/', is not reached by a link to that other address.
+      const named = routeOf(predicate);
+      const route = named === null ? null : named.replace(/(?<=.)[/]+$/u, '');
+      return screen === undefined ||
+        route === null ||
+        !routesServing(screen.content, client).includes(route)
+        ? []
+        : [navigationTest(predicate, route)];
     }
     if (predicate.kind !== 'ui-form-submit') return [];
     const entity = model.entities.find(({ name }) => name === predicate.target.split('.')[0]);

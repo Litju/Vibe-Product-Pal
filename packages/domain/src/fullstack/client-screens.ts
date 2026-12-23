@@ -278,8 +278,19 @@ export const compileScreens = (
         reached.add(node.action.targetScreenId);
   for (const screen of design.screens) {
     const path = routeOf.get(screen.id);
-    if (path !== undefined && !reached.has(screen.id))
-      management.push({ path, label: screen.name });
+    // The start page shows the first screen at '/'. Its own address still needs a link.
+    const linkedOwnAddress =
+      reached.has(screen.id) &&
+      (screen.id !== startId ||
+        path === '/' ||
+        nodes.some(
+          (node) =>
+            reached.has(node.screenId) &&
+            node.visible !== false &&
+            node.action?.type === 'navigate' &&
+            node.action.targetScreenId === screen.id,
+        ));
+    if (path !== undefined && !linkedOwnAddress) management.push({ path, label: screen.name });
   }
 
   // Usage per entity, which decides which components each entity module exports to use.
