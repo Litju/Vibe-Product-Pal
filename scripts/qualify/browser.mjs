@@ -123,11 +123,14 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
               ? marker
               : field.type === 'datetime'
                 ? `${day}T${String(8 + entity.fields.indexOf(field)).padStart(2, '0')}:00`
-                : field.type === 'integer' || field.type === 'number'
-                  ? String(Math.max(field.min ?? 1, 2))
-                  : field.type === 'boolean'
-                    ? null
-                    : 'choose-first';
+                : field.type === 'date'
+                  ? // Later fields get later days, so an ordered pair is in order.
+                    `2041-04-${String(1 + submissions + entity.fields.indexOf(field)).padStart(2, '0')}`
+                  : field.type === 'integer' || field.type === 'number'
+                    ? String(Math.max(field.min ?? 1, 2))
+                    : field.type === 'boolean'
+                      ? null
+                      : 'choose-first';
           if (value === null) continue;
           const outcome = await page.evaluate(
             (labelText, wanted) => {
