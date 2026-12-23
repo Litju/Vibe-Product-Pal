@@ -61,10 +61,19 @@ export const sharesWords = (left: string, right: string): boolean => {
   return [...stems(left)].some((stem) => other.has(stem));
 };
 
-const covers = (source: string, text: string): boolean => {
+/** Whether most of what the text says is in the source. */
+export const covers = (source: string, text: string): boolean => {
   const wanted = [...stems(text)];
   const has = stems(source);
   return wanted.length > 0 && wanted.filter((stem) => has.has(stem)).length >= wanted.length * 0.6;
+};
+
+/** Whether a message is about the difference between two versions, not only about their subject. */
+export const speaksOfChange = (message: string, before: string, after: string): boolean => {
+  const [was, is, said] = [stems(before), stems(after), stems(message)];
+  const added = [...is].filter((stem) => !was.has(stem));
+  const dropped = [...was].filter((stem) => !is.has(stem));
+  return (added.length > 0 ? added : dropped).some((stem) => said.has(stem));
 };
 
 const AGREEMENT = new Set(

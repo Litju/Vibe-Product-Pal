@@ -50,7 +50,7 @@ import {
   readinessForAgent,
   type DiscoveryRequest,
 } from './discovery-requests';
-import { agrees, personWordsFrom, sharesWords, wordsBehind } from './person-words';
+import { agrees, covers, personWordsFrom, speaksOfChange, wordsBehind } from './person-words';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -921,23 +921,31 @@ export class SemanticApplicationService {
       const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
       const agreesNow = person.current !== undefined && agrees(person.current.text);
       const suggested = new Set<string>(command.suggested ?? []);
-      const overwritten = decisions.flatMap((candidate) =>
-        isRecord(candidate) &&
-        typeof candidate.id === 'string' &&
-        suggested.has(candidate.id) &&
-        updates.has(candidate.id) &&
-        String(candidate.status).toLowerCase() === 'confirmed' &&
-        candidate.value !== updates.get(candidate.id)
-          ? [candidate.id]
-          : [],
-      );
+      const ownWords = person.messages.map(({ text }) => text).join(' ');
+      const overwritten = decisions.flatMap((candidate) => {
+        if (!isRecord(candidate) || typeof candidate.id !== 'string') return [];
+        const next = updates.get(candidate.id) ?? updates.get(String(candidate.category));
+        const before = String(candidate.value);
+        if (
+          next === undefined ||
+          next === before ||
+          String(candidate.status).toLowerCase() !== 'confirmed'
+        )
+          return [];
+        // What they are answering now must be about the change, or be a yes to it.
+        const theirs =
+          person.messages.length === 0 ||
+          (covers(ownWords, next) && speaksOfChange(person.current?.text ?? '', before, next)) ||
+          wordsBehind(person, next, undefined) !== null;
+        return suggested.has(candidate.id) || !theirs ? [candidate.id] : [];
+      });
       if (overwritten.length > 0)
         return candidateFailure(
           'AUTHORITY_REJECTED',
-          `The person already confirmed ${overwritten.join(', ')}. Ask them before replacing it with your own suggestion.`,
+          `The person already confirmed ${overwritten.join(', ')}. Ask them before replacing it, or keep its words.`,
         );
       /**
-       * A line is the person's when they agreed to it, or wrote about it at all. Sending an
+       * A line is the person's when they agreed to it, or wrote most of what it says. Sending an
        * unconfirmed proposal again does not confirm it.
        */
       const standsBehind = (
@@ -948,10 +956,7 @@ export class SemanticApplicationService {
         if (person.messages.length === 0) return !suggested.has(field);
         if (candidate.status === 'Proposed' && candidate.value === value) return agreesNow;
         if (suggested.has(field)) return false;
-        return (
-          person.messages.some((message) => sharesWords(message.text, value)) ||
-          wordsBehind(person, value, undefined) !== null
-        );
+        return covers(ownWords, value) || wordsBehind(person, value, undefined) !== null;
       };
       const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;

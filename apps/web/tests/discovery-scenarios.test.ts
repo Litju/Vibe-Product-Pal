@@ -553,6 +553,47 @@ describe('a person who does not know', () => {
     );
   });
 
+  it('needs more than one shared word to count a line as the person’s or to replace theirs', async () => {
+    const talk = conversation('discovery-own-lines');
+    await talk.person('Volunteers lend tools to neighbours and lose track of the drills');
+    const status = async (id: string) =>
+      (
+        (await talk.plan()).payload as unknown as {
+          decisions: { id: string; status: string; value: string }[];
+        }
+      ).decisions.find((line) => line.id === id);
+    succeed(
+      await talk.tool('brainstorm_update', {
+        changes: {
+          problem: 'Volunteers lose track of tools',
+          valueProposition: 'Tools with predictive maintenance alerts for insurance companies',
+        },
+      }),
+    );
+    expect((await status('problem'))?.status).toBe('Confirmed');
+    expect((await status('value-proposition'))?.status).toBe('Proposed');
+
+    await talk.pal('Noted.');
+    await talk.person('What colour should the tools page have?');
+    const replaced = await talk.tool('brainstorm_update', {
+      changes: { problem: 'Volunteers lend drills to neighbours' },
+    });
+    expect(replaced).toMatchObject({ ok: false });
+    expect((await status('problem'))?.value).toBe('Volunteers lose track of tools');
+
+    await talk.pal('Any you like.');
+    await talk.person('Actually the problem is that neighbours keep drills for months');
+    succeed(
+      await talk.tool('brainstorm_update', {
+        changes: { problem: 'Neighbours keep drills for months' },
+      }),
+    );
+    expect(await status('problem')).toMatchObject({
+      status: 'Confirmed',
+      value: 'Neighbours keep drills for months',
+    });
+  });
+
   it('confirms a proposal once the person agrees to it, and not before', async () => {
     const talk = conversation('discovery-confirm');
     await talk.person(firstMessage);
@@ -711,7 +752,9 @@ describe('a plan saved before discovery existed', () => {
   it('keeps every word and its old rule, and takes its first item without losing anything', async () => {
     const projectId = 'discovery-old-plan';
     const talk = conversation(projectId);
-    await talk.person('It is for climbers. Plans get lost. Save the plan for climbers.');
+    await talk.person(
+      'It is for climbers and their partners: a route log, one log where they log a route. Plans get lost today. It works on a phone, nothing is lost, and nothing is open.',
+    );
     const line = (text: string) => `${text} for climbers`;
     succeed(
       await talk.tool('brainstorm_update', {
