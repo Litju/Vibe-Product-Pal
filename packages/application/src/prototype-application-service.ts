@@ -14,6 +14,7 @@ import {
   type JsonValue,
   type ProductSourceFileV1,
   requirementCoverageFrom,
+  checkChangedFile,
   checkChangedOlderTree,
   validateWorkspaceTree,
   type WorkspaceChange,
@@ -205,10 +206,11 @@ const refusedChange = (
   after: readonly CanonicalSourceFile[],
   diff: SandboxWorkingTreeDiff,
 ): WorkspaceError | null => {
+  const saved = new Map(before.map(({ path, content }) => [path, content]));
   for (const { path, content } of diff.files) {
     if (content === null) continue;
-    const file = validateWorkspaceTree([{ path, content }]);
-    if (!file.ok) return file.error;
+    const checked = checkChangedFile(path, saved.get(path) ?? null, content);
+    if (!checked.ok) return checked.error;
   }
   if (!validateWorkspaceTree(before).ok) {
     const rest = checkChangedOlderTree(before, after);

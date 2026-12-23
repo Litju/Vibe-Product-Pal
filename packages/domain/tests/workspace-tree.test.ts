@@ -380,6 +380,98 @@ describe('applyWorkspaceOperations', () => {
     ).toBe(false);
   });
 
+  it('lets source saved over the count limit be reduced one file at a time, never enlarged', () => {
+    const old = Array.from({ length: WORKSPACE_LIMITS.maxFiles + 2 }, (_, index) => ({
+      path: `src/f${String(index).padStart(4, '0')}.ts`,
+      content: 'x',
+    }));
+    const one = applyWorkspaceOperations(old, [
+      { type: 'delete', path: 'src/f0000.ts', baseSha256: sha256Text('x') },
+    ]);
+    expect(one.ok && one.value.files.length).toBe(WORKSPACE_LIMITS.maxFiles + 1);
+    expect(
+      applyWorkspaceOperations(old, [
+        { type: 'modify', path: 'src/f0001.ts', baseSha256: sha256Text('x'), content: 'y' },
+      ]).ok,
+    ).toBe(true);
+    const more = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/new.ts', content: 'x' },
+    ]);
+    expect(!more.ok && more.error.code).toBe('LIMIT_EXCEEDED');
+  });
+
+  it('lets source saved over the byte limits be cut down in steps, never enlarged', () => {
+    const big = 'x'.repeat(WORKSPACE_LIMITS.maxFileBytes);
+    const count = WORKSPACE_LIMITS.maxTotalBytes / WORKSPACE_LIMITS.maxFileBytes + 2;
+    const old = Array.from({ length: count }, (_, index) => ({
+      path: `src/big${index}.ts`,
+      content: big,
+    }));
+    const modify = (path: string, base: string, content: string) =>
+      applyWorkspaceOperations(path === 'src/huge.ts' ? [{ path, content: base }] : old, [
+        { type: 'modify', path, baseSha256: sha256Text(base), content },
+      ]);
+    expect(modify('src/big0.ts', big, 'small').ok).toBe(true);
+    const enlarged = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/more.ts', content: 'x' },
+    ]);
+    expect(!enlarged.ok && enlarged.error.code).toBe('LIMIT_EXCEEDED');
+    // One file over the per-file limit.
+    const huge = `${big}${'y'.repeat(1000)}`;
+    expect(modify('src/huge.ts', huge, huge.slice(0, -500)).ok).toBe(true);
+    const grown = modify('src/huge.ts', huge, `${huge}z`);
+    expect(!grown.ok && grown.error.code).toBe('LIMIT_EXCEEDED');
+    const secret = modify('src/huge.ts', huge, `AKIAABCDEFGHIJKLMNOP ${huge.slice(0, -500)}`);
+    expect(!secret.ok && secret.error.code).toBe('SECRET_CONTENT');
+  });
+
+  it('refuses a file under, over or beside an older file no disk could hold it with', () => {
+    const refuses = (oldPath: string, path: string) => {
+      const result = applyWorkspaceOperations(
+        [...files, { path: oldPath, content: 'x' }],
+        [{ type: 'create', path, content: 'y' }],
+      );
+      expect(!result.ok && result.error.code, `${path} with ${oldPath}`).toBe('PATH_COLLISION');
+    };
+    refuses('notes.jsx', 'notes.jsx/b.ts');
+    refuses('notes.jsx', 'NOTES.JSX/b.ts');
+    refuses('lib/a.jsx/c.jsx', 'lib/a.jsx/c.jsx/d.ts');
+    // The older file is the deeper one: its folder may not become a file.
+    refuses('docs.md/a.jsx', 'docs.md');
+  });
+
+  it('repairs an older collision without letting it block or excuse other changes', () => {
+    const old = [
+      ...files,
+      { path: 'src/View.ts', content: 'a' },
+      { path: 'src/view.ts', content: 'b' },
+    ];
+    expect(
+      applyWorkspaceOperations(old, [{ type: 'create', path: 'src/ok.ts', content: 'x' }]).ok,
+    ).toBe(true);
+    const third = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/VIEW.ts', content: 'x' },
+    ]);
+    expect(third.ok).toBe(false);
+    const repaired = applyWorkspaceOperations(old, [
+      { type: 'rename', path: 'src/view.ts', to: 'src/view-model.ts', baseSha256: sha256Text('b') },
+    ]);
+    expect(repaired.ok && validateWorkspaceTree(repaired.value.files).ok).toBe(true);
+    expect(repaired.ok && repaired.value.changed.map(({ path }) => path)).toEqual([
+      'src/view-model.ts',
+      'src/view.ts',
+    ]);
+  });
+
+  it('treats reserved names the same in any case, as Windows does', () => {
+    for (const path of ['Data/x.ts', 'DIST/x.ts', '.VPP/x.json', '.Git/x.ts', 'src/Dist/x.ts'])
+      rejectedWith(path, 'RESERVED_PATH');
+    for (const path of ['.ENV', '.Env.local', 'config/.ENV.production'])
+      rejectedWith(path, 'RESERVED_PATH');
+    for (const path of ['com¹.ts', 'src/LPT³.md', 'CONOUT$.ts', 'conin$.txt'])
+      rejectedWith(path, 'INVALID_PATH');
+  });
+
   it('is deterministic: the same input gives the same output and changes', () => {
     const operations: WorkspaceOperation[] = [
       { type: 'create', path: 'src/b.ts', content: 'b' },
