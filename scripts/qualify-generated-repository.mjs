@@ -250,12 +250,12 @@ const main = async () => {
     const stop = async (id, requires) =>
       ledger.step({
         id,
-        name: 'the server stops when asked and releases its port',
+        name: 'the server stops when asked',
         requires,
         run: async () => {
           const result = await sandbox.stop();
           return {
-            ok: result.stopped && result.portReleased && !result.outOfMemory,
+            ok: result.stopped && !result.outOfMemory,
             exitCode: result.exitCode,
             detail: JSON.stringify(result),
           };

@@ -23,7 +23,7 @@ import {
   RUNTIME_IMAGE_TAG,
   SANDBOX_BASE_IMAGE,
 } from '../../packages/infrastructure/src/container-assets.ts';
-import { portOpen, sleep } from './process.mjs';
+import { sleep } from './process.mjs';
 
 export const POSTGRES_IMAGE = 'postgres:18.7-alpine';
 const LABEL = 'com.vibeproductpal.qualify';
@@ -582,7 +582,7 @@ export class QualifierSandbox {
 
   /** Asks the server to stop, as a person or a platform would, and proves that it did. */
   async stop() {
-    const { app, forwarder, port } = this.server;
+    const { app, forwarder } = this.server;
     this.server = null;
     const started = Date.now();
     await docker(['stop', '--time', '15', app], { timeoutMs: 40_000 });
@@ -594,13 +594,12 @@ export class QualifierSandbox {
     ]);
     const [running, exitCode, oom] = state.stdout.trim().split(' ');
     await docker(['rm', '-f', forwarder, app]);
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline && (await portOpen(port))) await sleep(200);
+    // The loopback port belongs to the forwarder, and another container may take it at once, so
+    // it says nothing about the app. A server that had to be killed did not stop when asked.
     return {
-      stopped: running === 'false',
+      stopped: running === 'false' && exitCode !== '137',
       exitCode: Number(exitCode),
       outOfMemory: oom === 'true',
-      portReleased: !(await portOpen(port)),
       durationMs: Date.now() - started,
     };
   }
