@@ -13,17 +13,12 @@ must meet is [GENERATED_FULLSTACK_PROFILE.md](GENERATED_FULLSTACK_PROFILE.md).
    can trace each predicate to the test that exercised it. The tests run through
    `createApp(db).request(...)` against a fresh PGlite directory per test.
 2. **External qualifier** (`scripts/qualify-generated-repository.mjs`). It takes an
-   exported folder and treats it as a black box. It copies the folder to a fresh
-   temp directory, runs with a scrubbed environment (no `VPP_*`, `DATABASE_URL`,
-   `OPENCODE_*` or token variables), installs with `pnpm install --frozen-lockfile
---ignore-scripts`, runs the repository's own checks, then drives the served app
-   over HTTP and in headless Chrome. It shares no assertion code with the generated
-   tests. Its sample values, status expectations and browser steps are written
-   separately.
+   exported folder and treats it as a black box. The folder's code runs only in containers;
+   the evaluator drives the served app over HTTP and in headless Chrome from outside. It
+   shares no assertion code with the generated tests. Its sample values, status
+   expectations and browser steps are written separately.
 
-The qualifier discovers the API from the served `/api/openapi.json` and the spec's
-data model. Browser steps find form controls by their visible labels and links by
-their text.
+The first check is the app's claim about itself. Only the second one proves a requirement.
 
 ## Report model
 
@@ -62,50 +57,66 @@ it was not run again. **Run checks** pressed by a person always runs them.
 ## Running the qualifier
 
 ```sh
-node scripts/qualify-generated-repository.mjs <folder> \
-  --spec <spec.json> [--postgres] [--json out.json] [--pnpm <path to pnpm.cjs>]
+node scripts/qualify-generated-repository.mjs <folder>   --spec <spec.json> [--postgres] [--json out.json] [--source-fingerprint sha256:...]
 ```
 
-- The folder must not contain `node_modules`, `.git`, `data/` or `.env`, and must
-  not contain symlinks. A `.vpp/SHA256SUMS.txt` manifest is verified when present.
-- `--spec` accepts a full `ImplementationSpecV1` or a bare `SystemDataModel`.
-  Without a spec, only the health, OpenAPI, unknown-path, restart and browser load
-  checks run; entity checks are recorded as `not-run`.
-- `CHROME_PATH` selects the browser. Otherwise a standard Chrome or Edge install is
-  used.
-- `--postgres` repeats the API checks against a disposable `postgres:18.7-alpine`
-  container named `vpp-qualify-<random>`, on a random loopback port with a
-  throwaway password. It also runs a parallel-overlap race: four concurrent
-  overlapping bookings must produce exactly one `201` and three `409`. The
-  container is removed in a `finally`, and removal is verified.
+It needs Docker with Linux containers and Chrome or Edge (`CHROME_PATH` selects another
+browser). Without a container engine it runs nothing and exits 2. There is no option to run
+the code on the computer itself.
 
-When the specification reports that sign-in, roles or private data were asked for, the
-step `supported-scope` fails, because this profile generates none of them.
+**The plan.** `--spec` must be a whole `ImplementationSpecV1`. It is refused when a part is
+missing or malformed, when the data model calls for a predicate that is not listed, or when a
+requirement has neither a predicate nor a declared gap. A gap for access control that was asked
+for, for a requirement with priority `must`, or marked `critical` fails the step
+`supported-scope`. Other gaps are listed in the verdict as `declaredGaps`.
 
-Every step is a receipt with its command, exit code, duration and status. A step
-whose prerequisite did not pass is `not-run`, never `failed`. The process exits 0
-only when every receipt passed.
+**The folder.** `.vpp/SHA256SUMS.txt` and `.vpp/manifest.json` must each list the whole
+inventory exactly once, with canonical paths, right hashes and right sizes. The manifest,
+provenance and accepted Product must agree on the project, the snapshots and the source
+fingerprint, and the files must be the accepted source byte for byte. The plan inside the export
+must equal `--spec`. A clean-source export has no metadata, so it needs `--source-fingerprint`.
+This shows that the folder is consistent. It is not a signature: someone who rewrites every file
+and all metadata together is caught only by `--spec` or a fingerprint from elsewhere.
+
+**Containment.** Before any generated code runs, a probe in a container started like the app's
+must report a non-root user, no capabilities, a read-only root, no internet, name lookup, host
+or container-engine access, no unexpected environment or mount, and no sight of a planted
+secret. The same probe is first run in an open container, to show that it can see an open one.
+Install reaches only the npm registry. Scripts run with no network. The served app has its
+source mounted read-only and is on a network without a gateway. The repository's `typecheck`
+and `test` scripts run in a separate copy, so they cannot change the app that is judged. The
+browser goes through a proxy that reaches only the app.
+
+**Evidence.** Every step is a receipt with its command, exit code, duration and status. A step
+whose prerequisite did not pass is `not-run`. `scripts/qualify/coverage.mjs` names the receipts
+each predicate needs, and the step `requirements` fails unless all of them passed. A predicate
+kind the table does not know counts as unproved. The verdict records the source and plan
+fingerprints, the runtime image and a hash of the evaluator's own files.
+
+`--postgres` repeats the API and restart checks against a disposable `postgres:18.7-alpine` that
+only the app can reach, including four concurrent overlapping bookings that must give exactly
+one `201` and three `409`.
+
+Everything a run creates carries its label and is removed at the end, also after an error or an
+interruption. The step `cleanup` fails if anything is left.
 
 ## Mutation controls
 
-`scripts/qualify/mutation-controls.mjs` applies named defects to a clean export of a
-known-good repository. Each mutation must match its anchor exactly once in the
-source, and the mutant must typecheck. Otherwise the mutant is `invalid` and never
-counted as killed. Each valid mutant is judged twice: by the generated suite, and by
-the qualifier. The qualifier counts as having killed a mutant only when a failing
-receipt is a black-box step (API, persistence, browser, restart), not one of the
-repository's own static checks.
+`scripts/qualify/mutation-controls.mjs` plants named defects in a clean export of a known-good
+repository and judges each with the qualifier, so mutants also run only in containers. A defect
+must apply exactly once and still compile; otherwise it is `invalid` and never counted as
+killed. Each one names the predicate or receipt it breaks, and counts as killed only when that
+one fails. The known-good repository is judged first and must qualify.
 
 ```sh
-node scripts/qualify/mutation-controls.mjs --repo <clean export> --spec <spec.json> \
-  --deps <dir containing node_modules> --pnpm <path to pnpm.cjs> [--only <name>] [--json out.json] \
-  [--mutations <defects.json>]
+VPP_WRITE_GENERATED_APP=<folder> pnpm -C packages/application exec vitest run tests/fullstack-product.test.ts
+node scripts/qualify/mutation-controls.mjs --repo <folder> --spec <spec.json>   --mutations scripts/qualify/mutations/roomly-generated.json [--only <name>] [--json out.json]
 ```
 
-The known-good repository is also judged, as a baseline. It must not be killed.
-A generated app has its own code, so its defects are anchored in its own files and
-passed with `--mutations`. `scripts/qualify/mutations/roomly-generated.json` is the
-list for the Roomly application.
+The specification is the `implementation` part of the export's `.vpp/product.json`. The list
+includes an app that prints perfect test results for behaviour it does not have, a screen that
+shows another screen's content, a link that leads elsewhere, a page that calls another port on
+the computer, and a build that rewrites the source.
 
 ## Test layout and time
 
@@ -122,7 +133,7 @@ a quarter off the tests. Three separate checks refuse a run that did not finish:
 
 - `tests/run.ts` needs a finished report that names every test file.
 - The container sandbox fails any script during which a process was killed for memory.
-- The qualifier needs at least as many passed tests as the spec has testable predicates.
+- The qualifier needs the suite to report at least as many passed tests as the plan has predicates.
 
 Measured in the sandbox on the two-entity Roomly application (24 tests): 46 s with one
 worker, 52 to 57 s with two workers and enough memory.
@@ -130,8 +141,7 @@ worker, 52 to 57 s with two workers and enough memory.
 ## Exit codes
 
 The qualifier exits 0 only when every receipt passed, 1 when a step failed or was not
-run, and 2 when it crashed. It exits promptly after its verdict: any server it started
-is stopped and every child process it spawned is awaited before the process ends.
+run, and 2 when it could not judge, for example without a container engine.
 
 ## What a pass does not prove
 
@@ -146,12 +156,11 @@ is stopped and every child process it spawned is awaited before the process ends
 - The generated navigation and form tests run in jsdom against a stand-in for the API. They
   prove that links lead to each screen and that a filled form sends its values. The
   qualifier repeats both in a real browser against the real server.
-- A requirement the design gives no form or screen for has no test. It is counted as not
-  tested, in the app and in the qualifier.
+- A form predicate is proved only when some screen has a form for that entity.
 - The qualifier's sample values are simple. An invariant that only fails for
   unusual data can pass.
-- The process check confirms the server's port is released and its pid is gone. It
-  does not enumerate every descendant process.
+- Containers share the kernel of the engine's Linux machine. A kernel flaw is not covered.
+- Volumes have no size limit, so an app can still fill the engine's disk during a run.
 
 ## Contract points the profile leaves open
 
