@@ -153,6 +153,20 @@ const productNameFrom = (input: DeriveImplementationSpecInput): string => {
   return sentence.length > 0 ? sentence.slice(0, 60) : input.projectId;
 };
 
+const ACCESS_CONTROL =
+  /\b(?:sign(?:s|ed|ing)?[ -]?(?:in|up)|log(?:s|ged|ging)?[ -]?(?:in|on)|passwords?|user accounts?|roles?|permissions?|admins?|administrators?|tenants?|only (?:the |an? )?\w+ (?:can|may) (?:see|view|edit|change|delete|approve))\b/iu;
+const RULED_OUT = /\b(?:no|not|without|never|don't|doesn't|isn't|aren't|nobody|none)\b/iu;
+
+/**
+ * Whether an accepted decision asks for sign-in, roles or private data. A clause that rules
+ * it out ("no sign-in is needed") does not count. It errs towards saying yes, because a
+ * needless warning costs a line and a missing one leaves private data open.
+ */
+export const asksForAccessControl = (statement: string): boolean =>
+  statement
+    .split(/[.;!?\n]|, (?:and|but) /u)
+    .some((clause) => ACCESS_CONTROL.test(clause) && !RULED_OUT.test(clause));
+
 /**
  * Derives the implementation contract from exact accepted snapshots.
  *
@@ -311,7 +325,13 @@ export const deriveImplementationSpec = (
       gap(
         'requirement',
         requirement.id,
-        'No entity traces to this accepted decision, so generation cannot show it is implemented.',
+        `"${requirement.title}" is not tied to any generated part, so nothing here shows that it is met.`,
+      );
+    if (hasServer && asksForAccessControl(requirement.statement))
+      gap(
+        'requirement',
+        `${requirement.id}-access-control`,
+        `"${requirement.title}" asks for sign-in, roles or private data. This app has none of them: anyone who can open it can read and change everything in it.`,
       );
   }
   for (const rule of system.rules)

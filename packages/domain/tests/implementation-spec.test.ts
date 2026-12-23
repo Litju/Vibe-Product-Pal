@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { asksForAccessControl } from '../src/implementation-spec';
 import {
   composeSystemArchitecture,
   createSystemPayloadFromBrainstorm,
@@ -373,5 +374,27 @@ describe('deriveImplementationSpec', () => {
   it('names the product from the direction decision, and falls back to the project id', () => {
     expect(deriveImplementationSpec(input()).productName).toBe('Track expenses for freelancers');
     expect(deriveImplementationSpec(input({ system: composed('') })).productName).toBe('spec-app');
+  });
+});
+
+describe('access control that the profile does not generate', () => {
+  it.each([
+    'Staff sign in with a password.',
+    'Only managers can approve a request.',
+    'There are two roles, editor and viewer.',
+    'Each tenant has its own data. No email is sent.',
+    'No email is needed, but users log in with a code.',
+  ])('is reported when a decision asks for it: %s', (statement) => {
+    expect(asksForAccessControl(statement)).toBe(true);
+  });
+
+  it.each([
+    'One office, one computer, no sign-in is needed.',
+    'It has to work on a phone at the desk, no sign-in is needed, and it should run on one computer.',
+    'Use made-up data only, without logins.',
+    'The coordinator adds rooms and books them.',
+    'A drill bit rolls off the bench.',
+  ])('is not reported otherwise: %s', (statement) => {
+    expect(asksForAccessControl(statement)).toBe(false);
   });
 });

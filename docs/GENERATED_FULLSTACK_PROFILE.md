@@ -48,7 +48,8 @@ docs/requirements.md docs/architecture.md docs/traceability.md
 
 `package.json` carries `"vpp": { "profile": "fullstack-hono-pglite.v1" }`.
 Scripts: `dev`, `build` (`tsc --noEmit && vite build`), `start`
-(`node server/index.ts`), `migrate`, `seed`, `typecheck`, `test` (`vitest run --maxWorkers=2`).
+(`node server/index.ts`), `migrate`, `seed`, `typecheck`, `test` (`node tests/run.ts`,
+which runs Vitest and fails unless every test file finished and reported).
 
 ## HTTP contract
 
@@ -96,5 +97,15 @@ durability for a single-process app. It does not prove production concurrency;
 that is qualified separately by running the same repository with `DATABASE_URL`
 against a disposable PostgreSQL server.
 
-Authentication is not generated. A requirement for users, roles or tenants is
-reported as an `ImplementationGap`, never implied to be done.
+## Not supported: sign-in, roles and tenants
+
+This profile generates no authentication, no role checks and no separation between
+users or tenants. It is **not qualified** for any application that needs them, and no
+qualification run may count such an application as a pass.
+
+- An accepted decision that asks for sign-in, roles or private data is reported as an
+  `ImplementationGap` that says anyone who can open the app can read and change
+  everything (`asksForAccessControl`). An `Auth` component is reported as well.
+- The generated README says the same, and the server binds `127.0.0.1` by default.
+- None of the 12 diagnostic benchmark tasks, and neither reference application, asks for
+  access control. The benchmark therefore says nothing about it.

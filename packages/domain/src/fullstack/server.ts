@@ -66,7 +66,7 @@ const packageJson = (spec: ImplementationSpecV1): string =>
         migrate: 'node server/migrate.ts',
         seed: 'node server/seed.ts',
         typecheck: 'tsc --noEmit',
-        test: 'vitest run --maxWorkers=2',
+        test: 'node tests/run.ts',
       },
       dependencies: FULLSTACK_DEPENDENCIES,
       devDependencies: FULLSTACK_DEV_DEPENDENCIES,
@@ -237,10 +237,13 @@ const readme = (spec: ImplementationSpecV1): string => {
     'durability for a single-process app; it does not prove production concurrency. Run the same routes with',
     '`DATABASE_URL` against a PostgreSQL server to check concurrency.',
     '',
-    'Authentication is not generated. ' +
-      String(spec.gaps.length) +
-      ' approved items are not implemented by',
-    'this generation; see `docs/requirements.md` and `docs/traceability.md`.',
+    'There is no sign-in, no roles and no separation between users: anyone who can reach the port can read',
+    'and change all data. It listens on `127.0.0.1` unless `HOST` is changed. Do not put it on a shared',
+    'network, or store personal data in it, without adding access control first.',
+    '',
+    String(spec.gaps.length) +
+      ' approved items are not implemented, or not shown to be implemented, by this',
+    'generation; see `docs/requirements.md` and `docs/traceability.md`.',
     '',
   ].join('\n');
 };
