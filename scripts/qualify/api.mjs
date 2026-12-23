@@ -3,6 +3,19 @@
  * data model and the responses. They share no code with the generated tests.
  */
 const DAY = 86400000;
+/** The app is not trusted, so an endless answer must not use up the evaluator's memory. */
+const ANSWER_LIMIT = 8 * 1024 * 1024;
+
+const readBounded = async (response) => {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.length;
+    if (size > ANSWER_LIMIT) throw new Error('the answer is larger than 8 MB');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
 
 const failure = (message) => {
   throw new Error(message);
@@ -43,9 +56,11 @@ export const makeClient =
       method,
       headers,
       body: payload,
+      // A redirect would let the app send the evaluator to another address on this computer.
+      redirect: 'manual',
       signal: AbortSignal.timeout(15000),
     });
-    const text = await response.text();
+    const text = await readBounded(response);
     let json;
     try {
       json = text === '' ? undefined : JSON.parse(text);
@@ -249,6 +264,29 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
     const name = entity.name;
     const label = `${name}`;
 
+    if (!entity.operations.includes('create')) {
+      await step(
+        `${label}:list-only`,
+        async (c) => {
+          const listed = await client('GET', `${path}?limit=200`);
+          c.equal(listed.status, 200, 'list status');
+          c.check(
+            Array.isArray(listed.json?.items) && typeof listed.json?.total === 'number',
+            'list must return items and total',
+          );
+          const made = await client('POST', path, { body: await sampler.body(entity) });
+          c.check([404, 405].includes(made.status), `an unplanned create answered ${made.status}`);
+        },
+        ['openapi'],
+      );
+      await step(
+        `${label}:not-found`,
+        async (c) => expectEnvelope(c, await client('GET', single(999999)), 404, 'NOT_FOUND'),
+        ['openapi'],
+      );
+      continue;
+    }
+
     await step(
       `${label}:create`,
       async (c) => {
@@ -273,6 +311,7 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
     );
 
     const state = () => states.get(name);
+    const allows = (operation) => entity.operations.includes(operation);
 
     await step(
       `${label}:read`,
@@ -317,56 +356,69 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
       [`${label}:create`],
     );
 
-    await step(
-      `${label}:filters`,
-      async (c) => {
-        const row = state().row;
-        const filterable = entity.fields.filter((field) =>
-          ['enum', 'boolean', 'reference'].includes(field.type),
-        );
-        for (const field of filterable) {
-          const value = row[field.name];
-          const filtered = await client(
-            'GET',
-            `${path}?${field.name}=${encodeURIComponent(String(value))}&limit=200`,
-          );
-          c.equal(filtered.status, 200, `filter by ${field.name} status`);
-          c.check(
-            filtered.json.items.some((item) => item.id === row.id),
-            `filter by ${field.name} hides the matching row`,
-          );
-          c.check(
-            filtered.json.items.every((item) => String(item[field.name]) === String(value)),
-            `filter by ${field.name} returned a non-matching row`,
-          );
-        }
-        // A filter that matches everything also passes the checks above, so add a row the filter must exclude.
-        for (const field of filterable) {
-          if (field.type !== 'boolean' && field.type !== 'reference') continue;
-          const value =
-            field.type === 'boolean'
-              ? !row[field.name]
-              : (await sampler.ensure(field.references)).id;
-          const other = await client('POST', path, {
-            body: await sampler.body(entity, { [field.name]: value }),
-          });
-          c.equal(other.status, 201, `a row with a different ${field.name} must be creatable`);
-          const filtered = await client(
-            'GET',
-            `${path}?${field.name}=${encodeURIComponent(String(row[field.name]))}&limit=200`,
-          );
-          c.check(
-            !filtered.json.items.some((item) => item.id === other.json.id),
-            `filter by ${field.name} returned a row with another ${field.name}`,
-          );
-        }
-      },
-      [`${label}:create`],
+    const filterable = entity.fields.filter((field) =>
+      ['enum', 'boolean', 'reference'].includes(field.type),
     );
+    // With nothing to filter by, a receipt would claim a check that never happened.
+    if (filterable.length > 0)
+      await step(
+        `${label}:filters`,
+        async (c) => {
+          const row = state().row;
+          for (const field of filterable) {
+            const value = row[field.name];
+            const filtered = await client(
+              'GET',
+              `${path}?${field.name}=${encodeURIComponent(String(value))}&limit=200`,
+            );
+            c.equal(filtered.status, 200, `filter by ${field.name} status`);
+            c.check(
+              filtered.json.items.some((item) => item.id === row.id),
+              `filter by ${field.name} hides the matching row`,
+            );
+            c.check(
+              filtered.json.items.every((item) => String(item[field.name]) === String(value)),
+              `filter by ${field.name} returned a non-matching row`,
+            );
+          }
+          // A filter that matches everything also passes the checks above, so add a row the filter must exclude.
+          for (const field of filterable) {
+            if (field.type !== 'boolean' && field.type !== 'reference') continue;
+            const value =
+              field.type === 'boolean'
+                ? !row[field.name]
+                : (await sampler.ensure(field.references)).id;
+            const other = await client('POST', path, {
+              body: await sampler.body(entity, { [field.name]: value }),
+            });
+            c.equal(other.status, 201, `a row with a different ${field.name} must be creatable`);
+            const filtered = await client(
+              'GET',
+              `${path}?${field.name}=${encodeURIComponent(String(row[field.name]))}&limit=200`,
+            );
+            c.check(
+              !filtered.json.items.some((item) => item.id === other.json.id),
+              `filter by ${field.name} returned a row with another ${field.name}`,
+            );
+          }
+        },
+        [`${label}:create`],
+      );
 
     await step(
       `${label}:update`,
       async (c) => {
+        if (!allows('update')) {
+          const [first] = Object.keys(state().sent);
+          const refused = await client('PATCH', single(state().row.id), {
+            body: { [first]: state().sent[first] },
+          });
+          c.check(
+            [404, 405].includes(refused.status),
+            `an unplanned update answered ${refused.status}`,
+          );
+          return;
+        }
         const patchable =
           entity.fields.find(
             (field) =>
@@ -472,13 +524,15 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
         expectEnvelope(c, await client('GET', single(999999)), 404, 'NOT_FOUND');
         const sample = await sampler.body(entity);
         const first = Object.keys(sample)[0];
-        expectEnvelope(
-          c,
-          await client('PATCH', single(999999), { body: { [first]: sample[first] } }),
-          404,
-          'NOT_FOUND',
-        );
-        expectEnvelope(c, await client('DELETE', single(999999)), 404, 'NOT_FOUND');
+        if (allows('update'))
+          expectEnvelope(
+            c,
+            await client('PATCH', single(999999), { body: { [first]: sample[first] } }),
+            404,
+            'NOT_FOUND',
+          );
+        if (allows('delete'))
+          expectEnvelope(c, await client('DELETE', single(999999)), 404, 'NOT_FOUND');
       },
       [`${label}:create`],
     );
@@ -731,24 +785,43 @@ export const runApiSteps = async ({ ledger, prefix, base, spec, tag, requires })
   return sampler;
 };
 
-/** After a restart: every row created during the run must still be readable. */
-export const checkPersistence = async ({ ledger, prefix, base, sampler, requires }) => {
+/** The rows this run made, as the app returns them now, by entity. Taken before a restart. */
+export const snapshotRows = async ({ base, sampler }) => {
   const client = makeClient(base);
-  await ledger.step({
-    id: `${prefix}:persistence`,
-    name: 'rows survive a restart',
-    requires,
-    command: `${base} (HTTP)`,
-    run: async () => {
-      const c = counter();
-      for (const [entityName, rows] of sampler.created) {
-        const entity = sampler.entity(entityName);
-        for (const row of rows) {
+  const rows = new Map();
+  // One new row each, because the earlier checks may have deleted every row of an entity.
+  for (const entity of sampler.entities)
+    if (entity.operations.includes('create')) await sampler.ensure(entity.name);
+  for (const entity of sampler.entities) {
+    const kept = [];
+    for (const { id } of sampler.created.get(entity.name) ?? []) {
+      const reply = await client('GET', `/api/${entity.plural}/${id}`);
+      if (reply.status === 200) kept.push(reply.json);
+    }
+    rows.set(entity.name, kept);
+  }
+  return rows;
+};
+
+/** After a restart: every such row must be there again with the same values. */
+export const checkPersistence = async ({ ledger, prefix, base, entities, rows, requires }) => {
+  const client = makeClient(base);
+  for (const entity of entities.filter(({ operations }) => operations.includes('create')))
+    await ledger.step({
+      id: `${prefix}:${entity.name}:persistence`,
+      name: `${entity.name} rows survive a restart unchanged`,
+      requires,
+      command: `${base} (HTTP)`,
+      run: async () => {
+        const c = counter();
+        const before = rows.get(entity.name) ?? [];
+        c.check(before.length > 0, 'no row was left to look for, so nothing was shown');
+        for (const row of before) {
           const reply = await client('GET', `/api/${entity.plural}/${row.id}`);
-          c.equal(reply.status, 200, `${entityName} ${row.id} after restart`);
+          c.equal(reply.status, 200, `${entity.name} ${row.id} after restart`);
+          c.equal(reply.json, row, `${entity.name} ${row.id} after restart`);
         }
-      }
-      return { ok: true, detail: `${c.count} rows re-read` };
-    },
-  });
+        return { ok: true, detail: `${before.length} rows read again` };
+      },
+    });
 };

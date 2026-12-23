@@ -63,7 +63,7 @@ jobs:
         run: pnpm -C packages/infrastructure run test:unit
 
       - name: UI harness and journey gate tests
-        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs scripts/provider-gateway.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs
+        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs scripts/provider-gateway.test.mjs scripts/qualify/qualify.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs
       - name: Web build
         # The web build needs no credentials: auth migration only runs when
         # VERCEL_ENV is production, and Product Pal degrades to unavailable
