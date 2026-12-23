@@ -36,6 +36,39 @@ describe('brainstorm.v1 contract', () => {
     });
   });
 
+  it('round-trips a plan with and without discovery items', () => {
+    const old = artifact();
+    expect(parseBrainstormArtifact(JSON.parse(JSON.stringify(old)))).toEqual({
+      ok: true,
+      value: old,
+    });
+    const discovery = {
+      schemaVersion: 1,
+      items: [
+        {
+          id: 'evidence-001',
+          kind: 'evidence',
+          version: 1,
+          content: { text: 'Two tools went missing', strength: 'reported', links: ['direction'] },
+          stamp: { authority: 'user', why: '', at: '2026-12-23T10:00:00.000Z', revision: 2 },
+          history: [],
+        },
+      ],
+    };
+    const next = { ...old, discovery };
+    expect(parseBrainstormArtifact(JSON.parse(JSON.stringify(next)))).toEqual({
+      ok: true,
+      value: next,
+    });
+    const [item] = discovery.items;
+    expect(
+      parseBrainstormArtifact({
+        ...old,
+        discovery: { ...discovery, items: [{ ...item, content: { text: 'x', links: ['nope'] } }] },
+      }),
+    ).toMatchObject({ ok: false, error: { path: 'discovery.items[0]' } });
+  });
+
   it('rejects unknown fields and duplicate stable IDs', () => {
     expect(parseBrainstormArtifact({ ...artifact(), rendererOnly: true })).toMatchObject({
       ok: false,

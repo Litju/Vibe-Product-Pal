@@ -1,0 +1,464 @@
+import {
+  BRIEF_LINE_IDS,
+  DISCOVERY_KINDS,
+  activeDiscoveryItems,
+  discoveryAuthorityOf,
+  discoveryFieldsFor,
+  planReadiness,
+  readPlanDiscovery,
+  type DiscoveryAuthority,
+  type DiscoveryChange,
+  type DiscoveryContent,
+  type DiscoveryItem,
+  type DiscoveryKind,
+  type DiscoveryStamp,
+  type ProductDiscovery,
+} from '@vibeproductpal/domain';
+import {
+  agrees,
+  doesNotKnow,
+  normalizedText,
+  sharesWords,
+  wordsBehind,
+  wordsSince,
+  type FoundQuote,
+  type PersonWords,
+} from './person-words';
+
+/** The names Product Pal uses for the eight brief lines. */
+export const BRIEF_FIELD_IDS: Readonly<Record<string, (typeof BRIEF_LINE_IDS)[number]>> = {
+  productDirection: 'product-direction',
+  problem: 'problem',
+  audience: 'primary-user',
+  valueProposition: 'value-proposition',
+  coreUseCases: 'core-use-cases',
+  constraints: 'constraints-and-boundaries',
+  successCriteria: 'success-signals',
+  notes: 'open-decisions',
+};
+
+/** Content as a caller sends it. Fields that do not belong to the kind are left out. */
+type RequestedContent = Partial<DiscoveryContent>;
+
+export interface DiscoveryAddition extends RequestedContent {
+  readonly kind: DiscoveryKind;
+  readonly text: string;
+  readonly key?: string;
+  /** Requirements only: how to tell that it works. Each becomes its own criterion. */
+  readonly criteria?: readonly string[];
+  /** The person's exact words behind this. */
+  readonly said?: string;
+  readonly why?: string;
+  /** True when nobody knows and this only stands in until they do. */
+  readonly assumed?: boolean;
+}
+
+export interface DiscoveryRevision extends RequestedContent {
+  /** An item id. `confirm` also takes a brief line. */
+  readonly id: string;
+  readonly action: 'revise' | 'remove' | 'confirm' | 'resolve';
+  readonly criteria?: readonly string[];
+  readonly said?: string;
+  readonly why?: string;
+}
+
+export interface DiscoveryRequest {
+  readonly add?: readonly DiscoveryAddition[];
+  readonly change?: readonly DiscoveryRevision[];
+}
+
+export interface DiscoveryRequestContext {
+  /** `person` edits in the workspace and needs no proof. Product Pal does. */
+  readonly actor: 'person' | 'product-pal';
+  readonly person: PersonWords;
+  readonly at: string;
+  readonly revision: number;
+  readonly instructionReference?: string;
+}
+
+export type PlannedDiscovery =
+  | {
+      readonly ok: true;
+      readonly changes: readonly DiscoveryChange[];
+      /** Brief lines the person confirmed, with the stamp that says so. */
+      readonly confirmedLines: readonly { readonly id: string; readonly stamp: DiscoveryStamp }[];
+      readonly notes: readonly string[];
+    }
+  | { readonly ok: false; readonly message: string };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const textList = (value: unknown): readonly string[] =>
+  (Array.isArray(value) ? value : value === undefined ? [] : [value]).filter(
+    (entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+  );
+const textOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+
+/** Reads a request from outside. Wrong shapes come back as one sentence the caller can act on. */
+export const parseDiscoveryRequest = (
+  value: unknown,
+):
+  | { readonly ok: true; readonly value: DiscoveryRequest }
+  | { readonly ok: false; readonly message: string } => {
+  const add = isRecord(value) ? (value.add ?? []) : null;
+  const change = isRecord(value) ? (value.change ?? []) : null;
+  if (!Array.isArray(add) || !Array.isArray(change) || add.length + change.length === 0)
+    return { ok: false, message: 'Send at least one item to add or change.' };
+  if (add.length + change.length > 60)
+    return { ok: false, message: 'Send at most 60 items at once.' };
+  for (const [index, entry] of add.entries())
+    if (
+      !isRecord(entry) ||
+      textOf(entry.text) === undefined ||
+      !(DISCOVERY_KINDS as readonly unknown[]).includes(entry.kind)
+    )
+      return {
+        ok: false,
+        message: `Item ${index + 1} needs a "text" and a "kind": ${DISCOVERY_KINDS.join(', ')}.`,
+      };
+  for (const [index, entry] of change.entries())
+    if (
+      !isRecord(entry) ||
+      textOf(entry.id) === undefined ||
+      !['revise', 'remove', 'confirm', 'resolve'].includes(String(entry.action))
+    )
+      return {
+        ok: false,
+        message: `Change ${index + 1} needs an "id" and an "action": revise, remove, confirm or resolve.`,
+      };
+  return { ok: true, value: { add, change } as unknown as DiscoveryRequest };
+};
+
+const fieldsFrom = (
+  kind: DiscoveryKind,
+  request: RequestedContent,
+): { readonly content: RequestedContent; readonly ignored: readonly string[] } => {
+  const known = [
+    'detail',
+    'role',
+    'strength',
+    'tradeoff',
+    'feasibility',
+    'status',
+    'reason',
+    'type',
+    'priority',
+    'scope',
+  ] as const;
+  const allowed = discoveryFieldsFor(kind);
+  const sent = known.filter((key) => request[key] !== undefined);
+  return {
+    content: Object.fromEntries(
+      sent.filter((key) => allowed.includes(key)).map((key) => [key, request[key]]),
+    ),
+    ignored: sent.filter((key) => !allowed.includes(key)),
+  };
+};
+
+/**
+ * Turns a request into domain changes, deciding who stands behind each one.
+ *
+ * Every problem in the request is reported together, because each failed call costs the model
+ * a whole turn, and each message says what to do next.
+ */
+export const planDiscoveryChanges = (
+  payload: unknown,
+  request: DiscoveryRequest,
+  context: DiscoveryRequestContext,
+): PlannedDiscovery => {
+  const read = readPlanDiscovery(payload);
+  if (!read.ok) return { ok: false, message: read.error.message };
+  const active = activeDiscoveryItems(read.value);
+  const byId = new Map((read.value?.items ?? []).map((item) => [item.id, item]));
+  const lineIds: readonly string[] = BRIEF_LINE_IDS;
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const changes: DiscoveryChange[] = [];
+  const confirmedLines: { id: string; stamp: DiscoveryStamp }[] = [];
+  const byPerson = context.actor === 'person';
+
+  const stamp = (
+    authority: DiscoveryAuthority,
+    why: string | undefined,
+    found?: FoundQuote | null,
+  ): DiscoveryStamp => {
+    const reference = found?.messageId ?? context.instructionReference;
+    return {
+      authority,
+      why: (why ?? '').trim().slice(0, 500),
+      at: context.at,
+      revision: context.revision,
+      ...(found == null ? {} : { quote: found.quote.slice(0, 500) }),
+      ...(reference === undefined ? {} : { instructionReference: reference }),
+    };
+  };
+
+  const additions = request.add ?? [];
+  const existing = (kind: DiscoveryKind, text: string): DiscoveryItem | undefined =>
+    active.find(
+      (item) => item.kind === kind && normalizedText(item.content.text) === normalizedText(text),
+    );
+  // An item sent again is the same item, so links to it lead to the one on record.
+  const keyFor = (index: number): string =>
+    existing(additions[index]!.kind, additions[index]!.text)?.id ?? `@${index}`;
+  const linkTo = (name: string): string | undefined => {
+    const wanted = normalizedText(name);
+    const batch = additions.findIndex(
+      ({ key, text }) => key === name || (wanted !== '' && normalizedText(text) === wanted),
+    );
+    return byId.has(name) || lineIds.includes(name)
+      ? name
+      : batch >= 0
+        ? keyFor(batch)
+        : (BRIEF_FIELD_IDS[name] ??
+          active.find((item) => normalizedText(item.content.text) === wanted)?.id);
+  };
+  const links = (names: readonly string[], owner: string): readonly string[] =>
+    names.flatMap((name) => {
+      const id = linkTo(name);
+      if (id === undefined)
+        problems.push(
+          `"${name}" in the links of "${owner}" is not in the plan. Use an id from the plan, or the key or text of an item in this call.`,
+        );
+      return id === undefined ? [] : [id];
+    });
+  const behind = (text: string, said: string | undefined): FoundQuote | null =>
+    byPerson ? null : wordsBehind(context.person, text, said);
+  const criteriaFor = (
+    requirement: string,
+    criteria: readonly string[],
+    request: Pick<DiscoveryAddition, 'said' | 'why'>,
+  ) => {
+    for (const text of criteria) {
+      const known = existing('criterion', text);
+      if (known?.content.links?.includes(requirement) === true) continue;
+      const found = behind(text, request.said);
+      changes.push({
+        type: 'add',
+        kind: 'criterion',
+        content: { text, links: [requirement] },
+        stamp: stamp(byPerson || found !== null ? 'user' : 'product-pal', request.why, found),
+      });
+    }
+  };
+
+  for (const [index, entry] of additions.entries()) {
+    const text = entry.text.trim();
+    const said = textOf(entry.said);
+    const why = textOf(entry.why);
+    const { content, ignored } = fieldsFrom(entry.kind, entry);
+    if (ignored.length > 0)
+      notes.push(`"${text}": left out ${ignored.join(', ')}, which a ${entry.kind} does not have.`);
+    const found = behind(text, said);
+    const authority: DiscoveryAuthority =
+      entry.kind === 'assumption' || (entry.assumed === true && found === null)
+        ? 'assumption'
+        : byPerson || found !== null
+          ? 'user'
+          : 'product-pal';
+    const known = existing(entry.kind, text);
+    const linked = links(textList(entry.links), text);
+    if (known !== undefined) {
+      const confirms = authority === 'user' && discoveryAuthorityOf(known) !== 'user';
+      if (confirms)
+        changes.push({ type: 'confirm', id: known.id, stamp: stamp('user', why, found) });
+      notes.push(
+        `"${text}" is already ${known.id}${confirms ? ', now confirmed' : ''}. To change it, revise ${known.id}.`,
+      );
+    } else {
+      if (said !== undefined && found === null && !byPerson)
+        notes.push(
+          `"${text}" is kept as your proposal: "${said}" is not something the person wrote about it.`,
+        );
+      const reason =
+        discoveryFieldsFor(entry.kind).includes('reason') && content.reason === undefined
+          ? why
+          : undefined;
+      changes.push({
+        type: 'add',
+        kind: entry.kind,
+        key: `@${index}`,
+        content: {
+          ...content,
+          ...(reason === undefined ? {} : { reason }),
+          text,
+          ...(linked.length === 0 ? {} : { links: linked }),
+        },
+        stamp: stamp(authority, why, authority === 'user' ? found : null),
+      });
+    }
+    const criteria = textList(entry.criteria);
+    if (criteria.length > 0 && entry.kind !== 'requirement')
+      problems.push(`Only a requirement has criteria, not the ${entry.kind} "${text}".`);
+    else criteriaFor(known?.id ?? `@${index}`, criteria, entry);
+  }
+
+  for (const entry of request.change ?? []) {
+    // The plan's messages name a line in plain words, so "primary user" is an id too.
+    const id = BRIEF_FIELD_IDS[entry.id] ?? entry.id.trim().toLowerCase().replace(/\s+/gu, '-');
+    const said = textOf(entry.said);
+    const why = textOf(entry.why);
+    if (lineIds.includes(id)) {
+      const line = isRecord(payload)
+        ? (Array.isArray(payload.decisions) ? payload.decisions : [])
+            .filter(isRecord)
+            .find((candidate) => candidate.id === id)
+        : undefined;
+      const value = textOf(line?.value);
+      const found = wordsSince(context.person, undefined, said);
+      if (entry.action !== 'confirm')
+        problems.push(`"${entry.id}" is a brief line. Change its words with brainstorm_update.`);
+      else if (value === undefined)
+        problems.push(`"${entry.id}" is not written yet, so there is nothing to confirm.`);
+      else if (
+        !byPerson &&
+        (found === null || !(agrees(found.quote) || sharesWords(found.quote, value)))
+      )
+        problems.push(
+          `To confirm "${entry.id}", show it to the person, and put their exact words of agreement from their latest message in "said".`,
+        );
+      else confirmedLines.push({ id, stamp: stamp('user', why, found) });
+      continue;
+    }
+    const item = byId.get(id);
+    if (item === undefined) {
+      problems.push(
+        `There is no item "${entry.id}". The plan has: ${active.map((known) => known.id).join(', ') || 'none yet'}.`,
+      );
+      continue;
+    }
+    const owned = discoveryAuthorityOf(item) === 'user';
+    const latest = item.confirmation ?? item.stamp;
+    const found = byPerson ? null : wordsSince(context.person, latest.instructionReference, said);
+    const text = textOf(entry.text);
+    // New wording needs words that are about it. A new priority or scope only needs the person.
+    const proven =
+      byPerson ||
+      (found !== null &&
+        (text === undefined ||
+          agrees(found.quote) ||
+          sharesWords(found.quote, `${text} ${item.content.text}`)));
+    if (entry.action === 'confirm') {
+      // The person cannot have agreed, in the same message, to something written after it.
+      const early =
+        !byPerson && latest.instructionReference === context.person.current?.id && !owned;
+      if (
+        !byPerson &&
+        (found === null ||
+          early ||
+          !(agrees(found.quote) || sharesWords(found.quote, item.content.text)))
+      )
+        problems.push(
+          early
+            ? `The person has not seen ${id} yet. Show it to them and confirm it after they answer.`
+            : `To confirm ${id}, show it to the person, and put their exact words of agreement in "said".`,
+        );
+      else changes.push({ type: 'confirm', id, stamp: stamp('user', why, found) });
+      continue;
+    }
+    if (entry.action === 'resolve') {
+      const resolution = textOf(entry.resolution) ?? text;
+      if (!discoveryFieldsFor(item.kind).includes('resolution'))
+        problems.push(
+          `${id} is a ${item.kind}. Only a question, a contradiction or an assumption can be resolved.`,
+        );
+      else if (resolution === undefined)
+        problems.push(`Say in "resolution" how ${id} was settled.`);
+      else if (!byPerson && (found === null || doesNotKnow(found.quote)))
+        problems.push(
+          found !== null || (said !== undefined && doesNotKnow(said))
+            ? `The person does not know the answer to ${id}. Leave it open and add an assumption that links ${id}.`
+            : `Only the person can settle ${id}. Ask them, then put their exact words in "said".`,
+        );
+      else
+        changes.push({
+          type: 'revise',
+          id,
+          content: { resolution },
+          stamp: stamp('user', why, found),
+        });
+      continue;
+    }
+    if (owned && !proven) {
+      problems.push(
+        `The person said ${id}: "${item.content.text}". Only they can change it: put their exact words from a later message in "said", or ask them first.`,
+      );
+      continue;
+    }
+    const by = stamp(
+      proven ? 'user' : item.stamp.authority === 'assumption' ? 'assumption' : 'product-pal',
+      why ?? found?.quote,
+      proven ? found : null,
+    );
+    if (entry.action === 'remove') {
+      changes.push({ type: 'retire', id, stamp: by });
+      continue;
+    }
+    const { content, ignored } = fieldsFrom(item.kind, entry);
+    if (ignored.length > 0)
+      notes.push(`${id}: left out ${ignored.join(', ')}, which a ${item.kind} does not have.`);
+    const next: RequestedContent = {
+      ...content,
+      ...(text === undefined ? {} : { text }),
+      ...(entry.links === undefined ? {} : { links: links(textList(entry.links), id) }),
+    };
+    const criteria = textList(entry.criteria);
+    if (criteria.length > 0 && item.kind !== 'requirement')
+      problems.push(`Only a requirement has criteria, not ${id}.`);
+    else if (Object.keys(next).length === 0 && criteria.length === 0)
+      problems.push(`Say what changes in ${id}, for example a new "text", "scope" or "priority".`);
+    else {
+      if (Object.keys(next).length > 0)
+        changes.push({ type: 'revise', id, content: next, stamp: by });
+      criteriaFor(id, criteria, entry);
+    }
+  }
+  return problems.length > 0
+    ? { ok: false, message: `Nothing was saved. ${problems.join(' ')}` }
+    : { ok: true, changes, confirmedLines, notes };
+};
+
+const STANDING: Readonly<Record<DiscoveryAuthority, string>> = {
+  user: 'the person said so',
+  'product-pal': 'your proposal, not confirmed',
+  assumption: 'assumed, nobody knows',
+};
+
+/** The readiness findings in the few words a model needs. */
+export const readinessForAgent = (payload: unknown) => {
+  const { ready, findings } = planReadiness(payload);
+  const say = (severity: 'blocker' | 'warning', limit: number) =>
+    findings
+      .filter((finding) => finding.severity === severity)
+      .slice(0, limit)
+      .map(({ message }) => message);
+  return { ready, mustSettle: say('blocker', 20), weak: say('warning', 12) };
+};
+
+/**
+ * What Product Pal reads of a plan: every item once, in its current words, with who stands
+ * behind it and what it used to say. The full record stays in the project.
+ */
+export const planForAgent = (payload: unknown): unknown => {
+  const read = readPlanDiscovery(payload);
+  if (!isRecord(payload) || !read.ok || read.value === undefined) return payload;
+  const describe = (discovery: ProductDiscovery) =>
+    discovery.items.map((item) =>
+      item.retired === undefined
+        ? {
+            id: item.id,
+            kind: item.kind,
+            version: item.version,
+            ...item.content,
+            standing: STANDING[discoveryAuthorityOf(item)],
+            ...(item.history.length === 0
+              ? {}
+              : { before: item.history.map(({ content }) => content.text) }),
+          }
+        : { id: item.id, kind: item.kind, text: item.content.text, removed: item.retired.why },
+    );
+  return { ...payload, discovery: describe(read.value) };
+};
+
+export { STANDING as DISCOVERY_STANDING };

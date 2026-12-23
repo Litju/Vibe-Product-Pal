@@ -2,12 +2,15 @@ import { appendFileSync } from 'node:fs';
 import type { NextRequest } from 'next/server';
 import {
   ARENAS,
+  isImplementationSpec,
+  outdatedRequirements,
   parseWorkspaceOperations,
   sha256CanonicalJson,
   successorArena,
   systemPayloadForAcceptedBrief,
   type Arena,
   type JsonValue,
+  type ProductProject,
 } from '@vibeproductpal/domain';
 import { isArena, isRecord, requiredNumber, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
@@ -22,7 +25,14 @@ import {
   semanticApplicationService,
   updateEveSessionBinding,
 } from './services';
-import { canonicalProjectFingerprint, type SandboxTask } from '@vibeproductpal/application';
+import {
+  BRIEF_FIELD_IDS,
+  canonicalProjectFingerprint,
+  parseDiscoveryRequest,
+  planForAgent,
+  readinessForAgent,
+  type SandboxTask,
+} from '@vibeproductpal/application';
 
 const callbackError = (code: string, message: string, status = 400) =>
   Response.json({ code, message, recoverable: status >= 500 }, { status });
@@ -36,17 +46,6 @@ const asInputRecord = (value: unknown): Readonly<Record<string, unknown>> =>
  * Accepts every field the model supplied in one object, and also tolerates the
  * older single `{ field, value }` shape so an in-flight turn does not break.
  */
-const BRAINSTORM_FIELDS: Readonly<Record<string, string>> = {
-  productDirection: 'product-direction',
-  problem: 'problem',
-  audience: 'primary-user',
-  valueProposition: 'value-proposition',
-  coreUseCases: 'core-use-cases',
-  constraints: 'constraints-and-boundaries',
-  successCriteria: 'success-signals',
-  notes: 'open-decisions',
-};
-
 const brainstormValue = (value: unknown): string | null => {
   if (typeof value === 'string') return value;
   if (Array.isArray(value) && value.every((item) => typeof item === 'string'))
@@ -64,7 +63,7 @@ const brainstormChanges = (input: unknown): Readonly<Record<string, string>> | n
       ? [[record.field, record.value] as const]
       : Object.entries(record);
   const mapped = entries.flatMap(([key, raw]) => {
-    const field = BRAINSTORM_FIELDS[key];
+    const field = BRIEF_FIELD_IDS[key];
     const value = brainstormValue(raw);
     return field === undefined || value === null || value.trim() === ''
       ? []
@@ -124,6 +123,19 @@ const savedFilesForAgent = (data: unknown): unknown => {
       .filter(isRecord)
       .map(({ path, currentSha256 }) => ({ path, sha256: currentSha256 })),
   };
+};
+
+/** What an app was built from that the accepted plan no longer says. Null when it is current. */
+const planChangesFor = (project: ProductProject): unknown => {
+  const product = project.arenas.Product.workingState?.payload;
+  const spec = isRecord(product) ? product.implementation : undefined;
+  const current = systemPayloadForAcceptedBrief(project);
+  if (!isImplementationSpec(spec) || !current.ok) return null;
+  const { changed, added } = outdatedRequirements(
+    spec,
+    current.value.brainstormAuthority.acceptedDecisions,
+  );
+  return changed.length + added.length === 0 ? null : { changed, added };
 };
 
 const requestedArena = (value: unknown): Arena | null =>
@@ -246,6 +258,7 @@ const runTool = async (
   if (toolName === 'inspect_workspace') {
     const area = record.project.arenas[arena];
     const system = arena === 'System' ? systemPayloadForAcceptedBrief(record.project) : null;
+    const planChanges = arena === 'Product' ? planChangesFor(record.project) : null;
     return ok(arena, record.project.revision, [], {
       projectId: binding.projectId,
       viewedArena: arena,
@@ -260,7 +273,13 @@ const runTool = async (
           ? system.value
           : arena === 'Product'
             ? productProjectionForAgent(area.workingState?.payload ?? null)
-            : (area.workingState?.payload ?? null),
+            : arena === 'Brainstorm'
+              ? planForAgent(area.workingState?.payload ?? null)
+              : (area.workingState?.payload ?? null),
+      ...(arena === 'Brainstorm'
+        ? { readiness: readinessForAgent(area.workingState?.payload) }
+        : {}),
+      ...(planChanges === null ? {} : { planChangedSinceBuild: planChanges }),
       ...(system?.ok === false ? { briefAuthorityError: system.error.message } : {}),
     });
   }
@@ -327,15 +346,58 @@ const runTool = async (
     if (changes === null)
       return failed({
         success: false,
-        error: { code: 'MALFORMED_TOOL', message: 'Brainstorm tool input is malformed.' },
+        error: {
+          code: 'MALFORMED_TOOL',
+          message: `Put at least one line in "changes", each with its text: ${Object.keys(BRIEF_FIELD_IDS).join(', ')}.`,
+        },
       });
+    const suggested = (Array.isArray(input.suggested) ? input.suggested : []).flatMap(
+      (field: unknown) => (typeof field === 'string' ? (BRIEF_FIELD_IDS[field] ?? []) : []),
+    );
     return applyMutation(
       semanticApplicationService.updateBrainstormFields({
         ...context,
         arena: 'Brainstorm',
         changes,
+        ...(suggested.length === 0 ? {} : { suggested }),
       }),
       'Brainstorm',
+    );
+  }
+  if (toolName === 'brainstorm_record' || toolName === 'brainstorm_revise') {
+    const request = parseDiscoveryRequest(
+      toolName === 'brainstorm_record' ? { add: input.items } : { change: input.changes },
+    );
+    if (!request.ok)
+      return failed({
+        success: false,
+        error: { code: 'MALFORMED_TOOL', message: request.message },
+      });
+    return applyMutation(
+      semanticApplicationService.recordDiscovery({
+        ...context,
+        arena: 'Brainstorm',
+        actor: 'product-pal',
+        request: request.value,
+      }),
+      'Brainstorm',
+    );
+  }
+  if (toolName === 'system_review') {
+    const partIds = Array.isArray(input.partIds)
+      ? input.partIds.filter((id): id is string => typeof id === 'string')
+      : [];
+    if (partIds.length === 0)
+      return failed({
+        success: false,
+        error: {
+          code: 'MALFORMED_TOOL',
+          message: 'Give the "partIds" from staleParts in inspect_workspace for System.',
+        },
+      });
+    return applyMutation(
+      semanticApplicationService.acknowledgeSystemParts({ ...context, arena: 'System', partIds }),
+      'System',
     );
   }
   if (toolName === 'system_patch') {

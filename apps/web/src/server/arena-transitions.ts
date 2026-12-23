@@ -5,6 +5,7 @@ import {
   canonicalize,
   currentAcceptedSnapshot,
   editArenaWorking,
+  planReadiness,
   reopenArena,
   systemPayloadAsJson,
   systemPayloadForAcceptedBrief,
@@ -56,26 +57,22 @@ export const checkpointArena = async (
       'PENDING_SYSTEM_PROPOSAL',
       'Apply or dismiss the pending proposal before moving on.',
     );
-  if (target !== null && arena === 'Brainstorm') {
+  if (arena === 'Brainstorm') {
     const payload = prior.arenas.Brainstorm.workingState?.payload;
-    const decisions =
-      isRecord(payload) && Array.isArray(payload.decisions) ? payload.decisions : [];
-    const confirmed = BRAINSTORM_CATEGORY_IDS.every((id) =>
-      decisions.some(
-        (decision) =>
-          isRecord(decision) &&
-          decision.id === id &&
-          typeof decision.value === 'string' &&
-          decision.value.trim() !== '' &&
-          typeof decision.status === 'string' &&
-          decision.status.toLowerCase() === 'confirmed',
-      ),
+    const blockers = planReadiness(payload).findings.filter(
+      ({ severity }) => severity === 'blocker',
     );
-    if (!confirmed)
+    const lines = blockers.find(({ code }) => code === 'INCOMPLETE_BRIEF');
+    // An unfinished brief may be saved, only not built on. A contradiction or an empty first
+    // version may not even be saved: an accepted plan is what every later step trusts.
+    if (lines !== undefined && target !== null)
       return reject(
         'INCOMPLETE_PRODUCT_BRIEF',
-        'Finish and confirm all eight Product Brief lines before starting Structure.',
+        `${lines.message} Still to confirm: ${lines.ids.join(', ')}.`,
       );
+    const others = blockers.filter((blocker) => blocker !== lines);
+    if (others.length > 0)
+      return reject('PLAN_NOT_READY', others.map(({ message }) => message).join(' '));
   }
 
   const accepted = acceptArenaSnapshot(

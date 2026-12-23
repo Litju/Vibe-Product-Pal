@@ -1,3 +1,8 @@
+import {
+  BRIEF_LINE_IDS,
+  parseProductDiscovery,
+  type ProductDiscovery,
+} from '@vibeproductpal/domain';
 import type { ArtifactCodec, ArtifactCodecError, ArtifactCodecResult } from './artifacts';
 
 export const BRAINSTORM_ARTIFACT_TYPE = 'brainstorm.v1' as const;
@@ -42,6 +47,8 @@ export interface BrainstormArtifactV1 {
   readonly unresolvedItems: readonly string[];
   readonly contradictions: readonly string[];
   readonly notes: readonly string[];
+  /** Requirements and everything behind them. Absent in plans saved before it existed. */
+  readonly discovery?: ProductDiscovery;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -137,6 +144,7 @@ export const parseBrainstormArtifact = (value: unknown): V1Result<BrainstormArti
       'unresolvedItems',
       'contradictions',
       'notes',
+      'discovery',
     ])
   )
     return error('UNKNOWN_FIELD', '$', 'Brainstorm artifact fields are not exact.');
@@ -181,6 +189,15 @@ export const parseBrainstormArtifact = (value: unknown): V1Result<BrainstormArti
   if (!contradictions.ok) return { ok: false, error: contradictions.error };
   const notes = parseStringArray(value.notes, 'notes');
   if (!notes.ok) return { ok: false, error: notes.error };
+  let discovery: ProductDiscovery | undefined;
+  if (value.discovery !== undefined) {
+    const parsed = parseProductDiscovery(value.discovery, [
+      ...decisions.flatMap(({ id, category }) => [id, category]),
+      ...BRIEF_LINE_IDS,
+    ]);
+    if (!parsed.ok) return error('INVALID_VALUE', parsed.error.path, parsed.error.message);
+    discovery = parsed.value;
+  }
   return ok({
     projectId: value.projectId,
     decisions,
@@ -189,6 +206,7 @@ export const parseBrainstormArtifact = (value: unknown): V1Result<BrainstormArti
     unresolvedItems: unresolvedItems.value,
     contradictions: contradictions.value,
     notes: notes.value,
+    ...(discovery === undefined ? {} : { discovery }),
   });
 };
 

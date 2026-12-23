@@ -48,6 +48,21 @@ const TOOL_OUTCOMES: Readonly<Record<string, Readonly<Record<ProductPalToolState
     completed: 'Updated product brief',
     failed: 'Could not update product brief',
   },
+  brainstorm_record: {
+    running: 'Adding to the plan',
+    completed: 'Added to the plan',
+    failed: 'Could not add to the plan',
+  },
+  brainstorm_revise: {
+    running: 'Revising the plan',
+    completed: 'Revised the plan',
+    failed: 'Could not revise the plan',
+  },
+  system_review: {
+    running: 'Checking parts against the plan',
+    completed: 'Checked parts against the plan',
+    failed: 'Could not check parts against the plan',
+  },
   'apply-working-operation': {
     running: 'Updating workspace',
     completed: 'Updated workspace',
