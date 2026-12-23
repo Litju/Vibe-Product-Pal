@@ -24,4 +24,6 @@ export * from './project-directory';
 export * from './semantic-application-service';
 export * from './execution-sandbox-port';
 export * from './visual-context';
+export * from './app-browser';
+export * from './running-app-service';
 export * from './prototype-application-service';

@@ -27,6 +27,8 @@ export {
   RemoteProductionSandboxBackend,
   VercelSandboxExecutionAdapter,
   validateRemoteDiffPromotion,
+  stopAppScript,
+  type RemoteSandboxCommands,
   type RemoteSandboxFactory,
   type RemoteSandboxMachine,
   type VercelSandboxCredentials,

@@ -12,6 +12,7 @@ import {
   type CleanroomQualificationResult,
   type ExecutionSandboxPort,
   type PrototypeSandboxIdentity,
+  type RunningApp,
   type SandboxDiagnostics,
   type SandboxHandle,
   type SandboxInspectionRequest,
@@ -277,6 +278,8 @@ interface Preview {
   readonly hostPort: number;
   readonly watchdog: ReturnType<typeof setTimeout>;
   readonly startedAt: string;
+  /** What it was built from, prepared changes included. Later edits do not change it. */
+  readonly sourceFingerprint: string;
 }
 
 interface ContainerSession {
@@ -775,13 +778,51 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         await this.destroy(session.handle);
   }
 
+  /** Waits its turn: a start still under way would create containers nobody owns afterwards. */
   public async destroy(handle: SandboxHandle): Promise<void> {
-    const session = this.sessions.get(handle.id);
-    if (session === undefined) return;
-    await this.stopPreview(session);
-    this.sessions.delete(handle.id);
-    for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
-    await this.removeHandleResources(handle.id);
+    await this.serialized(handle.id, async () => {
+      const session = this.sessions.get(handle.id);
+      if (session === undefined) return;
+      // Everything the handle owns is removed below, including an app that would not stop.
+      await this.stopPreview(session).catch(() => undefined);
+      this.sessions.delete(handle.id);
+      for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
+      await this.removeHandleResources(handle.id);
+    });
+  }
+
+  private sessionsOf(projectId: string): readonly ContainerSession[] {
+    return [...this.sessions.values()].filter(
+      ({ handle }) => handle.projectId === projectId && handle.kind === 'prototype',
+    );
+  }
+
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    const apps: RunningApp[] = [];
+    for (const { handle, preview } of this.sessionsOf(projectId))
+      if (preview !== null && (await this.isRunning(preview.app)))
+        apps.push({
+          runId: preview.app,
+          sandboxId: handle.id,
+          sessionId: handle.sessionId,
+          url: `http://127.0.0.1:${preview.hostPort}`,
+          sourceFingerprint: preview.sourceFingerprint,
+          startedAt: preview.startedAt,
+        });
+    return apps.sort((left, right) => (left.startedAt < right.startedAt ? -1 : 1));
+  }
+
+  public async stopApps(projectId: string): Promise<number> {
+    let stopped = 0;
+    for (const session of this.sessionsOf(projectId))
+      await this.serialized(session.handle.id, async () => {
+        const { preview } = session;
+        if (preview === null) return;
+        const wasRunning = await this.isRunning(preview.app);
+        await this.stopPreview(session);
+        if (wasRunning) stopped += 1;
+      });
+    return stopped;
   }
 
   /* ----------------------------- install & run --------------------------- */
@@ -1019,7 +1060,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     readonly profile: string;
     readonly ready: boolean;
   }> {
-    const plan = previewPlanFor([...session.files].map(([path, content]) => ({ path, content })));
+    const source = [...session.files].map(([path, content]) => ({ path, content }));
+    const plan = previewPlanFor(source);
+    const sourceFingerprint = workspaceFingerprintFor(source);
     session.previewState = 'starting';
     if (!session.installed) {
       const install = await this.installPackages(session);
@@ -1126,7 +1169,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         );
       }
       const watchdog = setTimeout(() => {
-        void this.stopPreviewLocked(session.handle.id);
+        void this.stopPreviewLocked(session.handle.id).catch(() => undefined);
       }, PREVIEW_MAX_LIFETIME_MS);
       watchdog.unref();
       session.preview = {
@@ -1137,6 +1180,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         hostPort,
         watchdog,
         startedAt: new Date().toISOString(),
+        sourceFingerprint,
       };
       session.previewState = 'ready';
       session.previewExitCode = null;
@@ -1163,11 +1207,14 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   private async stopPreview(session: ContainerSession): Promise<void> {
     const preview = session.preview;
     if (preview === null) return;
+    await this.removeContainer(preview.forwarder);
+    await this.removeContainer(preview.app);
+    // Forgetting a container that is still up would leave it running with no owner.
+    if (await this.isRunning(preview.app))
+      throw new Error('The app container is still running. Docker did not stop it. Try again.');
     clearTimeout(preview.watchdog);
     session.preview = null;
     session.previewState = 'stopped';
-    await this.removeContainer(preview.forwarder);
-    await this.removeContainer(preview.app);
     await this.invoke(['network', 'rm', preview.network], { timeoutMs: 30_000 }).catch(
       () => undefined,
     );

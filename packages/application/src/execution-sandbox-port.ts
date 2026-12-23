@@ -101,6 +101,18 @@ export interface SandboxWorkingTreeDiff {
   }[];
 }
 
+/** One app a sandbox is serving now. */
+export interface RunningApp {
+  /** New on every start, also when the address stays the same. */
+  readonly runId: string;
+  readonly sandboxId: string;
+  readonly sessionId: string;
+  readonly url: string;
+  /** The exact source it was started from, prepared changes included. */
+  readonly sourceFingerprint: string;
+  readonly startedAt: string;
+}
+
 export interface ExecutionSandboxPort {
   probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
   /** Optional: a one-time setup of this computer, run only when a person asks for it. */
@@ -132,6 +144,13 @@ export interface ExecutionSandboxPort {
     /** Optional: true only after the app answered its readiness check. */
     readonly ready?: boolean;
   }>;
+  /** The apps this project is running, newest last. Never opens a sandbox. */
+  runningApps(projectId: string): Promise<readonly RunningApp[]>;
+  /**
+   * Stops every app this project is running and answers how many. Needs no revision, opens no
+   * sandbox, keeps prepared changes, and throws when an app could not be stopped.
+   */
+  stopApps(projectId: string): Promise<number>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;

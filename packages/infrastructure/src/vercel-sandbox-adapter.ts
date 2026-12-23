@@ -17,6 +17,7 @@ import type {
   CleanroomQualificationResult,
   ExecutionSandboxPort,
   PrototypeSandboxIdentity,
+  RunningApp,
   SandboxDiagnostics,
   SandboxHandle,
   SandboxInspectionRequest,
@@ -88,6 +89,17 @@ export interface RemoteSandboxFactory {
     readonly networkPolicy: 'deny-all';
     readonly tags: Readonly<Record<string, string>>;
   }): Promise<RemoteSandboxMachine>;
+  /**
+   * The running sandboxes whose name starts with this. A stopped one is never listed, because
+   * attaching to it would start it again.
+   */
+  running(namePrefix: string): Promise<readonly RemoteSandboxCommands[]>;
+}
+
+/** What is needed of a sandbox another server instance opened. */
+export interface RemoteSandboxCommands {
+  readonly id: string;
+  run(input: { readonly cmd: string; readonly args: readonly string[] }): Promise<number>;
 }
 
 export interface VercelSandboxCredentials {
@@ -167,7 +179,51 @@ export const createVercelSandboxFactory = (
       },
     };
   },
+  running: async (namePrefix) => {
+    const { Sandbox } = await import('@vercel/sandbox');
+    const listed = await Sandbox.list({
+      ...(credentials ?? {}),
+      namePrefix,
+      sortBy: 'name',
+      limit: 20,
+    });
+    return listed.sandboxes
+      .filter(({ status }) => status === 'running')
+      .map(({ name }) => ({
+        id: name,
+        run: async ({ cmd, args }) => {
+          const sandbox = await Sandbox.get({ ...(credentials ?? {}), name, resume: false });
+          const result = await sandbox.runCommand({ cmd, args: [...args], timeoutMs: 10_000 });
+          return result.exitCode ?? 0;
+        },
+      }));
+  },
 });
+
+/** Lets any server instance find a project's sandboxes. Names hold no readable identity. */
+const prototypeNamePrefix = (projectId: string): string =>
+  `vpp-prototype-${sha(projectId).slice(0, 16)}-`;
+/**
+ * Ends the app a sandbox serves and leaves everything else in it alone, prepared changes
+ * included. Exit code 0 means an app was ended, 3 that none was running.
+ */
+export const stopAppScript = (root: string): string => String.raw`
+const { readdirSync, readFileSync, readlinkSync } = require('node:fs');
+let ended = 0;
+for (const pid of readdirSync('/proc')) {
+  if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+  try {
+    if (readlinkSync('/proc/' + pid + '/cwd') !== ${JSON.stringify(root)}) continue;
+    const line = readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').join(' ');
+    if (!/ server\/index\.ts\b| --port \d+/.test(line)) continue;
+    process.kill(Number(pid), 'SIGTERM');
+    ended += 1;
+  } catch {
+    // It ended by itself, or belongs to someone else.
+  }
+}
+process.exitCode = ended > 0 ? 0 : 3;
+`;
 
 const sha = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 
@@ -204,8 +260,11 @@ interface RemoteState {
   readonly machine: RemoteSandboxMachine;
   readonly handle: SandboxHandle;
   base: Map<string, string>;
+  /** The base with prepared changes on top: what an app is started from. */
+  files: Map<string, string>;
   installed: boolean;
   preview: RemoteCommandResult | null;
+  running?: RunningApp | undefined;
   diagnostics: string[];
   previewPlan?: PreviewPlan | undefined;
   previewPort?: number | undefined;
@@ -234,7 +293,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     const existing = this.prototypes.get(key);
     if (existing !== undefined) return existing.handle;
     const machine = await this.factory.create({
-      name: `vpp-prototype-${sha(key).slice(0, 16)}-${randomUUID().slice(0, 8)}`,
+      name: `${prototypeNamePrefix(input.projectId)}${sha(key).slice(0, 8)}-${randomUUID().slice(0, 8)}`,
       timeoutMs: 45 * 60_000,
       ports: [STATIC_PREVIEW_PORT, FULLSTACK_PREVIEW_PORT],
       vcpus: 2,
@@ -245,6 +304,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       machine,
       handle: handleFor(machine, input, 'prototype'),
       base: new Map(),
+      files: new Map(),
       installed: false,
       preview: null,
       diagnostics: [],
@@ -287,6 +347,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       },
     ]);
     state.base = unique;
+    state.files = new Map(unique);
     state.installed = false;
     input.sandbox.canonicalRevision = input.canonicalRevision;
     input.sandbox.workspaceFingerprint = input.workspaceFingerprint;
@@ -451,6 +512,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (edit.content === null) await state.machine.remove(posix.join(ROOT, path));
       else
         await state.machine.writeFiles([{ path: posix.join(ROOT, path), content: edit.content }]);
+      if (edit.content === null) state.files.delete(path);
+      else state.files.set(path, edit.content);
       // What is installed no longer matches, so the next check must install again.
       if (path === 'package.json' || path === 'pnpm-lock.yaml') state.installed = false;
     }
@@ -581,6 +644,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       state.diagnostics.push((await state.preview.output()).slice(-MAX_OUTPUT));
     }
     state.preview = null;
+    state.running = undefined;
     state.previewPlan = undefined;
     if (input.action === 'stop') return { status: 'stopped' };
     const plan = previewPlanFor([...state.base].map(([path, content]) => ({ path, content })));
@@ -598,6 +662,9 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (build.exitCode !== 0)
         throw new Error(`Preview build failed: ${sanitizeOutput(await build.output())}`);
     }
+    const sourceFingerprint = workspaceFingerprintFor(
+      [...state.files].map(([path, content]) => ({ path, content })),
+    );
     const port = plan.kind === 'fullstack' ? FULLSTACK_PREVIEW_PORT : STATIC_PREVIEW_PORT;
     const address = new URL(state.machine.domain(port));
     const started = await state.machine.run(
@@ -638,7 +705,58 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         `Preview did not answer ${plan.healthPath} before the readiness timeout. ${sanitizeOutput(await started.output())}`,
       );
     }
+    state.running = {
+      runId: randomUUID(),
+      sandboxId: state.handle.id,
+      sessionId: state.handle.sessionId,
+      url: address.origin,
+      sourceFingerprint,
+      startedAt: new Date().toISOString(),
+    };
     return { status: 'running', url: address.origin };
+  }
+
+  /** Only what this server instance started: it cannot know what another one is serving. */
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    const apps: RunningApp[] = [];
+    for (const state of this.prototypes.values()) {
+      const { running, previewPlan, previewPort } = state;
+      if (
+        state.handle.projectId === projectId &&
+        running !== undefined &&
+        previewPlan !== undefined &&
+        previewPort !== undefined &&
+        (await this.answersInside(state, previewPlan, previewPort))
+      )
+        apps.push(running);
+    }
+    return apps.sort((left, right) => (left.startedAt < right.startedAt ? -1 : 1));
+  }
+
+  /**
+   * A hosted request can reach an instance that did not start the app, so sandboxes other
+   * instances opened are asked too. Their prepared changes stay.
+   */
+  public async stopApps(projectId: string): Promise<number> {
+    let stopped = 0;
+    const own = new Set<string>();
+    for (const state of this.prototypes.values()) {
+      if (state.handle.projectId !== projectId) continue;
+      own.add(state.machine.id);
+      if (state.preview === null) continue;
+      await state.preview.kill?.();
+      state.preview = null;
+      state.running = undefined;
+      state.previewPlan = undefined;
+      stopped += 1;
+    }
+    for (const sandbox of await this.factory.running(prototypeNamePrefix(projectId))) {
+      if (own.has(sandbox.id)) continue;
+      const code = await sandbox.run({ cmd: 'node', args: ['-e', stopAppScript(ROOT)] });
+      if (code !== 0 && code !== 3) throw new Error('A remote sandbox did not stop its app.');
+      if (code === 0) stopped += 1;
+    }
+    return stopped;
   }
 
   private async answersInside(
@@ -711,6 +829,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       machine,
       handle,
       base: new Map(),
+      files: new Map(),
       installed: false,
       preview: null,
       diagnostics: [],

@@ -115,6 +115,19 @@ class FakeFactory implements RemoteSandboxFactory {
     this.machines.push(machine);
     return machine;
   }
+  /** Sandboxes other server instances opened, by name. */
+  public readonly elsewhere = new Map<string, { readonly exitCode: number; runs: number }>();
+  public readonly prefixes: string[] = [];
+  public async running(namePrefix: string) {
+    this.prefixes.push(namePrefix);
+    return [...this.elsewhere].map(([id, sandbox]) => ({
+      id,
+      run: async () => {
+        sandbox.runs += 1;
+        return sandbox.exitCode;
+      },
+    }));
+  }
 }
 
 describe('RemoteProductionSandboxBackend', () => {
@@ -297,6 +310,39 @@ describe('RemoteProductionSandboxBackend', () => {
     const app = factory.machines[0]!.commands.find(({ detached }) => detached === true);
     expect(app).toMatchObject({ cmd: 'node', args: ['server/index.ts'] });
     expect(app!.timeoutMs).toBeGreaterThan(10 * 60_000);
+  });
+
+  it('stops the app here and in sandboxes other server instances opened, creating none', async () => {
+    const factory = new FakeFactory();
+    const backend = new RemoteProductionSandboxBackend(factory);
+    const source = files();
+    const revision = {
+      canonicalRevision: 1,
+      workspaceFingerprint: workspaceFingerprintFor(source),
+    };
+    const identity = { projectId: 'project-stop', sessionId: 'session-1' };
+    const sandbox = await backend.ensurePrototypeSession(identity);
+    await backend.syncCanonicalWorkspace({ sandbox, ...identity, ...revision, files: source });
+    await backend.preview({ sandbox, ...revision, action: 'start' });
+    expect(await backend.runningApps('project-stop')).toMatchObject([
+      { sandboxId: sandbox.id, sourceFingerprint: revision.workspaceFingerprint },
+    ]);
+    expect(await backend.runningApps('another')).toEqual([]);
+
+    factory.elsewhere.set('remote-1', { exitCode: 0, runs: 0 });
+    factory.elsewhere.set('serving', { exitCode: 0, runs: 0 });
+    factory.elsewhere.set('idle', { exitCode: 3, runs: 0 });
+    expect(await backend.stopApps('project-stop')).toBe(2);
+    expect(factory.elsewhere.get('remote-1')!.runs).toBe(0);
+    expect(await backend.runningApps('project-stop')).toEqual([]);
+    expect(factory.machines).toHaveLength(1);
+    expect(factory.machines[0]!.stopped).toBe(false);
+    // The prefix finds this project's sandboxes and nobody else's.
+    const name = (factory.inputs[0] as { readonly name: string }).name;
+    expect(name.startsWith(factory.prefixes[0]!)).toBe(true);
+
+    factory.elsewhere.set('broken', { exitCode: 1, runs: 0 });
+    await expect(backend.stopApps('project-stop')).rejects.toThrow(/did not stop/u);
   });
 
   it('keeps generated pnpm locks outside the source diff and clears them on canonical sync', async () => {

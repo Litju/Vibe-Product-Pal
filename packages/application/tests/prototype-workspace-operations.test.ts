@@ -105,6 +105,14 @@ class FakeExecutionSandbox implements ExecutionSandboxPort {
     return { status: 'running', url: 'http://127.0.0.1:4173' } as const;
   }
 
+  public async runningApps() {
+    return [];
+  }
+
+  public async stopApps() {
+    return 0;
+  }
+
   public async readDiagnostics() {
     return {
       status: 'idle' as const,

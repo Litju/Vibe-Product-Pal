@@ -355,6 +355,16 @@ export const FullStackPreview = ({
           ) : null}
         </div>
 
+        {preview.error !== null && running ? (
+          <div className="alert canvas-alert" role="alert">
+            <CircleX aria-hidden="true" />
+            <div>
+              <strong>The app is still running</strong>
+              <span>{preview.error}</span>
+            </div>
+          </div>
+        ) : null}
+
         {preview.outOfDate && running ? (
           <div className="alert canvas-alert" role="status">
             <TriangleAlert aria-hidden="true" />
