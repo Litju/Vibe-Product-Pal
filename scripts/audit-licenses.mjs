@@ -42,6 +42,7 @@ const REVIEWED = [
   { name: /^@img\/sharp-/u, licence: 'Apache-2.0 AND LGPL-3.0-or-later' },
   { name: /^@img\/sharp-libvips-/u, licence: 'LGPL-3.0-or-later' },
   { name: /^node-liblzma$/u, licence: 'LGPL-3.0' },
+  { name: /^axe-core$/u, licence: 'MPL-2.0' },
 ];
 
 const pnpm = (args, cwd) =>

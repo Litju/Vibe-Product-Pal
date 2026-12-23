@@ -421,6 +421,12 @@ importers:
       '@vibeproductpal/application':
         specifier: workspace:*
         version: link:../application
+      '@vibeproductpal/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      axe-core:
+        specifier: 4.10.2
+        version: 4.10.2
       ws:
         specifier: 8.18.3
         version: 8.18.3
