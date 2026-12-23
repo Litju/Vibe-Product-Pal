@@ -1,7 +1,10 @@
 /**
  * Idea to independently runnable repository, with the real provider.
  *
- *   node scripts/run-idea-to-app.mjs <idea-id> --out <dir>
+ *   node scripts/run-idea-to-app.mjs <idea-id> --out <dir> [--product-root <checkout>]
+ *
+ * With --product-root the same person, words and limits drive another checkout of the
+ * product, which is how the frozen release and a candidate are compared.
  *
  * The script is a person: it types ordinary sentences into the composer and
  * presses the buttons a person presses. It never names a tool, never creates or
@@ -12,6 +15,7 @@
  * Limits are fixed here, before any run. Reaching one ends the run as a failure. The
  * request limit is enforced by provider-gateway.mjs, before a request is sent.
  */
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   cpSync,
@@ -24,9 +28,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { startProviderGateway } from './provider-gateway.mjs';
-import { chromeExecutable, realProviderEnvironment, sleep, startWebHost } from './twin-parity.mjs';
+import { chromeExecutable, sleep } from './twin-parity.mjs';
 
 export const LIMITS = Object.freeze({
   model: 'deepseek-v4.1-flash',
@@ -67,12 +72,25 @@ if (idea === undefined || outIndex < 0) {
   process.exit(2);
 }
 const out = resolve(args[outIndex + 1]);
+const rootIndex = args.indexOf('--product-root');
+const productRoot = resolve(rootIndex < 0 ? join(import.meta.dirname, '..') : args[rootIndex + 1]);
+const { realProviderEnvironment, startWebHost } = await import(
+  pathToFileURL(join(productRoot, 'scripts', 'twin-parity.mjs')).href
+);
+const git = (...command) =>
+  execFileSync('git', ['-C', productRoot, ...command], { encoding: 'utf8' }).trim();
 mkdirSync(out, { recursive: true });
 
 process.env.VPP_EVE_MODEL = LIMITS.model;
 const hostToken = randomBytes(32).toString('hex');
 const receipt = {
   idea: ideaId,
+  product: {
+    commit: git('rev-parse', 'HEAD'),
+    // Only the product's own source decides this; a benchmark beside it does not.
+    dirty: git('status', '--porcelain', '--', 'apps', 'packages') !== '',
+    sourceTree: ['apps', 'packages'].map((name) => git('rev-parse', `HEAD:${name}`)),
+  },
   limits: LIMITS,
   startedAt: new Date().toISOString(),
   conversation: [],

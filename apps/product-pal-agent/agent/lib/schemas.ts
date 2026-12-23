@@ -28,7 +28,11 @@ const bindingName = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/);
  */
 export const designBinding = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('collection'), entity: bindingName }),
-  z.strictObject({ kind: z.literal('form'), entity: bindingName, mode: z.enum(['create', 'edit']) }),
+  z.strictObject({
+    kind: z.literal('form'),
+    entity: bindingName,
+    mode: z.enum(['create', 'edit']),
+  }),
   z.strictObject({ kind: z.literal('field'), field: bindingName }),
   z.strictObject({ kind: z.literal('detail'), entity: bindingName }),
   z.strictObject({

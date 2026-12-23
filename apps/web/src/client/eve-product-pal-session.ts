@@ -67,11 +67,21 @@ type ActiveTurn = {
   readonly seenEventTypes: string[];
 };
 
+/** What was said before a session began, so a fresh one is not a stranger to the project. */
+interface EarlierTurn {
+  readonly who: 'person' | 'product-pal';
+  readonly said: string;
+}
+const EARLIER_TURNS = 8;
+const EARLIER_TURN_CHARACTERS = 2_000;
+
 type SessionState = {
   readonly projectId: string;
   readonly logicalSessionId: string;
   eveSessionId?: string;
   eve?: ClientSession;
+  /** The next Eve session takes over from one that ended, so it must be told what was said. */
+  replacesSession: boolean;
   readonly listeners: Set<(event: NormalizedRuntimeEvent) => void>;
   readonly events: NormalizedRuntimeEvent[];
   readonly turns: Map<string, ActiveTurn>;
@@ -178,7 +188,7 @@ const drainSessionBootstrap = async (
  * this class only binds VPP identity and normalizes the official stream.
  */
 export const SESSION_ALLOWANCE_NOTICE =
-  'This conversation has reached its length limit, so I stopped here. Everything already saved in the project is safe. Send your request again and I will pick it up in a fresh conversation.';
+  'This conversation has reached its length limit, so I stopped here. Everything already saved in the project is safe. Say “continue” and I will carry on from here in a fresh conversation.';
 
 export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort {
   public readonly adapterId = 'web-eve-product-pal-session-v1';
@@ -236,6 +246,7 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
   private makeLogicalState = (projectId: string, logicalSessionId: string): SessionState => ({
     projectId,
     logicalSessionId,
+    replacesSession: false,
     listeners: new Set(),
     events: [],
     turns: new Map(),
@@ -279,6 +290,7 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
         if (isBrowser()) window.localStorage.removeItem(storageKey(input.projectId));
         const logicalSessionId = safeSessionId();
         const state = this.makeLogicalState(input.projectId, logicalSessionId);
+        state.replacesSession = true;
         this.sessions.set(logicalSessionId, state);
         this.projectSessions.set(input.projectId, logicalSessionId);
         this.statuses.set(input.projectId, {
@@ -361,6 +373,11 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
         eve = await createAndBindFreshSession();
       }
     }
+    // Only a session that replaces another one has something to catch up on.
+    const earlierConversation = state.replacesSession
+      ? await this.earlierConversation(input, controller.signal)
+      : [];
+    state.replacesSession = false;
     clientContext = {
       vpp: {
         projectId: boundInput.projectId,
@@ -368,6 +385,9 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
         expectedWorkingRevision: boundInput.expectedWorkingRevision,
         workspaceFingerprint: boundInput.screenContext?.workspaceFingerprint ?? null,
         messageId: boundInput.messageId,
+        ...(earlierConversation.length === 0
+          ? {}
+          : { earlierConversation: earlierConversation.map((turn) => ({ ...turn })) }),
       },
     };
     const response = await eve.send(message, { clientContext, signal: controller.signal });
@@ -533,12 +553,50 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
     throw new EveSessionBindingError(code, message);
   };
 
+  /**
+   * The project keeps the conversation; a session does not outlive its allowance. Without
+   * this, "try again" after a fresh start means nothing to Product Pal. Failing to read it
+   * must not stop the person's message, so the turn then goes ahead without it.
+   */
+  private earlierConversation = async (
+    input: WebRuntimeTurnInput,
+    signal: AbortSignal,
+  ): Promise<readonly EarlierTurn[]> => {
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(input.projectId)}/product-pal/turns`,
+        { headers: canonicalRequestHeaders(), cache: 'no-store', signal },
+      );
+      const body = (await response.json()) as { readonly conversation?: unknown };
+      if (!response.ok || !Array.isArray(body.conversation)) return [];
+      const turns = body.conversation.flatMap((turn: unknown): EarlierTurn[] => {
+        if (turn === null || typeof turn !== 'object') return [];
+        const { actor, content } = turn as { readonly actor?: unknown; readonly content?: unknown };
+        return typeof content === 'string' && content.trim() !== ''
+          ? [
+              {
+                who: actor === 'user' ? 'person' : 'product-pal',
+                said: content.slice(0, EARLIER_TURN_CHARACTERS),
+              },
+            ]
+          : [];
+      });
+      // The message being sent now may already be stored; it is not earlier than itself.
+      const last = turns.at(-1);
+      if (last?.who === 'person' && input.message.startsWith(last.said.slice(0, 200))) turns.pop();
+      return turns.slice(-EARLIER_TURNS);
+    } catch {
+      return [];
+    }
+  };
+
   private forgetEveSession = (state: SessionState, projectId: string): void => {
     const previousSessionId = state.eveSessionId;
     if (previousSessionId !== undefined && previousSessionId !== state.logicalSessionId)
       this.sessions.delete(previousSessionId);
     delete state.eve;
     delete state.eveSessionId;
+    state.replacesSession = true;
     this.projectSessions.set(projectId, state.logicalSessionId);
     if (isBrowser()) window.localStorage.removeItem(storageKey(projectId));
   };

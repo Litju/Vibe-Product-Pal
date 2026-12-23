@@ -141,8 +141,18 @@ describe('browser Eve session adapter', () => {
   it('says when the token allowance is used up, and starts fresh on the next message', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response('{}', { status: 200 })),
+      vi.fn(async (url: unknown) =>
+        String(url).endsWith('/product-pal/turns')
+          ? Response.json({
+              conversation: [
+                { actor: 'user', content: 'Add a count of tools per category' },
+                { actor: 'product-pal', content: 'I stopped at the length limit.' },
+              ],
+            })
+          : new Response('{}', { status: 200 }),
+      ),
     );
+    const sent: unknown[] = [];
     const limited = {
       [Symbol.asyncIterator]: async function* () {
         yield { type: 'turn.started', data: { turnId: 'turn-1' }, meta: { id: 'a' } };
@@ -162,7 +172,10 @@ describe('browser Eve session adapter', () => {
         response: turnEvents('bootstrap'),
         session: {
           state: { sessionId: `wrun-${session}` },
-          send: async () => (session === 1 ? limited : turnEvents('turn-2')),
+          send: async (_message: string, options: unknown) => {
+            sent.push(options);
+            return session === 1 ? limited : turnEvents('turn-2');
+          },
         },
       };
     });
@@ -194,6 +207,17 @@ describe('browser Eve session adapter', () => {
       adapter.startTurn({ ...input, idempotencyKey: 'two', requestId: 'two', messageId: 'two' }),
     ).resolves.toMatchObject({ turnId: 'turn-2' });
     expect(create).toHaveBeenCalledTimes(2);
+    // The fresh session is told what was asked, so "try again" means something to it.
+    expect(sent[1]).toMatchObject({
+      clientContext: {
+        vpp: {
+          earlierConversation: [
+            { who: 'person', said: 'Add a count of tools per category' },
+            { who: 'product-pal', said: 'I stopped at the length limit.' },
+          ],
+        },
+      },
+    });
   });
 
   it('does not send the user turn at the initial bootstrap waiting snapshot', async () => {
@@ -317,7 +341,9 @@ describe('browser Eve session adapter', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(staleSend).not.toHaveBeenCalled();
     expect(freshSend).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Two binds, then one read of what was said in the session this one replaces.
+    const urls = (fetchMock.mock.calls as unknown as [unknown][]).map(([url]) => String(url));
+    expect(urls.map((url) => url.split('/').at(-1))).toEqual(['bind', 'bind', 'turns']);
   });
 
   it('does not reuse a fresh Eve session whose initial bind failed', async () => {

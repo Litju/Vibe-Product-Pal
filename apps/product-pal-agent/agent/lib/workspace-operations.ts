@@ -10,7 +10,9 @@ const WORKSPACE_MAX_PATH = 180;
 const WORKSPACE_MAX_FILE_CHARS = 512 * 1024;
 
 const workspacePath = z.string().min(1).max(WORKSPACE_MAX_PATH);
-const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/u, 'baseSha256 must be a lowercase sha256 hex digest');
+const sha256Hex = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/u, 'baseSha256 must be a lowercase sha256 hex digest');
 const fileContent = z.string().max(WORKSPACE_MAX_FILE_CHARS);
 
 export const workspaceOperationSchema = z.discriminatedUnion('type', [
