@@ -253,7 +253,10 @@ try {
     const count = () =>
       page.evaluate(() => [
         document.querySelectorAll('.message-assistant.message-complete').length,
-        document.querySelectorAll('.message-assistant.message-failed').length,
+        // "Stopped" is an answer too: the person sees it and asks again.
+        document.querySelectorAll(
+          '.message-assistant.message-failed, .message-assistant.message-stopped',
+        ).length,
       ]);
     const before = await count();
     await composer.type(text, { delay: 1 });
@@ -294,7 +297,11 @@ try {
     await sleep(2500);
     const reply = await page.evaluate(([complete]) => {
       const done = [...document.querySelectorAll('.message-assistant.message-complete')];
-      const bad = [...document.querySelectorAll('.message-assistant.message-failed')];
+      const bad = [
+        ...document.querySelectorAll(
+          '.message-assistant.message-failed, .message-assistant.message-stopped',
+        ),
+      ];
       return done.length > complete
         ? { ok: true, text: done.at(-1).textContent.trim() }
         : { ok: false, text: bad.at(-1)?.textContent?.trim() ?? '' };

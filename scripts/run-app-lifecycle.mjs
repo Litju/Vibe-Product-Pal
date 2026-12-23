@@ -664,7 +664,7 @@ try {
           [...document.querySelectorAll('.export-workspace button')].some(
             (item) => /^check files$/iu.test(item.textContent.trim()) && !item.disabled,
           ),
-        { timeout: 30_000 },
+        { timeout: 30_000, polling: 500 },
       );
       await press(/^check files$/u, '.export-workspace');
       await page.waitForFunction(
@@ -672,12 +672,12 @@ try {
           [...document.querySelectorAll('.export-workspace button')].some(
             (item) => /^confirm files$/iu.test(item.textContent.trim()) && !item.disabled,
           ),
-        { timeout: 60_000 },
+        { timeout: 60_000, polling: 500 },
       );
       await press(/^confirm files$/u, '.export-workspace');
       await page.waitForFunction(
         () => document.querySelector('button[form="export-form"]')?.disabled === false,
-        { timeout: 60_000 },
+        { timeout: 60_000, polling: 500 },
       );
       await page.click('button[form="export-form"]');
       await waitText(/Export saved\./u, 180_000);
