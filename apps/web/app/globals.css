@@ -1725,8 +1725,22 @@ textarea.input {
 }
 
 .web-arena-region {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-width: 0;
+}
+
+/* The workspace takes what is left below a strip above it, such as "Reopen Product Brief". */
+.web-arena-region > .arena-workspace {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.web-arena-region > .button {
+  flex: none;
+  align-self: flex-start;
 }
 
 .vpp-web-shell:not([data-layout='wide']) .web-arena-region,
