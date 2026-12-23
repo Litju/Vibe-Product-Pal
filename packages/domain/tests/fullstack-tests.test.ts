@@ -584,7 +584,7 @@ describe('generated test suite', () => {
     }
   });
 
-  it('does not invent tests for ui-navigation or ui-form-submit predicates', () => {
+  it('emits no navigation or form test without a client that has the screen or the form', () => {
     const all = files.flatMap((file) => titlesIn(file.content));
     expect(all).not.toContain('p-booking-navigation');
     expect(all).not.toContain('p-booking-form');
@@ -673,11 +673,29 @@ ${body}`,
       const run = spawnSync(process.execPath, [join(root, 'tests', 'run.ts')], {
         encoding: 'utf8',
       });
-      return { code: run.status, stderr: run.stderr };
+      return { code: run.status, stderr: run.stderr, stdout: run.stdout };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   };
+
+  it('prints which requirements a passing test proved, and a failure beats a pass', () => {
+    const titled = (title: string, status: string) => ({ title: title, status: status });
+    const results = [
+      {
+        name: '/app/tests/a.test.ts',
+        assertionResults: [titled('[p1] one', 'passed'), titled('[p2] two', 'passed')],
+      },
+      {
+        name: '/app/tests/b.test.ts',
+        assertionResults: [titled('[p2] two again', 'failed'), titled('plain', 'passed')],
+      },
+    ];
+    const outcome = runWith(
+      `report(['a.test.ts', 'b.test.ts'], { testResults: ${JSON.stringify(results)} });`,
+    );
+    expect(outcome.stdout).toContain('Requirement results: {"passed":["p1"],"failed":["p2"]}');
+  });
 
   it('passes when every test file reported and passed', () => {
     expect(runWith("report(['a.test.ts', 'b.test.ts']);").code).toBe(0);

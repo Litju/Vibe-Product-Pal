@@ -187,6 +187,20 @@ const constraintFieldMap = (model: SystemDataModel): Record<string, string[]> =>
   return map;
 };
 
+/** The plan's own words for a rule the database enforces, by constraint name. */
+const constraintMessageMap = (model: SystemDataModel): Record<string, string> =>
+  Object.fromEntries(
+    model.entities.flatMap((entity) =>
+      entity.invariants.flatMap((invariant): [string, string][] => {
+        if (invariant.kind === 'unique-together')
+          return [[constraintNames.uniqueTogether(entity.plural, invariant.id), invariant.message]];
+        if (invariant.kind === 'ordered')
+          return [[constraintNames.orderedCheck(entity.plural, invariant.id), invariant.message]];
+        return [];
+      }),
+    ),
+  );
+
 const columnExpression = (field: EntityField, plural: string): string => {
   const name = jsString(field.name);
   let base: string;
@@ -285,6 +299,11 @@ export const schemaTs = (model: SystemDataModel): string => {
     '/** Constraint name to the API field names it concerns, used to report database errors. */',
     'export const constraintFields: Readonly<Record<string, readonly string[]>> = ' +
       jsLiteral(map) +
+      ';',
+    '',
+    '/** What to tell the person when a named rule is broken. */',
+    'export const constraintMessages: Readonly<Record<string, string>> = ' +
+      jsLiteral(constraintMessageMap(model)) +
       ';',
     '',
     'export const schema = { ' + names.join(', ') + ' };',

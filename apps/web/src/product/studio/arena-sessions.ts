@@ -15,6 +15,7 @@ import type {
   SystemPayloadV1,
   WorkingChangeOrigin,
   WorkspaceOperation,
+  RequirementCoverage,
 } from '@vibeproductpal/domain';
 
 /**
@@ -123,7 +124,14 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
 /** `ended` is an app that was running and no longer is, without anyone pressing Stop. */
-export type AppPreviewStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'failed' | 'ended';
+export type AppPreviewStatus =
+  | 'idle'
+  | 'preparing'
+  | 'starting'
+  | 'running'
+  | 'stopping'
+  | 'failed'
+  | 'ended';
 
 /** The running app, as the server reported it. `outOfDate` once the source changed under it. */
 export interface AppPreviewState {
@@ -152,6 +160,8 @@ export interface ProductSessionSnapshot extends ArenaSnapshotBase {
   /** Which checks ran, and each one's result. Full-stack apps run more of them. */
   readonly checkProfile: CheckProfile;
   readonly checkSteps: readonly CheckStep[];
+  /** Which of the plan's requirements the app's own tests proved, once they ran. */
+  readonly requirements?: RequirementCoverage | null;
   readonly appPreview: AppPreviewState;
   readonly regeneration: RegenerationOutcome | null;
 }
@@ -205,6 +215,8 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
   readonly runChecks: () => SessionOutcome;
   /** Starts, restarts or stops the running app. Starting can take minutes. */
   readonly startAppPreview: (action: 'start' | 'restart' | 'stop') => SessionOutcome;
+  /** One-time download that lets this computer run apps. Only offered when it is missing. */
+  readonly setUpComputer: () => SessionOutcome;
   /** Asks the server whether the app shown as running still is. */
   readonly checkAppPreview: () => Promise<void>;
   /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */

@@ -22,6 +22,7 @@ const preview = (overrides: Partial<Preview> = {}): Preview => ({
 
 const handlers = () => ({
   onStart: vi.fn(),
+  onSetUp: vi.fn(),
   onStop: vi.fn(),
   onRegenerate: vi.fn(),
   onCheck: vi.fn(),
@@ -53,6 +54,17 @@ describe('the full-stack app preview', () => {
     expect(screen.queryByTitle('Running app')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Start the app' }));
     expect(callbacks.onStart).toHaveBeenCalledWith('start');
+  });
+
+  it('offers the one-time setup in place of an error the person could not act on', () => {
+    const callbacks = renderPreview(
+      {},
+      { status: 'failed', error: 'x (Detail: runtime-image-missing: y)' },
+    );
+    expect(screen.queryByText('The app did not start')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up this computer' }));
+    expect(callbacks.onSetUp).toHaveBeenCalled();
+    expect(callbacks.onStart).not.toHaveBeenCalled();
   });
 
   it('says it is starting, that it can take minutes, and keeps stop available', () => {

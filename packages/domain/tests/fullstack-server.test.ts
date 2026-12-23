@@ -440,7 +440,9 @@ describe('escaping of user-supplied text', () => {
     const literal = JSON.stringify(nasty);
     expect(files.get('server/routes/things.ts') ?? '').toContain(literal);
     expect(files.get('server/seed.ts') ?? '').toContain(literal);
-    expect(files.get('server/schema.ts') ?? '').not.toContain('inject');
+    const schema = files.get('server/schema.ts') ?? '';
+    expect(schema).toContain(literal);
+    expect(schema.replaceAll(literal, '')).not.toContain('inject');
   });
 
   it('doubles single quotes in SQL defaults and check values', () => {

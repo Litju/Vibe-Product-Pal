@@ -13,6 +13,8 @@ import {
   workspaceLanguageFor,
   type JsonValue,
   type ProductSourceFileV1,
+  requirementCoverageFrom,
+  validateWorkspaceTree,
   type WorkspaceChange,
   type WorkspaceError,
   type WorkspaceErrorCode,
@@ -103,6 +105,7 @@ export interface PrototypePatchWorkingTreeCommand extends PrototypeCommandContex
 export interface PrototypeInspectCommand extends PrototypeCommandContext {
   readonly request:
     | SandboxInspectionRequest
+    | { readonly operation: 'read_many'; readonly paths: readonly string[] }
     | { readonly operation: 'runtime'; readonly focus?: 'diagnostics' | 'preview' | 'runtime' };
 }
 
@@ -193,6 +196,25 @@ const sandboxEditsFor = (changes: readonly WorkspaceChange[]) =>
     content: change.after,
   }));
 
+/**
+ * Why a change may not be saved, or null. Older source that breaks a newer rule does not block
+ * an unrelated change; a change may not add to it.
+ */
+const refusedChange = (
+  before: readonly CanonicalSourceFile[],
+  after: readonly CanonicalSourceFile[],
+  diff: SandboxWorkingTreeDiff,
+): WorkspaceError | null => {
+  for (const { path, content } of diff.files) {
+    if (content === null) continue;
+    const file = validateWorkspaceTree([{ path, content }]);
+    if (!file.ok) return file.error;
+  }
+  if (!validateWorkspaceTree(before).ok) return null;
+  const tree = validateWorkspaceTree(after);
+  return tree.ok ? null : tree.error;
+};
+
 /** The saved source with a prepared, not yet approved change on top: what a reader is shown. */
 const draftOf = (
   files: readonly CanonicalSourceFile[],
@@ -230,7 +252,33 @@ export interface PrototypeRunCompatibilityCommand extends PrototypeCommandContex
   readonly action: 'refresh-preview' | 'run-checks' | 'run-tests';
 }
 
+export interface PrototypeChecksResult {
+  /** True only when every check ran, or had already passed for this exact source. */
+  readonly ok: boolean;
+  readonly checks: readonly SandboxTaskResult[];
+  /** Checks this source defines that have no result yet. Never treat these as passed. */
+  readonly notRun: readonly string[];
+}
+
+/** One file of a multi-file read, or the reason it has no content. */
+export interface PrototypeReadResult {
+  readonly path: string;
+  readonly content?: string;
+  readonly error?: string;
+}
+
+const READ_MANY_LIMIT = 20;
+const READ_MANY_CHARACTERS = 200_000;
+/** A new check does not start after this long, so the caller's request can still be answered. */
+const CHECKS_START_BUDGET_MS = 100_000;
+const CHECK_TASKS = ['typecheck', 'lint', 'test', 'build'] as const;
+type CheckTask = (typeof CHECK_TASKS)[number];
+const isCheckTask = (task: string): task is CheckTask =>
+  (CHECK_TASKS as readonly string[]).includes(task);
+
 type ResultData =
+  | PrototypeChecksResult
+  | readonly PrototypeReadResult[]
   | PrototypeWorkspaceView
   | PrototypePatchWorkingTreeResult
   | PrototypePromotionResult
@@ -402,12 +450,40 @@ const updatedProduct = (
 export class PrototypeApplicationService {
   private readonly idempotency = new Map<string, PrototypeApplicationResult<ResultData>>();
   private readonly projectLocks = new Map<string, Promise<void>>();
+  /** Per project and sandbox session: the checks that passed, and the source they passed for. */
+  private readonly passes = new Map<
+    string,
+    { readonly source: string; readonly results: Map<CheckTask, SandboxTaskResult> }
+  >();
 
   public constructor(
     private readonly canonical: CanonicalProjectService,
     private readonly execution: ExecutionSandboxPort,
     private readonly options: { readonly now: () => string },
   ) {}
+
+  /** Sets this computer up to run apps, where that is something a computer needs. */
+  public async prepareExecution(): Promise<
+    | { readonly success: true; readonly data: { readonly detail: string } }
+    | PrototypeApplicationFailure
+  > {
+    if (this.execution.prepare === undefined)
+      return failure('INVALID_OPERATION', 'This host needs no setup to run apps.');
+    try {
+      const { ok, detail } = await this.execution.prepare();
+      return ok
+        ? { success: true, data: { detail } }
+        : failure(
+            'SANDBOX_UNAVAILABLE',
+            `The setup finished, but apps still cannot run: ${detail}`,
+          );
+    } catch (caught) {
+      return failure(
+        'SANDBOX_UNAVAILABLE',
+        caught instanceof Error ? caught.message : 'The setup did not finish.',
+      );
+    }
+  }
 
   public async inspectPrototype(
     input: PrototypeInspectCommand,
@@ -418,6 +494,8 @@ export class PrototypeApplicationService {
           workspace,
           await this.execution.readDiagnostics({ sandbox: workspace.sandbox, limit: 100 }),
         );
+      if (input.request.operation === 'read_many')
+        return this.readMany(workspace, input.request.paths);
       return this.success(
         workspace,
         await this.execution.inspectWorkingTree({
@@ -428,6 +506,46 @@ export class PrototypeApplicationService {
         }),
       );
     });
+  }
+
+  /** One missing file must not hide the others, so each path answers for itself. */
+  private async readMany(
+    workspace: Workspace,
+    requested: readonly string[],
+  ): Promise<PrototypeApplicationResult<ResultData>> {
+    const paths = [...new Set(requested)];
+    if (paths.length === 0 || paths.length > READ_MANY_LIMIT)
+      return failure('INVALID_OPERATION', `Read between 1 and ${READ_MANY_LIMIT} files at once.`);
+    const results: PrototypeReadResult[] = [];
+    let characters = 0;
+    for (const path of paths) {
+      if (characters >= READ_MANY_CHARACTERS) {
+        results.push({ path, error: 'Not read: this answer is full. Ask for it separately.' });
+        continue;
+      }
+      try {
+        const [file] = await this.execution.inspectWorkingTree({
+          sandbox: workspace.sandbox,
+          canonicalRevision: workspace.canonicalRevision,
+          workspaceFingerprint: workspace.workspaceFingerprint,
+          request: { operation: 'read', path },
+        });
+        const content = file?.content;
+        if (content === undefined) results.push({ path, error: 'The file could not be read.' });
+        else if (results.length > 0 && characters + content.length > READ_MANY_CHARACTERS)
+          results.push({ path, error: 'Not read: this answer is full. Ask for it separately.' });
+        else {
+          characters += content.length;
+          results.push({ path, content });
+        }
+      } catch (caught) {
+        results.push({
+          path,
+          error: caught instanceof Error ? caught.message : 'The file could not be read.',
+        });
+      }
+    }
+    return this.success<ResultData>(workspace, results);
   }
 
   public async patchPrototypeWorkingTree(
@@ -525,11 +643,148 @@ export class PrototypeApplicationService {
         return failure('STALE_FINGERPRINT', 'App checks target an older source revision.');
       if (input.expectedSourceFingerprint !== undefined && !(await isClean()))
         return failure('CONFLICT', 'The sandbox has source changes awaiting approval.');
-      const result = await this.execution.executeTask({ ...binding, task: input.task });
+      // A person who presses Run checks gets a real run. Product Pal may be answered with the pass
+      // it already has for these exact bytes, for example right after it saved them.
+      const result = await this.runTask(
+        workspace,
+        input.task,
+        input.expectedSourceFingerprint === undefined,
+      );
       if (input.expectedSourceFingerprint !== undefined && !(await isClean()))
         return failure('CONFLICT', 'The sandbox source changed while checks were running.');
       return this.success(workspace, result);
     });
+  }
+
+  /** Runs every check the source defines, in order, and stops at the first failure. */
+  public async checkPrototype(
+    input: PrototypeCommandContext,
+  ): Promise<PrototypeApplicationResult<PrototypeChecksResult>> {
+    return this.withWorkspace(input, async (workspace) => {
+      const draft = await this.draftFiles(workspace);
+      const manifest = draft.find(({ path }) => path === 'package.json');
+      const hasLockfile = draft.some(({ path }) => path === 'pnpm-lock.yaml');
+      const scripts = manifest === undefined ? null : parseManifest(manifest.content)?.scripts;
+      const planned = CHECK_TASKS.filter((task) => scripts?.[task] !== undefined);
+      if (planned.length === 0)
+        return failure('INVALID_OPERATION', 'This source defines no checks to run.');
+      const checks: SandboxTaskResult[] = [];
+      const started = Date.now();
+      let installed = false;
+      let finished = 0;
+      for (const task of planned) {
+        const earlier = await this.earlierPass(workspace, task);
+        if (earlier !== undefined) {
+          checks.push(earlier);
+          finished += 1;
+          continue;
+        }
+        if (Date.now() - started >= CHECKS_START_BUDGET_MS) break;
+        if (!installed) {
+          const setup: SandboxTaskResult[] = [];
+          for (const step of hasLockfile
+            ? (['install_dependencies'] as const)
+            : (['lock_dependencies', 'install_dependencies'] as const)) {
+            const result = await this.runTask(workspace, { task: step });
+            setup.push(result);
+            if (!result.ok) break;
+          }
+          checks.push(...setup);
+          if (!setup.every(({ ok }) => ok)) break;
+          installed = true;
+          if (Date.now() - started >= CHECKS_START_BUDGET_MS) break;
+        }
+        const result = await this.runTask(workspace, { task });
+        checks.push(result);
+        finished += 1;
+        if (!result.ok) break;
+      }
+      return this.success(workspace, {
+        ok: finished === planned.length && checks.every(({ ok }) => ok),
+        checks,
+        notRun: planned.slice(finished),
+      });
+    });
+  }
+
+  private async draftFiles(workspace: Workspace): Promise<readonly CanonicalSourceFile[]> {
+    return draftOf(
+      workspace.files,
+      await this.execution.extractWorkingTreeDiff({
+        sandbox: workspace.sandbox,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+      }),
+    );
+  }
+
+  private async earlierPass(
+    workspace: Workspace,
+    task: CheckTask,
+  ): Promise<SandboxTaskResult | undefined> {
+    const known = this.passes.get(workspace.sandbox.id);
+    const result = known?.results.get(task);
+    if (known === undefined || result === undefined) return undefined;
+    if (known.source !== workspaceFingerprintFor(await this.draftFiles(workspace)))
+      return undefined;
+    return {
+      ...result,
+      canonicalRevision: workspace.canonicalRevision,
+      workspaceFingerprint: workspace.workspaceFingerprint,
+      output: `Already passed for exactly this source, so it was not run again.\n${result.output}`,
+      reused: true,
+    };
+  }
+
+  private async runTask(
+    workspace: Workspace,
+    task: SandboxTask,
+    mayReuse = true,
+  ): Promise<SandboxTaskResult> {
+    const name = task.task;
+    if (mayReuse && isCheckTask(name)) {
+      const earlier = await this.earlierPass(workspace, name);
+      if (earlier !== undefined) return earlier;
+    }
+    const execute = () =>
+      this.execution.executeTask({
+        sandbox: workspace.sandbox,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+        task,
+      });
+    if (!isCheckTask(name)) return execute();
+    const before = workspaceFingerprintFor(await this.draftFiles(workspace));
+    const startedAt = Date.now();
+    const ran = await execute();
+    const durationMs = Date.now() - startedAt;
+    const implementation = workspace.artifact.implementation;
+    const result: SandboxTaskResult =
+      name !== 'test' || implementation === undefined
+        ? ran
+        : { ...ran, requirements: requirementCoverageFrom(implementation.predicates, ran.output) };
+    // A check that rewrote the source says nothing about either version of it.
+    if (before !== workspaceFingerprintFor(await this.draftFiles(workspace))) return result;
+    // The answer matters more than its record, so a failed write does not fail the check.
+    await this.canonical
+      .recordCheck(workspace.sandbox.projectId, {
+        task: name,
+        ok: result.ok && !result.timedOut,
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        durationMs,
+        finishedAt: this.options.now(),
+        sourceFingerprint: before,
+        specFingerprint: implementation?.specFingerprint ?? null,
+        ...(result.requirements === undefined ? {} : { requirements: result.requirements }),
+      })
+      .catch(() => undefined);
+    const known = this.passes.get(workspace.sandbox.id);
+    const results = known?.source === before ? known.results : new Map();
+    if (result.ok && !result.timedOut) results.set(name, result);
+    else results.delete(name);
+    this.passes.set(workspace.sandbox.id, { source: before, results });
+    return result;
   }
 
   public async previewPrototype(
@@ -574,28 +829,35 @@ export class PrototypeApplicationService {
       return replayed as PrototypeApplicationResult<
         PrototypePromotionResult | { readonly changed: false }
       >;
-    return this.withWorkspace<PrototypePromotionResult | { readonly changed: false }>(
-      input,
-      async (workspace) => {
-        const prior = this.idempotency.get(replayKey(input, 'canonical'));
-        if (prior !== undefined)
-          return prior as PrototypeApplicationResult<PrototypePromotionResult>;
-        const batch = batchFor(input, workspace.files);
-        if (isFailure(batch)) return batch;
-        const applied = applyWorkspaceOperations(workspace.files, batch);
-        if (!applied.ok) return workspaceFailure(applied.error);
-        if (applied.value.changed.length === 0)
-          return this.success(workspace, { changed: false as const });
-        const diff: SandboxWorkingTreeDiff = {
+    // Saving runs no code, so it must work when no sandbox can start on this computer. A
+    // sandbox that is already open picks the new source up before its next use.
+    return this.withProjectLock(input.projectId, async () => {
+      const prior = this.idempotency.get(replayKey(input, 'canonical'));
+      if (prior !== undefined) return prior as PrototypeApplicationResult<PrototypePromotionResult>;
+      const base = await this.loadCanonicalWorkspace(input);
+      if (isFailure(base)) return base;
+      const sandboxSessionId = `editor:${input.sessionId}`;
+      const batch = batchFor(input, base.files);
+      if (isFailure(batch)) return batch;
+      const applied = applyWorkspaceOperations(base.files, batch);
+      if (!applied.ok) return workspaceFailure(applied.error);
+      if (applied.value.changed.length === 0)
+        return this.success<{ readonly changed: false }>(
+          { ...base, sandboxSessionId },
+          { changed: false },
+        );
+      return this.commitSourceDiff(
+        input,
+        { ...base, sandboxSessionId },
+        {
           projectId: input.projectId,
-          sandboxSessionId: workspace.sandbox.id,
-          baseCanonicalRevision: workspace.canonicalRevision,
-          baseWorkspaceFingerprint: workspace.workspaceFingerprint,
+          sandboxSessionId,
+          baseCanonicalRevision: base.canonicalRevision,
+          baseWorkspaceFingerprint: base.workspaceFingerprint,
           files: workspaceChangesToDiff(applied.value.changed),
-        };
-        return this.commitSourceDiff(input, workspace, diff);
-      },
-    );
+        },
+      );
+    });
   }
 
   public async promotePrototypeDiff(
@@ -667,7 +929,16 @@ export class PrototypeApplicationService {
         source.currentSha256 !== file.currentSha256 ||
         source.baseSha256 !== file.baseSha256
       )
-        return failure('CONFLICT', `The prepared change to ${file.path} is no longer available.`);
+        return failure(
+          'CONFLICT',
+          `The prepared change to ${file.path} is not the current one. Nothing was saved and nothing was lost. Promote exactly these files: ${JSON.stringify(
+            prepared.files.map(({ path, baseSha256, currentSha256 }) => ({
+              path,
+              baseSha256,
+              currentSha256,
+            })),
+          )}`,
+        );
       files.push(source);
     }
     return { ...diff, files };
@@ -799,6 +1070,9 @@ export class PrototypeApplicationService {
         caught instanceof Error ? caught.message : 'Prototype promotion validation failed.',
       );
     }
+    // Every way of saving ends here, so the rules for paths, secrets and sizes are applied here.
+    const refused = refusedChange(workspace.files, promoted, diff);
+    if (refused !== null) return workspaceFailure(refused);
     const nextArtifact = updatedProduct(workspace.artifact, diff);
     if (isFailure(nextArtifact)) return nextArtifact;
     const edited = editArenaWorking(

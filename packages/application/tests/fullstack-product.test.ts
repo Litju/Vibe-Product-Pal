@@ -353,4 +353,43 @@ describe('a full-stack product built from its accepted upstream', () => {
     const again = await regenerate(repository, semantic, 'regenerate-2');
     expect(again).toMatchObject({ success: false, error: { code: 'CONFLICT' } });
   });
+
+  it('has a generated test for every requirement, including navigation and forms', async () => {
+    const { repository } = await setup();
+    const { source, implementation } = product(repository);
+    const tests = source!.files
+      .filter(({ path }) => path.startsWith('tests/'))
+      .map(({ content }) => content)
+      .join('');
+    const uncovered = implementation!.predicates.filter(({ id }) => !tests.includes(`[${id}]`));
+    expect(uncovered.map(({ id }) => id)).toEqual([]);
+  });
+
+  it('regenerates untouched files even when an older generator wrote them differently', async () => {
+    const { repository, semantic, begin, put } = await setup();
+    const original = product(repository);
+    const older = {
+      ...original,
+      source: {
+        ...original.source!,
+        files: original.source!.files.map((file) =>
+          file.path === 'server/routes/rooms.ts'
+            ? { ...file, content: `// written by an older version\n${file.content}` }
+            : file,
+        ),
+      },
+    };
+    let project = edit(repository.record!.project, 'Product', older as unknown as JsonValue);
+    project = must(reopenArena(project, projectId, 'Product', 'System', now)).project;
+    project = accept(compose(project, true, 'change-3'), 'System', 's-2');
+    project = begin(project, 'System', 'Design', 's-2');
+    put(begin(accept(project, 'Design', 'd-2'), 'Design', 'Product', 'd-1'));
+    const result = await regenerate(repository, semantic, 'regenerate-older');
+    if (!result.success) throw new Error(JSON.stringify(result));
+    expect(result.data!.conflicts).toEqual([]);
+    expect(
+      product(repository).source!.files.find(({ path }) => path === 'server/routes/rooms.ts')!
+        .content,
+    ).not.toContain('older version');
+  });
 });

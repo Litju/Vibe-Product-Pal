@@ -202,9 +202,7 @@ const main = async () => {
     await shell('typecheck', 'typecheck', `${pnpm} run typecheck`, ['install']);
     // The exit code is not enough: a suite whose workers were killed has exited 0 with nothing run.
     // So the count of passed tests must cover every predicate that a generated test can carry.
-    const carried = (spec?.predicates ?? []).filter(
-      (predicate) => predicate.kind !== 'ui-navigation' && predicate.kind !== 'ui-form-submit',
-    ).length;
+    const carried = (spec?.predicates ?? []).length;
     await ledger.step({
       id: 'unit',
       name: "the repository's own tests",

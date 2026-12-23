@@ -7,17 +7,19 @@ import { uiTestSource } from './tests-ui';
 /**
  * The generated test suite for a fullstack repository. It proves what the spec
  * can prove about the generated app: one test per API, database, invariant,
- * persistence and UI-screen acceptance predicate, each titled `[predicate-id]`.
+ * persistence and UI acceptance predicate, each titled `[predicate-id]`.
  *
- * A passing generated suite is not product completeness. Predicates of kinds
- * ui-navigation and ui-form-submit have no test here; they are checked by the
- * external qualifier in a real browser, and verification reports them as
- * not-covered until that evidence is attached.
+ * Navigation and form tests need the generated client, which knows where each form is.
+ * A predicate the client has nothing for, such as a form the design never asked for, gets
+ * no test and is reported as not covered. A passing suite is not product completeness.
  */
-export const generateTestFiles = (spec: ImplementationSpecV1): readonly GeneratedFile[] => [
+export const generateTestFiles = (
+  spec: ImplementationSpecV1,
+  client: readonly GeneratedFile[] = [],
+): readonly GeneratedFile[] => [
   { path: 'tests/helpers.ts', content: helpersSource(spec.dataModel) },
   { path: 'tests/api.test.ts', content: apiTestSource(spec) },
   { path: 'tests/persistence.test.ts', content: persistenceTestSource(spec) },
-  { path: 'tests/ui.test.tsx', content: uiTestSource(spec) },
+  { path: 'tests/ui.test.tsx', content: uiTestSource(spec, client) },
   { path: 'tests/run.ts', content: TEST_RUN_TS },
 ];

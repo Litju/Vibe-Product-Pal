@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isStale,
   redactOutputTail,
+  requirementCoverageFrom,
   summarizePredicates,
   verdict,
   type VerificationCheck,
@@ -192,5 +193,26 @@ describe('redactOutputTail', () => {
     expect(tail).not.toContain('hunter2');
     expect(tail).not.toContain('sk-live-abcdef123456');
     expect(tail).toContain('[REDACTED]');
+  });
+});
+
+describe('requirementCoverageFrom', () => {
+  const wanted = [
+    { id: 'a', statement: 'A holds.' },
+    { id: 'b', statement: 'B holds.' },
+  ];
+
+  it('counts only requirements the run says a passing test proved', () => {
+    const output = 'noise\nRequirement results: {"passed":["a","other"],"failed":["b"]}\n';
+    expect(requirementCoverageFrom(wanted, output)).toEqual({
+      total: 2,
+      passed: 1,
+      unproven: ['B holds.'],
+    });
+  });
+
+  it('proves nothing when the line is missing or unreadable, whatever else was printed', () => {
+    for (const output of ['', 'all good', 'Requirement results: {oops'])
+      expect(requirementCoverageFrom(wanted, output).passed).toBe(0);
   });
 });

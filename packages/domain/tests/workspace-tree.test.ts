@@ -102,6 +102,12 @@ describe('workspace path rules', () => {
     rejectedWith('config/.env.production', 'RESERVED_PATH');
   });
 
+  it('rejects folders tools skip at any depth, so no saved file can vanish from a sandbox', () => {
+    for (const path of ['src/dist/a.ts', 'a/node_modules/b/c.js', 'x/.git/y.txt', 'src/Dist/a.ts'])
+      rejectedWith(path, 'RESERVED_PATH');
+    expect(validateWorkspacePath('src/distance/dist.ts').ok).toBe(true);
+  });
+
   it('rejects unsupported extensions and extensionless names that are not allowlisted', () => {
     rejectedWith('src/image.png', 'UNSUPPORTED_FILE_TYPE');
     rejectedWith('src/.npmrc', 'UNSUPPORTED_FILE_TYPE');
@@ -332,6 +338,25 @@ describe('applyWorkspaceOperations', () => {
       ok: false,
       error: { code: 'MALFORMED_OPERATION' },
     });
+  });
+
+  it('lets older source that breaks a newer rule be removed, and does not block other edits', () => {
+    const old = [...files, { path: 'src/dist/a.ts', content: 'export {};' }];
+    const removed = applyWorkspaceOperations(old, [
+      { type: 'delete', path: 'src/dist/a.ts', baseSha256: sha256Text('export {};') },
+    ]);
+    expect(removed.ok && removed.value.files.map(({ path }) => path)).toEqual(
+      [...files].map(({ path }) => path).sort(),
+    );
+    expect(
+      applyWorkspaceOperations(old, [{ type: 'create', path: 'src/b.ts', content: 'export {};' }])
+        .ok,
+    ).toBe(true);
+    expect(
+      applyWorkspaceOperations(old, [
+        { type: 'create', path: 'src/dist/b.ts', content: 'export {};' },
+      ]).ok,
+    ).toBe(false);
   });
 
   it('is deterministic: the same input gives the same output and changes', () => {

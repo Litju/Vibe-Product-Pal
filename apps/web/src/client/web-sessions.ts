@@ -6,6 +6,7 @@ import type {
   JsonValue,
   ProductPalSuggestion,
   ProductProject,
+  RequirementCoverage,
   WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import type { ProductPalConversationTurnV1 } from '@vibeproductpal/contracts';
@@ -49,6 +50,13 @@ const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null 
   return typeof message === 'string' ? message : null;
 };
 
+interface StoredCheck {
+  readonly task: string;
+  readonly ok: boolean;
+  readonly sourceFingerprint: string;
+  readonly requirements?: RequirementCoverage;
+}
+
 export interface WebWorkspaceRecord {
   readonly project: ProductProject;
   readonly arena: Arena;
@@ -56,6 +64,8 @@ export interface WebWorkspaceRecord {
   readonly workingRevision: number;
   readonly workspaceFingerprint: string;
   readonly sourceFingerprint?: string;
+  /** Results stored with the project: they outlive this page. */
+  readonly checkReceipts?: readonly StoredCheck[];
   readonly artifact: JsonValue | null;
 }
 
@@ -337,6 +347,8 @@ interface WebDirectoryHandle {
     name: string,
     options?: { readonly create?: boolean },
   ) => Promise<WebFileHandle>;
+  /** What the folder holds. Absent in browsers that cannot list one. */
+  readonly entries?: () => AsyncIterable<[string, WebDirectoryHandle & { readonly kind: string }]>;
 }
 
 /**
@@ -360,6 +372,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   private accepting = false;
   private checkProfile: CheckProfile = 'types';
   private checkSteps: readonly CheckStep[] = [];
+  private requirements: RequirementCoverage | null = null;
   private previewRequest = 0;
   private appPreviewStatus: AppPreviewStatus = 'idle';
   private previewAddress: string | null = null;
@@ -792,6 +805,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     if (this.sourceSaveError !== null)
       return this.reject('Save the app files before running checks.');
     this.verification = 'running';
+    this.requirements = null;
     this.diagnosticsValue = [];
     const plan = this.planChecks(this.controller.get('Product'));
     this.checkProfile = plan.checkProfile;
@@ -881,6 +895,33 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         this.appPreviewStatus = 'failed';
         this.previewError = 'The app could not be reached. Try again.';
         this.outcome = 'The app did not start.';
+      })
+      .finally(() => this.refreshFromAuthority());
+    return success();
+  };
+
+  /** Sets this computer up to run apps, because the person asked, then starts the app. */
+  public setUpComputer = (): { ok: boolean } => {
+    if (this.appPreviewStatus === 'preparing') return this.reject('The setup is already running.');
+    const request = ++this.previewRequest;
+    this.appPreviewStatus = 'preparing';
+    this.previewError = null;
+    this.refreshFromAuthority();
+    void this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'prepare-computer' })
+      .then((result) => {
+        if (request !== this.previewRequest) return;
+        this.appPreviewStatus = result.ok ? 'idle' : 'failed';
+        this.previewError = result.ok
+          ? null
+          : (errorMessageOf(result.body) ?? 'The setup did not finish. Try again.');
+        this.outcome = result.ok ? 'This computer is ready to run apps.' : 'Setup did not finish.';
+        if (result.ok) this.startAppPreview('start');
+      })
+      .catch(() => {
+        if (request !== this.previewRequest) return;
+        this.appPreviewStatus = 'failed';
+        this.previewError = 'The setup did not finish. Try again.';
       })
       .finally(() => this.refreshFromAuthority());
     return success();
@@ -1007,6 +1048,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       this.refreshFromAuthority();
       return false;
     }
+    let leftOver: readonly string[] = [];
     try {
       const picker = (
         window as Window & {
@@ -1028,9 +1070,18 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           create: true,
         });
         await this.writeExportFolder(target, this.packageValue.files, _overwrite === true);
+        if (_overwrite === true)
+          leftOver = await this.filesNotIn(
+            target,
+            new Set(this.packageValue.files.map(({ path }) => path)),
+          );
       }
       this.error = null;
-      this.outcome = 'Export saved.';
+      // Files from an earlier export are the person's now, so they are named and never deleted.
+      this.outcome =
+        leftOver.length === 0
+          ? 'Export saved.'
+          : `Export saved. The folder also holds ${leftOver.length} file${leftOver.length === 1 ? '' : 's'} that ${leftOver.length === 1 ? 'is' : 'are'} not part of this app: ${leftOver.slice(0, 5).join(', ')}${leftOver.length > 5 ? ', …' : ''}. Delete ${leftOver.length === 1 ? 'it' : 'them'} if you do not need ${leftOver.length === 1 ? 'it' : 'them'}.`;
       this.refreshFromAuthority();
       return true;
     } catch (error) {
@@ -1153,6 +1204,35 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     return checkPlanFor(isFullStackProduct(artifact) ? 'app' : 'v1', paths);
   };
 
+  /**
+   * What the stored results say about the source on screen, when this page has run nothing
+   * itself. Every check of the plan must have an answer for exactly this source.
+   */
+  private storedChecks = (record: WebWorkspaceRecord | null) => {
+    const receipts = (record?.checkReceipts ?? []).filter(
+      ({ sourceFingerprint }) => sourceFingerprint === record?.sourceFingerprint,
+    );
+    if (receipts.length === 0) return null;
+    const plan = this.planChecks(record);
+    const steps = plan.steps
+      .filter(({ task }) => task !== 'lock_dependencies' && task !== 'install_dependencies')
+      .map((step): CheckStep => {
+        const receipt = receipts.find(({ task }) => task === step.task);
+        return receipt === undefined ? step : { ...step, status: receipt.ok ? 'passed' : 'failed' };
+      });
+    const verification: PrototypeVerification = steps.some(({ status }) => status === 'failed')
+      ? 'failed'
+      : steps.every(({ status }) => status === 'passed')
+        ? 'passed'
+        : 'not-checked';
+    return {
+      verification,
+      steps,
+      checkProfile: plan.checkProfile,
+      requirements: receipts.find(({ task }) => task === 'test')?.requirements ?? null,
+    };
+  };
+
   private setCheckStatus = (task: CheckTask, status: CheckStepStatus): void => {
     this.checkSteps = this.checkSteps.map((step) =>
       step.task === task ? { ...step, status } : step,
@@ -1211,6 +1291,8 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           this.outcome = 'App checks found issues.';
           return;
         }
+        if (step.task === 'test')
+          this.requirements = (data.requirements as RequirementCoverage | undefined) ?? null;
         this.setCheckStatus(step.task, 'passed');
       }
       this.verification = 'passed';
@@ -1265,6 +1347,24 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         );
       }
     }
+  };
+
+  /** Source files in the folder that this export did not write. Installed and built files are skipped. */
+  private filesNotIn = async (
+    root: WebDirectoryHandle,
+    written: ReadonlySet<string>,
+    prefix = '',
+  ): Promise<string[]> => {
+    if (root.entries === undefined) return [];
+    const found: string[] = [];
+    for await (const [name, handle] of root.entries()) {
+      const path = prefix + name;
+      if (handle.kind !== 'directory') {
+        if (!written.has(path)) found.push(path);
+      } else if (!['node_modules', 'dist', '.git', 'data'].includes(name))
+        found.push(...(await this.filesNotIn(handle, written, `${path}/`)));
+    }
+    return found.sort();
   };
 
   private exportFileExists = async (root: WebDirectoryHandle, path: string): Promise<boolean> => {
@@ -1399,19 +1499,28 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           checked.fingerprint !== record?.sourceFingerprint)
           ? 'stale'
           : this.verification;
+      // Results for this exact source, from before a reload or from Product Pal, beat "unknown".
+      const stored =
+        verification === 'not-checked' || verification === 'stale'
+          ? this.sourceDrafts.size === 0
+            ? this.storedChecks(record)
+            : null
+          : null;
+      const known = stored !== null && stored.verification !== 'not-checked' ? stored : null;
       return {
         project,
         artifact,
         runtime: null,
         acceptedSnapshot,
         diagnostics: verification === 'failed' ? this.diagnosticsValue : [],
-        verification,
+        verification: known?.verification ?? verification,
+        requirements: known === null ? this.requirements : known.requirements,
         canAccept: record !== null && this.canCheckpoint(),
         accepting: this.accepting,
         sourceDrafts: new Map([...this.sourceDrafts].map(([path, draft]) => [path, draft.content])),
         sourceSaveError: this.sourceSaveError,
-        checkProfile: this.checkProfile,
-        checkSteps: this.checkSteps,
+        checkProfile: known?.checkProfile ?? this.checkProfile,
+        checkSteps: known?.steps ?? this.checkSteps,
         appPreview: {
           status: this.appPreviewStatus,
           url: this.previewAddress,

@@ -253,6 +253,7 @@ export const FullStackPreview = ({
   regeneration,
   regenerating,
   onStart,
+  onSetUp,
   onStop,
   onRegenerate,
   onCheck,
@@ -264,6 +265,7 @@ export const FullStackPreview = ({
   readonly regeneration: ProductSessionSnapshot['regeneration'];
   readonly regenerating: boolean;
   readonly onStart: (action: 'start' | 'restart') => void;
+  readonly onSetUp: () => void;
   readonly onStop: () => void;
   readonly onRegenerate: () => void;
   /** Confirms with the server that the app shown here is still running. */
@@ -290,6 +292,9 @@ export const FullStackPreview = ({
   const starting = preview.status === 'starting';
   const stopping = preview.status === 'stopping';
   const busy = starting || stopping;
+  // The server names this one cause, because here the person can fix it from this page.
+  const needsSetUp =
+    preview.status === 'failed' && (preview.error ?? '').includes('runtime-image-missing');
   const planWords = planArenas
     .map((arena) => (arena === 'System' ? 'System' : 'Design'))
     .join(' and ');
@@ -306,17 +311,19 @@ export const FullStackPreview = ({
           </span>
           <span className="runtime-live-state" role="status">
             <span className="live-dot" aria-hidden="true" />
-            {starting
-              ? 'Starting'
-              : stopping
-                ? 'Stopping'
-                : running
-                  ? shown
-                    ? 'Running'
-                    : 'Opening'
-                  : preview.status === 'failed' || preview.status === 'ended'
-                    ? 'Not running'
-                    : 'Stopped'}
+            {preview.status === 'preparing'
+              ? 'Setting up'
+              : starting
+                ? 'Starting'
+                : stopping
+                  ? 'Stopping'
+                  : running
+                    ? shown
+                      ? 'Running'
+                      : 'Opening'
+                    : preview.status === 'failed' || preview.status === 'ended'
+                      ? 'Not running'
+                      : 'Stopped'}
           </span>
           {running || starting ? (
             <button type="button" className="button button-sm" disabled={stopping} onClick={onStop}>
@@ -428,6 +435,23 @@ export const FullStackPreview = ({
                 it at any time.
               </p>
             </div>
+          ) : preview.status === 'preparing' ? (
+            <div className="app-preview-empty" role="status">
+              <progress aria-label="Setting up this computer" />
+              <p>
+                Downloading what apps need to run. This happens once and can take a few minutes.
+              </p>
+            </div>
+          ) : needsSetUp ? (
+            <div className="app-preview-empty">
+              <p>
+                Apps run in an isolated container. This computer needs a one-time download of about
+                100 MB before the first one can start.
+              </p>
+              <button type="button" className="button button-accent" onClick={onSetUp}>
+                Set up this computer
+              </button>
+            </div>
           ) : preview.status === 'failed' || preview.status === 'ended' ? (
             <div className="app-preview-empty">
               <div className="alert" role="alert">
@@ -526,7 +550,7 @@ export const ProductWorkspace = ({
   const errorText =
     state.sourceSaveError ?? state.lastError?.replace(/^[A-Z0-9_]+:\s*/u, '') ?? null;
   const problems = state.diagnostics.length;
-  const verificationLabel = verificationHeadline(state.verification, state.checkProfile, problems);
+  const requirements = state.requirements ?? null;
   const saveStatus =
     state.sourceSaveError ??
     (state.verification === 'running'
@@ -538,6 +562,13 @@ export const ProductWorkspace = ({
   const status = stageStatusFrom(state.lastOutcome, state.lastError);
   const fullStack = isFullStackProduct(state.artifact);
   const planStatus = planStatusFor(state.artifact?.implementation, state.project);
+  const verificationLabel = verificationHeadline(
+    state.verification,
+    state.checkProfile,
+    problems,
+    requirements,
+    planStatus.behind,
+  );
   const gapLines = notBuiltLines(state.artifact?.implementation?.gaps);
 
   if (state.artifact === null || source === undefined)
@@ -807,6 +838,9 @@ export const ProductWorkspace = ({
           onStart={(action) => {
             session.startAppPreview(action);
           }}
+          onSetUp={() => {
+            session.setUpComputer();
+          }}
           onStop={() => {
             session.startAppPreview('stop');
           }}
@@ -1064,7 +1098,7 @@ export const ProductWorkspace = ({
                       <>
                         <CircleCheck aria-hidden="true" />
                         {state.checkProfile === 'app'
-                          ? 'All checks passed. No problems found.'
+                          ? `${verificationLabel}. No problems found.`
                           : 'Types checked. No type problems found. The app was not built or run.'}
                       </>
                     ) : state.verification === 'stale' ? (

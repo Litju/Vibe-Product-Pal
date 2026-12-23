@@ -685,7 +685,7 @@ const problemsLabel = (count: number): string =>
 const checkLabelFor = (snapshot: ProductSessionSnapshot): string =>
   snapshot.diagnostics.length > 0
     ? problemsLabel(snapshot.diagnostics.length)
-    : verificationHeadline(snapshot.verification, snapshot.checkProfile, 0);
+    : verificationHeadline(snapshot.verification, snapshot.checkProfile, 0, snapshot.requirements);
 
 /**
  * Whether a prepared change still waits for a decision. The server applies one only to the

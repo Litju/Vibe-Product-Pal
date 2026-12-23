@@ -99,6 +99,8 @@ const RESERVED_ROOTS: ReadonlySet<string> = new Set([
   'data',
   '.vpp',
 ]);
+/** Tools skip these folders wherever they are, so source inside one would be lost. */
+const RESERVED_ANYWHERE: ReadonlySet<string> = new Set(['.git', 'node_modules', 'dist']);
 const DEVICE_NAME = /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/u;
 const EXTENSION_LANGUAGE: ReadonlyMap<string, WorkspaceLanguage> = new Map([
   ['ts', 'typescript'],
@@ -162,6 +164,12 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
   }
   if (RESERVED_ROOTS.has(segments[0]!))
     return fail('RESERVED_PATH', path, 'That top-level folder is reserved for generated metadata.');
+  if (segments.slice(0, -1).some((segment) => RESERVED_ANYWHERE.has(segment.toLowerCase())))
+    return fail(
+      'RESERVED_PATH',
+      path,
+      'Folders named .git, node_modules or dist are never part of generated source.',
+    );
   for (const segment of segments)
     if (segment === '.env' || (segment.startsWith('.env.') && segment !== '.env.example'))
       return fail('RESERVED_PATH', path, 'Environment files are never part of generated source.');
@@ -346,12 +354,14 @@ export const applyWorkspaceOperations = (
 }> => {
   const parsed = parseWorkspaceOperations(operations);
   if (!parsed.ok) return parsed;
-  const base = checkTree(files, false);
-  if (!base.ok) return base;
-
+  // Source saved before a rule existed may break it. That must not stop the change that
+  // removes the file, or any other change, so only the operations are held to today's rules.
+  const baseIsValid = checkTree(files, false).ok;
   const original = new Map<string, WorkspaceFile>(
-    base.value.map((file) => [keyOf(file.path), file]),
+    files.map(({ path, content }) => [keyOf(path), { path, content }]),
   );
+  if (original.size !== files.length)
+    return fail('PATH_COLLISION', '', 'Two files share one path after normalization.');
   const state = new Map<string, WorkspaceFile>(original);
   const touched = new Set<string>();
 
@@ -373,10 +383,13 @@ export const applyWorkspaceOperations = (
     }
     for (const key of local) touched.add(key);
 
-    const path = validateWorkspacePath(operation.path);
-    if (!path.ok) return path;
     const key = keyOf(operation.path);
     const current = state.get(key);
+    // Taking a file away is allowed even when its path would not be allowed today.
+    if (operation.type === 'create' || operation.type === 'modify' || current === undefined) {
+      const path = validateWorkspacePath(operation.path);
+      if (!path.ok) return path;
+    }
 
     if (operation.type === 'create') {
       if (current !== undefined)
@@ -430,7 +443,7 @@ export const applyWorkspaceOperations = (
   }
 
   const finalFiles = checkTree([...state.values()], false);
-  if (!finalFiles.ok) return finalFiles;
+  if (!finalFiles.ok && baseIsValid) return finalFiles;
 
   const changed: WorkspaceChange[] = [];
   for (const key of touched) {
@@ -446,7 +459,10 @@ export const applyWorkspaceOperations = (
     if (after !== undefined) changed.push({ path: after.path, before: null, after: after.content });
   }
   changed.sort(byPath);
-  return ok({ files: finalFiles.value, changed });
+  return ok({
+    files: finalFiles.ok ? finalFiles.value : [...state.values()].sort(byPath),
+    changed,
+  });
 };
 
 /** Converts a change list into the diff entries the sandbox promotion seam expects. */

@@ -1,5 +1,6 @@
 import type { ProductPalPersistenceV1 } from '@vibeproductpal/contracts';
 import {
+  type RequirementCoverage,
   createProject,
   sha256CanonicalJson,
   type JsonValue,
@@ -23,6 +24,21 @@ export interface CanonicalProjectRecord {
    * record so every host stores it the one way it already stores everything.
    */
   readonly library?: ProjectLibraryEntry;
+  /** What the last checks found, so the answer survives a reload. One per check. */
+  readonly checkReceipts?: readonly CheckReceipt[];
+}
+
+/** One finished check, bound to the exact source and plan it was about. */
+export interface CheckReceipt {
+  readonly task: string;
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+  readonly finishedAt: string;
+  readonly sourceFingerprint: string;
+  readonly specFingerprint: string | null;
+  readonly requirements?: RequirementCoverage;
 }
 
 export interface PendingArchitectureProposal {
@@ -308,6 +324,7 @@ export class CanonicalProjectService {
             pendingArchitectureProposal: current.pendingArchitectureProposal,
           }),
       ...(current.library === undefined ? {} : { library: current.library }),
+      ...(current.checkReceipts === undefined ? {} : { checkReceipts: current.checkReceipts }),
       ...(commandReceipts === undefined ? {} : { commandReceipts }),
     };
     if (current.project.revision === input.project.revision) {
@@ -380,6 +397,19 @@ export class CanonicalProjectService {
       const { pendingArchitectureProposal: _previous, ...record } = current;
       return proposal === undefined ? record : { ...record, pendingArchitectureProposal: proposal };
     });
+  }
+
+  public async recordCheck(
+    projectId: string,
+    receipt: CheckReceipt,
+  ): Promise<CanonicalProjectResult<CanonicalProjectRecord>> {
+    return this.updateMetadata(projectId, (current) => ({
+      ...current,
+      checkReceipts: [
+        ...(current.checkReceipts ?? []).filter(({ task }) => task !== receipt.task),
+        receipt,
+      ],
+    }));
   }
 
   private async updateMetadata(

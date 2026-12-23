@@ -79,6 +79,29 @@ describe('full-stack checks', () => {
     expect(session.getSnapshot().lastOutcome).toBe('App checks passed.');
   });
 
+  it('shows stored results for the very same source after a reload, and nothing for another', () => {
+    const receipt = (task: string, ok = true, sourceFingerprint = 'source-1') => ({
+      task,
+      ok,
+      sourceFingerprint,
+      ...(task === 'test' ? { requirements: { total: 3, passed: 2, unproven: ['x'] } } : {}),
+    });
+    const record = fullStackRecord({ lockfile: true });
+    const all = [receipt('typecheck'), receipt('test'), receipt('build')];
+    const shown = (checkReceipts: readonly ReturnType<typeof receipt>[]) =>
+      setup({ ...record, checkReceipts } as WebWorkspaceRecord).session.getSnapshot();
+    expect(shown(all)).toMatchObject({
+      verification: 'passed',
+      checkProfile: 'app',
+      requirements: { passed: 2, total: 3 },
+    });
+    expect(shown(all.slice(0, 2)).verification).toBe('not-checked');
+    expect(shown([receipt('typecheck', false)]).verification).toBe('failed');
+    expect(shown(all.map((item) => ({ ...item, sourceFingerprint: 'other' }))).verification).toBe(
+      'not-checked',
+    );
+  });
+
   it('marks the failing step, leaves the rest not run, and never reports success', async () => {
     const { session, mutateResult } = setup();
     mutateResult.mockImplementation(async (_arena, _path, body) =>
@@ -181,6 +204,24 @@ describe('running app preview', () => {
     expect(session.getSnapshot().appPreview.error).toBe(
       'pnpm install failed: ERR_PNPM_NO_MATCHING_VERSION',
     );
+  });
+
+  it('sets the computer up only when asked, then starts the app', async () => {
+    const { session, mutateResult, queryResult: query } = setup();
+    query.mockResolvedValue(ok({ detail: 'ready' }));
+    mutateResult.mockResolvedValue(refused('(Detail: runtime-image-missing: …)'));
+    session.startAppPreview('start');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('failed'));
+    expect(query).not.toHaveBeenCalled();
+    mutateResult.mockResolvedValue(
+      ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }),
+    );
+    expect(session.setUpComputer().ok).toBe(true);
+    expect(session.getSnapshot().appPreview.status).toBe('preparing');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
+    expect(query).toHaveBeenCalledWith('Product', '/commands/prototype', {
+      action: 'prepare-computer',
+    });
   });
 
   it('marks a running app out of date when the source changes under it', async () => {

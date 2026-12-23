@@ -168,6 +168,13 @@ describe('checks', () => {
 
   it('says all checks passed only for a full-stack app, and names failures by count', () => {
     expect(verificationHeadline('passed', 'app', 0)).toBe('All checks passed');
+    const some = { total: 14, passed: 12, unproven: ['a', 'b'] };
+    expect(verificationHeadline('passed', 'app', 0, some)).toBe(
+      'Checks passed · 12 of 14 requirements tested',
+    );
+    expect(verificationHeadline('passed', 'app', 0, null, true)).toBe(
+      'Checks passed for the earlier plan',
+    );
     expect(verificationHeadline('failed', 'app', 1)).toBe('1 problem');
     expect(verificationHeadline('failed', 'app', 3)).toBe('3 problems');
     expect(verificationHeadline('failed', 'app', 0)).toBe('Checks failed');

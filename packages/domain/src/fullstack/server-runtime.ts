@@ -11,7 +11,7 @@ export const ERRORS_TS = `import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from '@hono/zod-openapi';
 import type { ZodError } from 'zod';
-import { constraintFields } from './schema.ts';
+import { constraintFields, constraintMessages } from './schema.ts';
 
 export type FieldErrors = Record<string, string>;
 export type ErrorStatus = 400 | 404 | 409 | 422 | 500 | 503;
@@ -89,16 +89,17 @@ const fieldMessages = (constraint: string, message: string): FieldErrors => {
 export const databaseError = (error: unknown, method: string): ApiError | null => {
   const fault = databaseFault(error);
   if (fault === null) return null;
+  const rule = constraintMessages[fault.constraint];
   switch (fault.code) {
     case '23505':
-      return new ApiError(409, 'CONFLICT', 'A row with the same value already exists.', fieldMessages(fault.constraint, 'must be unique'));
+      return new ApiError(409, 'CONFLICT', rule ?? 'A row with the same value already exists.', fieldMessages(fault.constraint, rule ?? 'must be unique'));
     case '23001': // restrict_violation: ON DELETE RESTRICT reports this code, not 23503.
     case '23503':
       return method === 'DELETE'
         ? new ApiError(409, 'CONFLICT', 'The row is still referenced by another row.')
         : new ApiError(422, 'VALIDATION_FAILED', 'A referenced row does not exist.', fieldMessages(fault.constraint, 'must reference an existing row'));
     case '23514':
-      return new ApiError(422, 'VALIDATION_FAILED', 'A value breaks a business rule.', fieldMessages(fault.constraint, 'breaks a business rule'));
+      return new ApiError(422, 'VALIDATION_FAILED', rule ?? 'A value breaks a business rule.', fieldMessages(fault.constraint, rule ?? 'breaks a business rule'));
     case '23502':
       return new ApiError(422, 'VALIDATION_FAILED', 'A required value is missing.', fieldMessages(fault.constraint, 'is required'));
     case '22001':

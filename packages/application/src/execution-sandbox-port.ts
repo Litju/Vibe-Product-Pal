@@ -1,4 +1,4 @@
-import { WORKSPACE_LIMITS } from '@vibeproductpal/domain';
+import { WORKSPACE_LIMITS, type RequirementCoverage } from '@vibeproductpal/domain';
 import { sha256FileContent } from './export-service';
 
 /** Diff entries a promotion may carry: a rename is two entries, so the budget is twice the operation cap. */
@@ -49,6 +49,10 @@ export interface SandboxTaskResult {
   readonly exitCode: number;
   readonly output: string;
   readonly timedOut: boolean;
+  /** Set when this is the recorded pass for the very same source, and nothing was run again. */
+  readonly reused?: true;
+  /** For the tests of a generated app: which of the plan's requirements they proved. */
+  readonly requirements?: RequirementCoverage;
 }
 
 export interface SandboxDiagnostics {
@@ -97,6 +101,8 @@ export interface SandboxWorkingTreeDiff {
 
 export interface ExecutionSandboxPort {
   probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
+  /** Optional: a one-time setup of this computer, run only when a person asks for it. */
+  prepare?(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
   ensurePrototypeSession(input: PrototypeSandboxIdentity): Promise<SandboxHandle>;
   syncCanonicalWorkspace(input: {
     readonly sandbox: SandboxHandle;

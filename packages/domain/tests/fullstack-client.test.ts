@@ -280,4 +280,51 @@ describe('contrast correction', () => {
       expect(form.content).not.toMatch(/<h2 id=\{uid \+ '-[a-z]/u);
     }
   });
+
+  it('names each form by its own heading', () => {
+    for (const { path, content } of generateClientFiles(spec(model), design()))
+      if (path.startsWith('src/entities/'))
+        expect(content).toContain("aria-labelledby={uid + '--heading'}");
+  });
+
+  it('adds a required field a designed form left out, and says so', () => {
+    const scene = design();
+    const without = {
+      ...scene,
+      nodes: scene.nodes.filter(
+        ({ binding }) => !(binding?.kind === 'field' && binding.field === 'capacity'),
+      ),
+    };
+    const screens = generateClientFiles(spec(model), without)
+      .filter(({ path }) => path.startsWith('src/screens/'))
+      .map(({ content }) => content)
+      .join('');
+    expect(screens).toMatch(/RoomForm mode="create" fields=\{\[[^\]]*"capacity"/u);
+    expect(
+      collectDesignGaps(spec(model), without)
+        .map(({ reason }) => reason)
+        .join(' '),
+    ).toContain('leaves out Capacity');
+  });
+
+  it('links a screen no button leads to from the header, and only such a screen', () => {
+    const headerLinks = (scene: DesignSceneArtifactV1) => {
+      const app = generateClientFiles(spec(model), scene).find(
+        ({ path }) => path === 'src/App.tsx',
+      )!.content;
+      return app.slice(app.indexOf('const MANAGEMENT_LINKS'), app.indexOf('function decodePath'));
+    };
+    const scene = design();
+    const target = scene.screens.find(({ route }) => route !== '/')!;
+    expect(headerLinks(scene)).not.toContain(JSON.stringify(target.route));
+    const unlinked = {
+      ...scene,
+      nodes: scene.nodes.map((node) =>
+        node.action?.type === 'navigate' && node.action.targetScreenId === target.id
+          ? { ...node, action: undefined }
+          : node,
+      ),
+    } as unknown as DesignSceneArtifactV1;
+    expect(headerLinks(unlinked)).toContain(JSON.stringify(target.route));
+  });
 });

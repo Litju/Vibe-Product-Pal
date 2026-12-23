@@ -2,6 +2,7 @@ import type {
   EntityField,
   EntityInvariant,
   ImplementationSpecV1,
+  RequirementCoverage,
   SystemDataModel,
 } from '@vibeproductpal/domain';
 
@@ -139,6 +140,8 @@ export const verificationHeadline = (
   verification: 'not-checked' | 'running' | 'passed' | 'failed' | 'stale',
   checkProfile: CheckProfile,
   problems: number,
+  requirements: RequirementCoverage | null = null,
+  behindPlan = false,
 ): string => {
   switch (verification) {
     case 'not-checked':
@@ -146,7 +149,11 @@ export const verificationHeadline = (
     case 'running':
       return 'Running checks…';
     case 'passed':
-      return checkProfile === 'app' ? 'All checks passed' : 'Types checked';
+      if (checkProfile !== 'app') return 'Types checked';
+      if (behindPlan) return 'Checks passed for the earlier plan';
+      return requirements !== null && requirements.passed < requirements.total
+        ? `Checks passed · ${requirements.passed} of ${requirements.total} requirements tested`
+        : 'All checks passed';
     case 'failed':
       return problems > 0 ? `${problems} problem${problems === 1 ? '' : 's'}` : 'Checks failed';
     case 'stale':

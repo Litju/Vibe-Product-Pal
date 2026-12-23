@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CanonicalProjectService,
   PrototypeApplicationService,
@@ -523,6 +523,225 @@ describe('PrototypeApplicationService WorkspaceTree operations', () => {
     expect(promoted.success).toBe(true);
     expect(contentOf(repository, 'src/panel.ts')).toBe('export const a = 2;\n');
     expect(contentOf(repository, 'src/other.ts')).toBe('export {};\n');
+  });
+
+  it('reads several files at once and answers for each one, missing or not', async () => {
+    const { service } = await createFixture();
+    const read = await service.inspectPrototype({
+      ...context({ commandId: 'many', idempotencyKey: 'many' }),
+      request: { operation: 'read_many', paths: ['package.json', 'src/none.ts', 'src/App.tsx'] },
+    });
+    if (!read.success) throw new Error(read.error.message);
+    expect(read.data).toMatchObject([
+      { path: 'package.json', content: expect.stringContaining('scripts') },
+      { path: 'src/none.ts', error: expect.any(String) },
+      { path: 'src/App.tsx', content: expect.any(String) },
+    ]);
+    const tooMany = await service.inspectPrototype({
+      ...context({ commandId: 'too-many', idempotencyKey: 'too-many' }),
+      request: {
+        operation: 'read_many',
+        paths: Array.from({ length: 21 }, (_, index) => `f${index}`),
+      },
+    });
+    expect(tooMany.success).toBe(false);
+  });
+
+  it('holds every way of saving to the same path, secret and size rules', async () => {
+    const { repository, service } = await createFixture();
+    const before = repository.record;
+    const files = productSource(repository).files.map(({ path, content }) => ({ path, content }));
+    const fingerprint = workspaceFingerprintFor(files);
+    const promotion = (path: string, content: string) => ({
+      projectId,
+      sandboxSessionId: 'sandbox-prototype-1',
+      baseCanonicalRevision: before!.project.revision,
+      baseWorkingRevision: 1,
+      baseWorkspaceFingerprint: fingerprint,
+      diff: {
+        projectId,
+        sandboxSessionId: 'sandbox-prototype-1',
+        baseCanonicalRevision: before!.project.revision,
+        baseWorkspaceFingerprint: fingerprint,
+        files: [{ path, baseSha256: null, currentSha256: sha256Text(content), content }],
+      },
+    });
+    const bad: [string, string][] = [
+      ['.env', 'A=1'],
+      ['node_modules/evil/index.js', 'x'],
+      ['.git/config', 'x'],
+      ['payload.exe', 'x'],
+      ['src/key.ts', `const k = 'sk-${'a'.repeat(30)}';`],
+      ['src/big.ts', 'x'.repeat(600_000)],
+    ];
+    for (const [index, [path, content]] of bad.entries())
+      for (const save of ['promotePrototypeDiff', 'approvePrototypeDiff'] as const) {
+        const id = `bad-${save}-${index}`;
+        const result = await service[save]({
+          ...context({ commandId: id, idempotencyKey: id }),
+          promotion: promotion(path, content),
+        });
+        expect(result.success, `${save} ${path}`).toBe(false);
+      }
+    expect(repository.record).toBe(before);
+    const good = await service.approvePrototypeDiff({
+      ...context({ commandId: 'good', idempotencyKey: 'good' }),
+      promotion: promotion('src/fine.ts', 'export {};'),
+    });
+    expect(good.success).toBe(true);
+  });
+
+  it('saves a file when this computer cannot run a sandbox at all', async () => {
+    const { repository, service, execution } = await createFixture();
+    vi.spyOn(execution, 'ensurePrototypeSession').mockRejectedValue(new Error('no sandbox here'));
+    const saved = await service.savePrototypeSource({
+      ...context(),
+      operations: [{ type: 'create', path: 'src/kept.ts', content: 'export {};' }],
+    });
+    expect(saved.success).toBe(true);
+    expect(contentOf(repository, 'src/kept.ts')).toBe('export {};');
+  });
+
+  describe('checks', () => {
+    const run = (service: PrototypeApplicationService, id: string) =>
+      service.checkPrototype(context({ commandId: id, idempotencyKey: id }));
+    const tasksOf = (spy: { mock: { calls: { task: { task: string } }[][] } }) =>
+      spy.mock.calls.map(([input]) => input!.task.task);
+
+    it('runs every defined check, then reuses the passes only for the very same source', async () => {
+      const { service, execution } = await createFixture();
+      const executed = vi.spyOn(execution, 'executeTask');
+      const first = await run(service, 'checks-1');
+      expect(first).toMatchObject({ success: true, data: { ok: true, notRun: [] } });
+      expect(tasksOf(executed as never)).toEqual([
+        'lock_dependencies',
+        'install_dependencies',
+        'typecheck',
+        'test',
+        'build',
+      ]);
+
+      executed.mockClear();
+      const again = await run(service, 'checks-2');
+      expect(executed).not.toHaveBeenCalled();
+      if (!again.success) throw new Error(again.error.message);
+      expect(again.data.checks.every(({ reused }) => reused === true)).toBe(true);
+      expect(again.data.checks[0]!.output).toContain('not run again');
+
+      const patched = await service.patchPrototypeWorkingTree({
+        ...context({ commandId: 'checks-patch', idempotencyKey: 'checks-patch' }),
+        operations: [{ type: 'create', path: 'src/new.ts', content: 'export {};\n' }],
+      });
+      if (!patched.success) throw new Error(patched.error.message);
+      await run(service, 'checks-3');
+      expect(tasksOf(executed as never)).toContain('test');
+
+      // Saving the checked draft changes no byte of it, so its passes still count.
+      const promoted = await service.promotePrototypeDiff({
+        ...context({ commandId: 'checks-promote', idempotencyKey: 'checks-promote' }),
+        promotion: patched.data.promotion,
+      });
+      expect(promoted.success).toBe(true);
+      executed.mockClear();
+      const saved = await service.checkPrototype(
+        context({
+          commandId: 'checks-4',
+          idempotencyKey: 'checks-4',
+          expectedWorkingRevision: 2,
+        }),
+      );
+      expect(saved).toMatchObject({ success: true, data: { ok: true, notRun: [] } });
+      expect(executed).not.toHaveBeenCalled();
+    });
+
+    it('stops at a failure, names what did not run and never remembers the failure as a pass', async () => {
+      const { service, execution } = await createFixture();
+      const real = execution.executeTask.bind(execution);
+      const executed = vi
+        .spyOn(execution, 'executeTask')
+        .mockImplementation(async (input) =>
+          input.task.task === 'test'
+            ? ({ ...(await real(input)), ok: false, exitCode: 1 } as never)
+            : real(input),
+        );
+      const first = await run(service, 'fail-1');
+      expect(first).toMatchObject({ success: true, data: { ok: false, notRun: ['build'] } });
+      executed.mockClear();
+      await run(service, 'fail-2');
+      expect(tasksOf(executed as never)).toEqual([
+        'lock_dependencies',
+        'install_dependencies',
+        'test',
+      ]);
+    });
+
+    it('does not count a check that rewrote the source it was checking', async () => {
+      const { service, execution } = await createFixture();
+      const real = execution.executeTask.bind(execution);
+      let turn = 0;
+      const executed = vi.spyOn(execution, 'executeTask').mockImplementation(async (input) => {
+        if (input.task.task === 'typecheck')
+          await execution.editWorkingTree({
+            ...input,
+            edits: [{ path: `src/made-${(turn += 1)}.ts`, expectedSha256: null, content: 'x' }],
+          });
+        return real(input);
+      });
+      const task = (id: string) =>
+        service.executePrototype({
+          ...context({ commandId: id, idempotencyKey: id }),
+          task: { task: 'typecheck' },
+        });
+      await task('rewrite-1');
+      await task('rewrite-2');
+      expect(executed).toHaveBeenCalledTimes(2);
+    });
+
+    it('stores what each check found with the project, bound to its source', async () => {
+      const { service, repository } = await createFixture();
+      await run(service, 'stored-1');
+      const source = productSource(repository).files.map(({ path, content }) => ({
+        path,
+        content,
+      }));
+      expect(repository.record?.checkReceipts?.map(({ task, ok }) => [task, ok])).toEqual([
+        ['typecheck', true],
+        ['test', true],
+        ['build', true],
+      ]);
+      for (const receipt of repository.record?.checkReceipts ?? [])
+        expect(receipt).toMatchObject({
+          exitCode: 0,
+          durationMs: expect.any(Number),
+          sourceFingerprint: workspaceFingerprintFor(source),
+        });
+      // A later save keeps them; they stay readable but no longer describe the new source.
+      const revision = repository.record!.project.revision;
+      const saved = await service.savePrototypeSource({
+        ...context({ commandId: 'stored-2', idempotencyKey: 'stored-2' }),
+        operations: [{ type: 'create', path: 'src/later.ts', content: 'export {};' }],
+      });
+      expect(saved.success).toBe(true);
+      expect(repository.record!.project.revision).toBe(revision + 1);
+      expect(repository.record?.checkReceipts).toHaveLength(3);
+    });
+
+    it('really runs a check a person asked for, even when it passed before', async () => {
+      const { service, execution, repository } = await createFixture();
+      await run(service, 'person-1');
+      const executed = vi.spyOn(execution, 'executeTask');
+      const source = productSource(repository).files.map(({ path, content }) => ({
+        path,
+        content,
+      }));
+      const result = await service.executePrototype({
+        ...context({ commandId: 'person-2', idempotencyKey: 'person-2' }),
+        task: { task: 'test' },
+        expectedSourceFingerprint: workspaceFingerprintFor(source),
+      });
+      expect(result.success).toBe(true);
+      expect(executed).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('approves a prepared operations batch against the canonical base it names', async () => {

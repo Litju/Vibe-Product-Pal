@@ -39,8 +39,9 @@ owner pid and handle id.
 Image: `node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202`
 (the multi-arch index digest, from `docker buildx imagetools inspect`). A local
 runtime image adds pnpm 9.15.4 via `npm install -g` at build time and is tagged
-with a hash of its Dockerfile. Pulling and building happen only in the explicit
-`prepare-container-sandbox.ts` step. Running tasks never pulls.
+with a hash of its Dockerfile. Pulling and building happen only when a person asks: with
+**Set up this computer** in Preview, or with `prepare-container-sandbox.ts` in a checkout.
+Running tasks never pulls. Saving source needs no sandbox, so an editor works without Docker.
 
 ### Network phases
 

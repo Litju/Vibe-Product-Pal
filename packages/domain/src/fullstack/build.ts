@@ -29,11 +29,12 @@ const generatedFiles = (
   spec: ImplementationSpecV1,
   design: DesignSceneArtifactV1,
 ): readonly GeneratedFile[] => {
+  const client = generateClientFiles(spec, design);
   const byPath = new Map<string, string>();
   for (const file of [
     ...generateServerFiles(spec),
-    ...generateClientFiles(spec, design),
-    ...generateTestFiles(spec),
+    ...client,
+    ...generateTestFiles(spec, client),
   ]) {
     if (byPath.has(file.path)) throw new Error(`Two generators claim ${file.path}.`);
     byPath.set(file.path, file.content);

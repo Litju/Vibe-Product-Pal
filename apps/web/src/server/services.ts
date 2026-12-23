@@ -64,6 +64,7 @@ export interface WebWorkspaceResponse {
   readonly workingRevision: number;
   readonly workspaceFingerprint: string;
   readonly sourceFingerprint?: string;
+  readonly checkReceipts?: CanonicalProjectRecord['checkReceipts'];
   readonly artifact: JsonValue | null;
 }
 
@@ -247,6 +248,9 @@ export const workspaceFor = async (
     workingRevision: area.workingRevision,
     workspaceFingerprint: canonicalProjectFingerprint(record),
     ...(files === undefined ? {} : { sourceFingerprint: workspaceFingerprintFor(files) }),
+    ...(arena === 'Product' && record.checkReceipts !== undefined
+      ? { checkReceipts: record.checkReceipts }
+      : {}),
     artifact,
   };
 };

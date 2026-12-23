@@ -158,7 +158,8 @@ export class DockerCliRuntime implements ContainerRuntime {
 
 const INSTALL_TIMEOUT_MS = 300_000;
 const BUILD_TIMEOUT_MS = 180_000;
-const TASK_TIMEOUT_MS = 120_000;
+// The generated test suite alone needs about a minute on an idle computer.
+const TASK_TIMEOUT_MS = 180_000;
 const PREVIEW_READY_TIMEOUT_MS = 90_000;
 const PREVIEW_MAX_LIFETIME_MS = 30 * 60_000;
 const MAX_EDITS = WORKSPACE_LIMITS.maxOperations * 2;
@@ -521,7 +522,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         ok: false,
         backend,
         detail:
-          'runtime-image-missing: run `node packages/infrastructure/scripts/prepare-container-sandbox.ts` once (it pulls the pinned base image explicitly).',
+          'runtime-image-missing: this computer needs a one-time setup before it can run apps.',
       };
     const probeName = `vpp-sbx-${this.instance}-containment-${randomUUID().slice(0, 8)}`;
     const check = await this.invoke(
@@ -850,6 +851,14 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     }
   }
 
+  private async installPackages(session: ContainerSession): Promise<ContainerRuntimeResult> {
+    if (!session.files.has('pnpm-lock.yaml')) {
+      const lock = await this.install(session, true);
+      if (lock.exitCode !== 0 || lock.timedOut) return lock;
+    }
+    return this.install(session, false);
+  }
+
   private async runScript(
     session: ContainerSession,
     script: string,
@@ -864,7 +873,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         // React's production build has no act(), so component tests cannot run under it.
         env: script === 'test' ? { ...RUNTIME_ENV, NODE_ENV: 'test' } : RUNTIME_ENV,
         memory: '2g',
-        cpus: '1',
+        cpus: '2',
         pids: 256,
         // A test file holds a template database and a copy per test, about 40 MB apiece.
         tmpfsSize: '512m',
@@ -927,6 +936,18 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           output: `Canonical package script '${script ?? 'typecheck'}' is unavailable.`,
           timedOut: false,
         };
+      if (!session.installed) {
+        const install = await this.installPackages(session);
+        if (install.exitCode !== 0 || install.timedOut)
+          return {
+            ...base,
+            ok: false,
+            exitCode: install.exitCode === 0 ? 1 : install.exitCode,
+            output: `The packages could not be installed, so this did not run. ${redactSandboxOutput(`${install.stdout}${install.stderr}`)}`,
+            timedOut: install.timedOut,
+          };
+        session.installed = true;
+      }
       const run = await this.runScript(
         session,
         script,
@@ -962,7 +983,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         await this.stopPreview(session);
         return { status: 'stopped' };
       }
-      if (input.action === 'start' && session.preview !== null)
+      if (
+        input.action === 'start' &&
+        session.preview !== null &&
+        (await this.isRunning(session.preview.app))
+      )
         return {
           status: 'running',
           url: `http://127.0.0.1:${session.preview.hostPort}`,
@@ -979,6 +1004,13 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     });
   }
 
+  private async isRunning(container: string): Promise<boolean> {
+    const state = await this.invoke(['inspect', '-f', '{{.State.Running}}', container], {
+      timeoutMs: 15_000,
+    });
+    return state.exitCode === 0 && state.stdout.trim() === 'true';
+  }
+
   private async startPreview(session: ContainerSession): Promise<{
     readonly status: string;
     readonly url: string;
@@ -988,7 +1020,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     const plan = previewPlanFor([...session.files].map(([path, content]) => ({ path, content })));
     session.previewState = 'starting';
     if (!session.installed) {
-      const install = await this.install(session, false);
+      const install = await this.installPackages(session);
       if (install.exitCode !== 0 || install.timedOut)
         throw new Error(
           `Preview dependencies failed to install: ${redactSandboxOutput(install.stderr || install.stdout)}`,

@@ -154,7 +154,20 @@ const ruleBlock = (
                 '))),',
             ];
       return [
-        '  if (merged.' + start + ' !== null && merged.' + end + ' !== null) {',
+        // A row that is itself ignored, such as a cancelled booking, takes no slot.
+        '  if (merged.' +
+          start +
+          ' !== null && merged.' +
+          end +
+          ' !== null' +
+          (ignore === undefined
+            ? ''
+            : ' && !(' +
+              jsLiteral(ignore.values) +
+              ' as unknown[]).includes(merged.' +
+              ignore.field +
+              ')') +
+          ') {',
         '    await tx.execute(sql.raw(' + jsString(lock) + '));',
         '    const clashes: (SQL | undefined)[] = [',
         ...scope,

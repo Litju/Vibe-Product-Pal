@@ -178,6 +178,36 @@ describe('Eve user-principal authority', () => {
     expect(executePrototype).toHaveBeenCalledWith(
       expect.objectContaining({ task: { task: 'test' } }),
     );
+
+    const service = prototypeApplicationServiceForRequest();
+    const check = vi.spyOn(service, 'checkPrototype').mockResolvedValue({
+      success: false,
+      error: { code: 'INVALID_OPERATION', message: 'stand-in' },
+    });
+    const inspect = vi.spyOn(service, 'inspectPrototype').mockResolvedValue({
+      success: false,
+      error: { code: 'INVALID_OPERATION', message: 'stand-in' },
+    });
+    const call = (callId: string, toolName: string, input: unknown) =>
+      executeBoundTool(
+        new NextRequest('http://localhost/api/eve/tools', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer callback-test-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ eveSessionId: sessionId, callId, toolName, input }),
+        }),
+      );
+    await call('checks-call', 'prototype_execute', { task: 'checks' });
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ projectId, sessionId }));
+    expect(executePrototype).toHaveBeenCalledTimes(1);
+    await call('read-call', 'prototype_inspect', { operation: 'read', paths: ['a.ts', 'b.ts'] });
+    expect(inspect).toHaveBeenCalledWith(
+      expect.objectContaining({ request: { operation: 'read_many', paths: ['a.ts', 'b.ts'] } }),
+    );
+    check.mockRestore();
+    inspect.mockRestore();
     executePrototype.mockRestore();
   });
 

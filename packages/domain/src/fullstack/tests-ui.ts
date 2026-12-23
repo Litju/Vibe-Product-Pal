@@ -1,13 +1,18 @@
-import type { AcceptancePredicate, ImplementationSpecV1 } from '../implementation-spec';
-import type { SystemDataModel } from '../system-data-model';
+import type {
+  AcceptancePredicate,
+  GeneratedFile,
+  ImplementationSpecV1,
+} from '../implementation-spec';
+import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { componentPrefix } from './client-entity';
 
 const lit = (value: unknown): string => JSON.stringify(value);
 
 /**
  * tests/ui.test.tsx. Only what the spec can assert without a browser: the app
- * renders, and a screen whose route is an entity's collection reaches the API
- * client. Navigation and form submission need a real browser and are covered by the
- * external qualifier, so no ui-navigation or ui-form-submit test is emitted here.
+ * renders, a screen whose route is an entity's collection reaches the API client, links
+ * lead to each screen, and a filled form sends its values and says they were saved. The
+ * server here is a stand-in; the external qualifier repeats this in a real browser.
  *
  * Derived ui-screen predicates target the design screen id; the route is read from
  * the statement ("renders at /rooms."). A screen whose route is neither `/` nor an
@@ -17,8 +22,7 @@ const lit = (value: unknown): string => JSON.stringify(value);
 const HEADER = [
   '// @vitest-environment jsdom',
   "import { afterEach, describe, expect, it, vi } from 'vitest';",
-  "import { cleanup, render, waitFor } from '@testing-library/react';",
-  "import { fireEvent } from '@testing-library/react';",
+  "import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';",
   "import App from '../src/App.tsx';",
   '',
   'const jsonResponse = (body: unknown): Response =>',
@@ -26,6 +30,45 @@ const HEADER = [
   '',
   'const urlsOf = (spy: { mock: { calls: unknown[][] } }): string[] =>',
   '  spy.mock.calls.map((call) => String(call[0]));',
+  '',
+  '/** Follows real links from the start page until one leads to the wanted route, then clicks it. */',
+  'const followLinksTo = async (route: string): Promise<ParentNode> => {',
+  "  const seen = new Set([route === '/' ? '/not-a-page' : '/']);",
+  '  for (const path of seen) {',
+  '    cleanup();',
+  "    window.history.pushState({}, '', path);",
+  '    const { container } = render(<App />);',
+  '    const links = [...container.querySelectorAll<HTMLAnchorElement>(\'a[href^="/"]\')];',
+  "    const wanted = links.find((link) => link.getAttribute('href') === route);",
+  '    if (wanted !== undefined) {',
+  '      fireEvent.click(wanted);',
+  '      return container;',
+  '    }',
+  "    for (const link of links) seen.add(link.getAttribute('href') ?? '/');",
+  '  }',
+  "  throw new Error('No link leads to ' + route + '.');",
+  '};',
+  '',
+  'type Row = Record<string, unknown>;',
+  '',
+  '/** A stand-in for the API: one row of everything, and it keeps what is sent. */',
+  'const standInApi = (seed: Record<string, Row>) => {',
+  '  const rows = Object.fromEntries(Object.entries(seed).map(([name, row]) => [name, [row]]));',
+  '  const sent: { plural: string; body: Row }[] = [];',
+  '  const answer = async (input: unknown, init?: RequestInit): Promise<Response> => {',
+  "    const [, , plural = '', id] = new URL(String(input), 'http://app.test').pathname.split('/');",
+  '    const list = (rows[plural] ??= []);',
+  "    if (init?.method === 'POST') {",
+  '      const body = JSON.parse(String(init.body)) as Row;',
+  '      sent.push({ plural, body });',
+  '      list.push({ ...list[0], ...body, id: list.length + 1 });',
+  '      return jsonResponse(list.at(-1));',
+  '    }',
+  '    if (id !== undefined) return jsonResponse(list.find((row) => String(row.id) === id));',
+  '    return jsonResponse({ items: list, total: list.length });',
+  '  };',
+  '  return { answer, sent };',
+  '};',
   '',
 ].join('\n');
 
@@ -86,8 +129,194 @@ export const assertableScreens = (
   return out;
 };
 
-export const uiTestSource = (spec: ImplementationSpecV1): string => {
-  const tests = assertableScreens(spec.dataModel, spec.predicates).map((entry) => entry.test);
+const navigationTest = (predicate: AcceptancePredicate, route: string): string =>
+  [
+    '  it(' + titled(predicate) + ', async () => {',
+    "    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ items: [], total: 0 })));",
+    '    const page = await followLinksTo(' + lit(route) + ');',
+    '    await waitFor(() => expect(page.querySelector(' +
+      lit('main[data-screen="' + predicate.target + '"]') +
+      ')).not.toBeNull());',
+    '  }, 60000);',
+  ].join('\n');
+
+const pick = (field: EntityField): number =>
+  Math.min(Math.max(field.min ?? 1, 1), field.max ?? Number.MAX_SAFE_INTEGER);
+
+/** What a person types into one control, and what the API should receive for it. */
+const entryFor = (field: EntityField, index: number): { type: string; send?: unknown } | null => {
+  switch (field.type) {
+    case 'text': {
+      const text = ('Sample ' + field.label).slice(0, field.maxLength ?? 60).trim();
+      return { type: text, send: text };
+    }
+    case 'integer':
+    case 'number':
+      return { type: String(pick(field)), send: pick(field) };
+    case 'date':
+      return {
+        type: '2031-05-' + String(10 + (index % 18)),
+        send: '2031-05-' + (10 + (index % 18)),
+      };
+    case 'datetime':
+      return { type: '2031-05-' + String(10 + (index % 18)) + 'T09:00' };
+    default:
+      // A checkbox needs nothing; a choice takes the first option it offers.
+      return null;
+  }
+};
+
+const seedRow = (entity: SystemEntity): Record<string, unknown> => ({
+  id: 1,
+  created_at: '2031-01-01T00:00:00.000Z',
+  updated_at: '2031-01-01T00:00:00.000Z',
+  ...Object.fromEntries(
+    entity.fields.map((field) => [
+      field.name,
+      field.type === 'text'
+        ? 'Existing ' + field.label
+        : field.type === 'date'
+          ? '2031-01-01'
+          : field.type === 'datetime'
+            ? '2031-01-01T00:00:00.000Z'
+            : field.type === 'boolean'
+              ? false
+              : field.type === 'enum'
+                ? (field.values?.[0] ?? '')
+                : field.type === 'reference'
+                  ? 1
+                  : pick(field),
+    ]),
+  ),
+});
+
+interface FormPlace {
+  readonly path: string;
+  readonly formId: string;
+  readonly fields: readonly string[];
+}
+
+/** Where the generated client put the form that creates an entity, or null when it has none. */
+const createFormOf = (entity: SystemEntity, client: readonly GeneratedFile[]): FormPlace | null => {
+  const app = client.find(({ path }) => path === 'src/App.tsx')?.content ?? '';
+  for (const { path, content } of client) {
+    if (!path.startsWith('src/screens/')) continue;
+    const name = componentPrefix(entity) + 'Form mode="create" fields={';
+    const start = content.indexOf('<' + name);
+    const component = /export function (\w+)\(/.exec(content)?.[1];
+    if (start < 0 || component === undefined) continue;
+    const props = /^(\[[^\]]*\])\} formId=\{"([^"]+)"\}/.exec(
+      content.slice(start + name.length + 1),
+    );
+    const route = app
+      .split('\n')
+      .find((line) => line.includes('Screen: ' + component + ' }'))
+      ?.match(/path: ("(?:[^"]|\\")*")/)?.[1];
+    if (props === null || route === undefined) continue;
+    return {
+      path: JSON.parse(route) as string,
+      formId: props[2]!,
+      fields: JSON.parse(props[1]!) as string[],
+    };
+  }
+  return null;
+};
+
+const formTest = (
+  predicate: AcceptancePredicate,
+  entity: SystemEntity,
+  model: SystemDataModel,
+  form: FormPlace,
+): string => {
+  const fields = form.fields.flatMap(
+    (name) => entity.fields.find((field) => field.name === name) ?? [],
+  );
+  const entries = fields.map((field, index) => ({
+    label: field.required ? field.label + ' (required)' : field.label,
+    choice: field.type === 'enum' || field.type === 'reference',
+    skip: field.type === 'boolean',
+    name: field.name,
+    ...entryFor(field, index),
+  }));
+  const expected = Object.fromEntries(
+    entries.filter((entry) => entry.send !== undefined).map((entry) => [entry.name, entry.send]),
+  );
+  return [
+    '  it(' + titled(predicate) + ', async () => {',
+    '    const api = standInApi(' +
+      lit(Object.fromEntries(model.entities.map((item) => [item.plural, seedRow(item)]))) +
+      ');',
+    "    vi.stubGlobal('fetch', vi.fn(api.answer));",
+    "    window.history.pushState({}, '', " + lit(form.path) + ');',
+    '    const { container } = render(<App />);',
+    '    const form = container.querySelector<HTMLFormElement>(' +
+      lit('form[data-form="' + form.formId + '"]') +
+      ');',
+    "    if (form === null) throw new Error('The form is not on its screen.');",
+    ...entries
+      .filter((entry) => !entry.skip)
+      .flatMap((entry) =>
+        entry.choice
+          ? [
+              '    await waitFor(() => expect(within(form).getByLabelText<HTMLSelectElement>(' +
+                lit(entry.label) +
+                ').options.length).toBeGreaterThan(1));',
+              '    fireEvent.change(within(form).getByLabelText(' +
+                lit(entry.label) +
+                '), { target: { value: within(form).getByLabelText<HTMLSelectElement>(' +
+                lit(entry.label) +
+                ').options[1]?.value } });',
+            ]
+          : [
+              '    fireEvent.change(within(form).getByLabelText(' +
+                lit(entry.label) +
+                '), { target: { value: ' +
+                lit(entry.type) +
+                ' } });',
+            ],
+      ),
+    '    fireEvent.submit(form);',
+    '    await waitFor(() => expect(api.sent.length).toBe(1));',
+    '    expect(api.sent[0]?.plural).toBe(' + lit(entity.plural) + ');',
+    '    expect(api.sent[0]?.body).toMatchObject(' + lit(expected) + ');',
+    '    await waitFor(() => expect(form.textContent).toContain(' +
+      lit(entity.label + ' saved.') +
+      '));',
+    '  }, 60000);',
+  ].join('\n');
+};
+
+/** Tests for what a person does in the app: follow links to each screen and send each form. */
+const interactionTests = (
+  spec: ImplementationSpecV1,
+  client: readonly GeneratedFile[],
+): string[] => {
+  const model = spec.dataModel;
+  return spec.predicates.flatMap((predicate) => {
+    if (predicate.kind === 'ui-navigation') {
+      const route = / at (\/\S*?)\.?$/.exec(predicate.statement)?.[1];
+      const generated = client.some(
+        ({ path, content }) =>
+          path.startsWith('src/screens/') &&
+          content.includes('data-screen=' + lit(predicate.target)),
+      );
+      return route !== undefined && generated ? [navigationTest(predicate, route)] : [];
+    }
+    if (predicate.kind !== 'ui-form-submit') return [];
+    const entity = model.entities.find(({ name }) => name === predicate.target.split('.')[0]);
+    const form = entity === undefined ? null : createFormOf(entity, client);
+    return entity === undefined || form === null ? [] : [formTest(predicate, entity, model, form)];
+  });
+};
+
+export const uiTestSource = (
+  spec: ImplementationSpecV1,
+  client: readonly GeneratedFile[] = [],
+): string => {
+  const tests = [
+    ...assertableScreens(spec.dataModel, spec.predicates).map((entry) => entry.test),
+    ...interactionTests(spec, client),
+  ];
   return [
     HEADER,
     "describe('generated UI', () => {",

@@ -1287,9 +1287,16 @@ export class SemanticApplicationService {
           'The design this app was generated from is no longer available, so edits cannot be told apart from generated code.',
         );
       const current = working.value.source;
+      // A file still marked as generated was never edited, whatever today's generator would
+      // have written for it. Rebuilding is only needed to judge the edited ones.
+      const untouched = new Map(
+        (current?.files ?? [])
+          .filter(({ origin }) => origin === 'materialized')
+          .map((file) => [file.path, file]),
+      );
       const reconciled = reconcileGeneratedSource({
         current: current?.files ?? [],
-        base: base.files,
+        base: [...base.files.filter(({ path }) => !untouched.has(path)), ...untouched.values()],
         next: next.source!.files,
       });
       const source = {

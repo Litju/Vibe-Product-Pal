@@ -4,8 +4,9 @@ import { executeSemanticTool } from '../lib/vpp-tool-client.js';
 
 export default defineTool({
   description:
-    'Run one bounded engineering task against the exact synchronized canonical Prototype revision. Never accepts a raw command.',
+    'Run bounded engineering tasks against the exact synchronized Prototype source. Never accepts a raw command. Use `checks` to install what is needed and run every check the app defines in one call; it stops at the first failure and lists what has not run in `notRun`. A check that already passed for exactly the same source is answered from that result.',
   inputSchema: z.discriminatedUnion('task', [
+    z.object({ task: z.literal('checks') }),
     z.object({ task: z.literal('typecheck') }),
     z.object({ task: z.literal('lint') }),
     z.object({ task: z.literal('test') }),

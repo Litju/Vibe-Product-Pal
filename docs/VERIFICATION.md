@@ -43,6 +43,22 @@ source and spec fingerprints it was produced against, and a redacted output tail
   there is at least one check, and every predicate passed. A passing scaffold does
   not make a product verified.
 
+## What the product itself shows
+
+`tests/run.ts` ends by printing which requirement ids a passing test proved. The product
+compares that with the plan. **All checks passed** means the scripts succeeded and every
+requirement was proved. Otherwise it says how many were, for example "Checks passed · 12 of
+14 requirements tested". A run without that line, for example because the test script was
+replaced, proves none of them.
+
+The last result of each check is stored with the project: exit code, duration, time, the
+fingerprint of the exact source and the fingerprint of the plan. It is shown after a reload,
+and only for that same source.
+
+Product Pal can run every check in one call. A check that already passed for byte-identical
+source, for example just before that source was saved, is answered with that result and says
+it was not run again. **Run checks** pressed by a person always runs them.
+
 ## Running the qualifier
 
 ```sh
@@ -101,7 +117,8 @@ starts the database more often (114 s against 91 s for the same 23 tests on Wind
 `pnpm test` runs `tests/run.ts`, which uses one worker. A file's database takes about
 one gigabyte while it starts, and inside the sandbox (one CPU, 2 GB) a second worker was
 both slower and fatal: the kernel stopped both workers, and Vitest exited 0 without
-running a test. Three separate checks now refuse that result:
+running a test. The sandbox now gives a check two CPUs, which halves the build and takes about
+a quarter off the tests. Three separate checks refuse a run that did not finish:
 
 - `tests/run.ts` needs a finished report that names every test file.
 - The container sandbox fails any script during which a process was killed for memory.
@@ -126,9 +143,11 @@ is stopped and every child process it spawned is awaited before the process ends
 - The browser checks cover one headless Chrome, three widths, and axe-core's
   serious and critical rules. They do not prove visual design or every accessible
   name.
-- Predicates of kinds `ui-navigation` and `ui-form-submit` have no generated test.
-  The qualifier exercises them, but its evidence is not yet mapped back to
-  predicate ids, so `verdict` reports them as not covered.
+- The generated navigation and form tests run in jsdom against a stand-in for the API. They
+  prove that links lead to each screen and that a filled form sends its values. The
+  qualifier repeats both in a real browser against the real server.
+- A requirement the design gives no form or screen for has no test. It is counted as not
+  tested, in the app and in the qualifier.
 - The qualifier's sample values are simple. An invariant that only fails for
   unusual data can pass.
 - The process check confirms the server's port is released and its pid is gone. It

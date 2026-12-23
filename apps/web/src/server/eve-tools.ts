@@ -114,6 +114,18 @@ const asMutationResult = async (promise: Promise<unknown>, arena: Arena) => {
   return failed(result);
 };
 
+/** The whole repository is not news to the agent that changed it; what was saved is. */
+const savedFilesForAgent = (data: unknown): unknown => {
+  if (!isRecord(data) || !isRecord(data.diff) || !Array.isArray(data.diff.files)) return data;
+  return {
+    canonical: data.canonical,
+    historyReference: data.historyReference,
+    savedFiles: data.diff.files
+      .filter(isRecord)
+      .map(({ path, currentSha256 }) => ({ path, sha256: currentSha256 })),
+  };
+};
+
 const requestedArena = (value: unknown): Arena | null =>
   value === 'Prototype' ? 'Product' : typeof value === 'string' && isArena(value) ? value : null;
 
@@ -533,17 +545,21 @@ const runTool = async (
       const request =
         operation === 'runtime'
           ? { operation: 'runtime' as const }
-          : operation === 'read' && typeof input.path === 'string'
-            ? { operation: 'read' as const, path: input.path }
-            : operation === 'glob' && typeof input.pattern === 'string'
-              ? { operation: 'glob' as const, pattern: input.pattern }
-              : operation === 'grep' && typeof input.pattern === 'string'
-                ? {
-                    operation: 'grep' as const,
-                    pattern: input.pattern,
-                    ...(typeof input.path === 'string' ? { path: input.path } : {}),
-                  }
-                : null;
+          : operation === 'read' &&
+              Array.isArray(input.paths) &&
+              input.paths.every((path): path is string => typeof path === 'string')
+            ? { operation: 'read_many' as const, paths: input.paths }
+            : operation === 'read' && typeof input.path === 'string'
+              ? { operation: 'read' as const, path: input.path }
+              : operation === 'glob' && typeof input.pattern === 'string'
+                ? { operation: 'glob' as const, pattern: input.pattern }
+                : operation === 'grep' && typeof input.pattern === 'string'
+                  ? {
+                      operation: 'grep' as const,
+                      pattern: input.pattern,
+                      ...(typeof input.path === 'string' ? { path: input.path } : {}),
+                    }
+                  : null;
       if (request === null)
         return failed({
           success: false,
@@ -580,6 +596,8 @@ const runTool = async (
         }),
         'Product',
       );
+    if (toolName === 'prototype_execute' && input.task === 'checks')
+      return applyMutation(prototypeApplicationService.checkPrototype(prototypeContext), 'Product');
     if (toolName === 'prototype_execute') {
       const taskName = input.task;
       const task: SandboxTask | null =
@@ -626,14 +644,16 @@ const runTool = async (
         prototypeApplicationService.inspectPrototypeRuntime(prototypeContext),
         'Product',
       );
-    if (toolName === 'prototype_promote' && isRecord(input.promotion))
-      return applyMutation(
+    if (toolName === 'prototype_promote' && isRecord(input.promotion)) {
+      const promoted = await applyMutation(
         prototypeApplicationService.promotePrototypeDiff({
           ...prototypeContext,
           promotion: input.promotion as never,
         }),
         'Product',
       );
+      return promoted.ok ? { ...promoted, data: savedFilesForAgent(promoted.data) } : promoted;
+    }
   }
   if (toolName === 'navigate_arena') {
     const requestedTarget = input.target;

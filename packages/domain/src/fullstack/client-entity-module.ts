@@ -473,7 +473,7 @@ export const entityModule = (
     "  if (mode === 'edit' && row === null)",
     '    return loadError === null ? <StatusMessage>Loading…</StatusMessage> : <ErrorMessage message={loadError} />;',
     '  return (',
-    '    <form id={formId} data-form={formId} className="entity-form" noValidate onSubmit={submit} aria-labelledby={uid + \'-title\'}>',
+    '    <form id={formId} data-form={formId} className="entity-form" noValidate onSubmit={submit} aria-labelledby={uid + \'--heading\'}>',
     "      <h2 id={uid + '--heading'}>{mode === 'edit' ? " +
       literal('Edit ' + entity.label) +
       ' : ' +

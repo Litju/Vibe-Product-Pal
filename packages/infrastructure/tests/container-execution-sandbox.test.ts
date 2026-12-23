@@ -9,6 +9,7 @@ import {
   previewPlanFor,
   redactSandboxOutput,
   selectLocalExecutionSandbox,
+  SelectedLocalExecutionSandboxPort,
   type ContainerRuntime,
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
@@ -66,9 +67,15 @@ afterEach(() => {
   else process.env.VPP_UNIT_HOST_CANARY = previous;
 });
 
-const syncedPort = async (runtime: FakeRuntime) => {
+const syncedPort = async (
+  runtime: FakeRuntime,
+  manifest?: { readonly scripts: Readonly<Record<string, string>> },
+) => {
   const port = new ContainerExecutionSandboxPort(runtime);
-  const files = packageFiles();
+  const files =
+    manifest === undefined
+      ? packageFiles()
+      : [{ path: 'package.json', content: JSON.stringify(manifest) }];
   const fingerprint = workspaceFingerprintFor(files);
   const sandbox = await port.ensurePrototypeSession({
     projectId: 'unit-project',
@@ -92,7 +99,9 @@ describe('container sandbox containment contract (fake runtime)', () => {
     const result = await port.executeTask({ sandbox, ...revision, task: { task: 'typecheck' } });
     expect(result.ok).toBe(true);
 
-    const run = runtime.calls.find((args) => args[0] === 'run' && args.includes('--network'));
+    const run = runtime.calls.find(
+      (args) => args[0] === 'run' && args.includes('--network') && args.at(-1) === 'typecheck',
+    );
     expect(run).toBeDefined();
     const argv = run!;
     const pairs = (flag: string) =>
@@ -106,7 +115,7 @@ describe('container sandbox containment contract (fake runtime)', () => {
     expect(pairs('--pids-limit')).toEqual(['256']);
     expect(pairs('--memory')).toEqual(['2g']);
     expect(pairs('--memory-swap')).toEqual(['2g']);
-    expect(pairs('--cpus')).toEqual(['1']);
+    expect(pairs('--cpus')).toEqual(['2']);
     expect(pairs('--tmpfs')[0]).toMatch(/^\/tmp:rw,noexec,nosuid,nodev/u);
 
     // Named volumes only: no bind mount, no Docker socket, no privileged mode, no host network.
@@ -130,6 +139,40 @@ describe('container sandbox containment contract (fake runtime)', () => {
     for (const pair of pairs('-e'))
       expect(allowed.has((pair ?? '').split('=')[0] ?? '')).toBe(true);
     expect(argv).not.toContain(`VPP_UNIT_HOST_CANARY=${hostCanary}`);
+  });
+
+  it('starts a crashed preview again instead of calling the dead one running', async () => {
+    let alive = true;
+    const server = createServer((_request, response) => response.end('<html></html>'));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const hostPort = typeof address === 'object' && address !== null ? address.port : 0;
+    const runtime = new FakeRuntime((args) => {
+      if (args[0] === 'port') return { stdout: `127.0.0.1:${hostPort}\n` };
+      if (args[0] === 'inspect')
+        return { stdout: `${alive}${args[2]?.includes('ExitCode') ? ' 0' : ''}` };
+      return engineAnswers(args);
+    });
+    try {
+      const { port, sandbox, revision } = await syncedPort(runtime, {
+        scripts: { dev: 'vite' },
+      });
+      const start = () => port.preview({ sandbox, ...revision, action: 'start' });
+      const apps = () =>
+        runtime.calls.filter(
+          (args) => args[0] === 'run' && args.some((arg) => arg.includes('-app-')),
+        ).length;
+      await start();
+      expect(apps()).toBe(1);
+      await start();
+      expect(apps()).toBe(1);
+      alive = false;
+      await start();
+      expect(apps()).toBe(2);
+      await port.destroy(sandbox);
+    } finally {
+      server.close();
+    }
   });
 
   it('copies source in with docker cp from a tar on stdin, never a bind mount', async () => {
@@ -213,7 +256,7 @@ describe('containment self-check (probe)', () => {
     const noImage = await new ContainerExecutionSandboxPort(
       new FakeRuntime((args) => (args[0] === 'image' ? { exitCode: 1 } : engineAnswers(args))),
     ).probe();
-    expect(noImage.detail).toContain('prepare-container-sandbox');
+    expect(noImage.detail).toContain('runtime-image-missing');
   });
 });
 
@@ -232,6 +275,25 @@ describe('local execution selection policy', () => {
     await expect(
       selection.port.ensurePrototypeSession({ projectId: 'p', sessionId: 's' }),
     ).rejects.toThrow(`${'VPP_TRUSTED_LOCAL_EXECUTION'}=1`);
+  });
+
+  it('does not remember that Docker was not ready, and sets the image up only when asked', async () => {
+    let engine = false;
+    let image = false;
+    const runtime = new FakeRuntime((args) => {
+      if (!engine) return { exitCode: 1, stderr: 'down' };
+      if (args[0] === 'build') image = true;
+      if (args[0] === 'image' && !image) return { exitCode: 1 };
+      return engineAnswers(args);
+    });
+    const port = new SelectedLocalExecutionSandboxPort({}, () => runtime);
+    const open = () => port.ensurePrototypeSession({ projectId: 'p', sessionId: 's' });
+    await expect(open()).rejects.toThrow('start Docker Desktop');
+    engine = true;
+    await expect(open()).rejects.toThrow('Set up this computer');
+    expect(runtime.calls.some(([command]) => command === 'pull')).toBe(false);
+    await expect(port.prepare()).resolves.toMatchObject({ ok: true });
+    await expect(open()).resolves.toMatchObject({ projectId: 'p' });
   });
 
   it('uses the unisolated runner only when the trusted flag is set exactly to 1', async () => {

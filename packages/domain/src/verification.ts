@@ -144,6 +144,41 @@ export const summarizePredicates = (
   });
 };
 
+/** How much of what the plan asks for the generated tests proved in one run. */
+export interface RequirementCoverage {
+  readonly total: number;
+  readonly passed: number;
+  /** What no passing test proved, in the plan's own words. */
+  readonly unproven: readonly string[];
+}
+
+/**
+ * Reads the line the generated test script prints last. A run without that line, for example
+ * because the script was replaced, proves nothing, whatever its exit code was.
+ */
+export const requirementCoverageFrom = (
+  predicates: readonly Pick<AcceptancePredicate, 'id' | 'statement'>[],
+  output: string,
+): RequirementCoverage => {
+  const line = output
+    .split(/\r?\n/u)
+    .reverse()
+    .find((candidate) => candidate.includes('Requirement results: '));
+  let passed: ReadonlySet<unknown> = new Set();
+  try {
+    const parsed = JSON.parse(line?.slice(line.indexOf('{')) ?? '{}') as { passed?: unknown };
+    if (Array.isArray(parsed.passed)) passed = new Set(parsed.passed);
+  } catch {
+    // An unreadable line proves nothing either.
+  }
+  const unproven = predicates.filter(({ id }) => !passed.has(id));
+  return {
+    total: predicates.length,
+    passed: predicates.length - unproven.length,
+    unproven: unproven.map(({ statement }) => statement),
+  };
+};
+
 const fileKindOf = (name: string): 'api' | 'persistence' | 'ui' | null => {
   const base = name.replace(/\\/g, '/').split('/').pop() ?? '';
   if (/^api(-\d+)?\.test\.ts$/.test(base)) return 'api';

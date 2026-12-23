@@ -27,6 +27,8 @@ import {
 } from '@vibeproductpal/domain';
 
 export const runtime = 'nodejs';
+/** Installing, building or testing an app is one long request. */
+export const maxDuration = 300;
 
 /** A WorkspaceTree refusal, returned with its precise code, path and message. */
 const workspaceRejection = (error: WorkspaceError) => ({
@@ -96,6 +98,10 @@ export async function POST(
       return mutationResponse(
         await semanticApplicationService.regenerateProduct({ ...command, arena: 'Product' }),
       );
+    if (action === 'prepare-computer') {
+      const prepared = await prototypeApplicationService.prepareExecution();
+      return Response.json(prepared, { status: prepared.success ? 200 : 422 });
+    }
     if (action === 'inspect') {
       const operation = requiredString(body, 'operation') ?? 'runtime';
       if (operation === 'runtime')

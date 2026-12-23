@@ -95,6 +95,38 @@ const updateValue = (field: EntityField): unknown => {
 
 const base = (entity: SystemEntity): string => lit('/api/' + entity.plural);
 
+/** A list filter must keep the matching row and drop it for any other value. */
+const filterChecks = (entity: SystemEntity): string[] => {
+  const field = entity.fields.find(
+    ({ type, values, required }) =>
+      required && (type === 'reference' || type === 'boolean' || (values?.length ?? 0) > 1),
+  );
+  if (field === undefined) return [];
+  const value = 'read.body[' + lit(field.name) + ']';
+  const other =
+    field.type === 'reference'
+      ? value + ' + 100000'
+      : field.type === 'boolean'
+        ? '!' + value
+        : lit(field.values) + '.find((option: string) => option !== ' + value + ')';
+  const query = (wanted: string) =>
+    "await call(ctx, 'GET', " +
+    base(entity) +
+    ' + ' +
+    lit('?limit=200&' + field.name + '=') +
+    ' + encodeURIComponent(String(' +
+    wanted +
+    ')))';
+  return [
+    'const matching = ' + query(value) + ';',
+    'expect(matching.status).toBe(200);',
+    'expect(matching.body.items.some((row: any) => row.id === created.body.id)).toBe(true);',
+    'const others = ' + query(other) + ';',
+    'expect(others.status).toBe(200);',
+    'expect(others.body.items.some((row: any) => row.id === created.body.id)).toBe(false);',
+  ];
+};
+
 const createRead = (entity: SystemEntity): string[] => [
   'const sent = await buildBody(ctx, ' + lit(entity.name) + ');',
   "const created = await call(ctx, 'POST', " + base(entity) + ', sent);',
@@ -111,6 +143,7 @@ const createRead = (entity: SystemEntity): string[] => [
   'expect(listed.status).toBe(200);',
   'expect(listed.body.items.some((row: any) => row.id === created.body.id)).toBe(true);',
   'expect(listed.body.total).toBeGreaterThanOrEqual(1);',
+  ...filterChecks(entity),
 ];
 
 const update = (entity: SystemEntity): string[] => {
@@ -276,6 +309,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         "const reply = await call(ctx, 'POST', " + base(entity) + ', second);',
         'expect(reply.status).toBe(409);',
         "expect(reply.body.error.code).toBe('CONFLICT');",
+        'expect(reply.body.error.message).toBe(' + lit(invariant.message) + ');',
       ];
     case 'no-overlap': {
       const lines = [
@@ -342,6 +376,15 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
             'expect(freed.status).toBe(200);',
             "const retry = await call(ctx, 'POST', " + base(entity) + ', clash);',
             'expect(retry.status).toBe(201);',
+            // The freed row takes no slot, so it can still be edited while another row holds it.
+            "const kept = await call(ctx, 'PATCH', " +
+              base(entity) +
+              " + '/' + first.id, { [" +
+              lit(invariant.start) +
+              ']: first[' +
+              lit(invariant.start) +
+              '] });',
+            'expect(kept.status).toBe(200);',
           );
         }
       }

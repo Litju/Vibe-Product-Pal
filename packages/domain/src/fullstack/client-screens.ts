@@ -269,6 +269,19 @@ export const compileScreens = (
     routes.unshift({ ...first, path: '/' });
   }
 
+  // A designed screen that no button leads to is linked from the header, or nobody could find it.
+  const startId = screens.find((screen) => routeOf.get(screen.id) === '/')?.id ?? screens[0]?.id;
+  const reached = new Set<string>(startId === undefined ? [] : [startId]);
+  for (const id of reached)
+    for (const node of nodes)
+      if (node.screenId === id && node.visible !== false && node.action?.type === 'navigate')
+        reached.add(node.action.targetScreenId);
+  for (const screen of design.screens) {
+    const path = routeOf.get(screen.id);
+    if (path !== undefined && !reached.has(screen.id))
+      management.push({ path, label: screen.name });
+  }
+
   // Usage per entity, which decides which components each entity module exports to use.
   const usage = new Map<string, { viewable: boolean; filterFields: string[] }>();
   for (const entity of model.entities)
@@ -488,9 +501,26 @@ export const compileScreens = (
       const entity = entities.get(node.binding.entity);
       if (entity === undefined) continue;
       const declared = fieldsUnder(node, entity);
+      // A form that leaves out a required field could never be submitted.
+      const missing =
+        node.binding.mode === 'create' && declared.length > 0
+          ? entity.fields.filter(({ name, required }) => required && !declared.includes(name))
+          : [];
+      if (missing.length > 0)
+        gaps.add(
+          'design',
+          node.id,
+          'The form leaves out ' +
+            missing.map(({ label }) => label).join(', ') +
+            ', which ' +
+            entity.label +
+            ' requires, so it was added.',
+        );
       formFields.set(
         node.id,
-        declared.length > 0 ? declared : entity.fields.map((field) => field.name),
+        declared.length > 0
+          ? [...declared, ...missing.map(({ name }) => name)]
+          : entity.fields.map((field) => field.name),
       );
       if (!ids.has(entity.name))
         ids.set(entity.name, 'form-' + node.id.replace(/[^A-Za-z0-9_-]/g, '-'));

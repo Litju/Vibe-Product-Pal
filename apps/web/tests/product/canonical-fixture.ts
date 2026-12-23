@@ -201,6 +201,7 @@ export const acceptingSessions = (): ArenaSessions => {
       flushSourceEdits: async () => true,
       runChecks: ok,
       startAppPreview: ok,
+      setUpComputer: ok,
       checkAppPreview: async () => undefined,
       regenerateProduct: async () => ok(),
       promoteSourceChange: async () => ok(),

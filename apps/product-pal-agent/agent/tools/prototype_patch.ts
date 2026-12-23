@@ -14,7 +14,7 @@ export default defineTool({
           z.object({ path: z.string().min(1).max(240), patch: z.string().min(1).max(500_000) }),
         )
         .min(1)
-        .max(50)
+        .max(60)
         .optional(),
     })
     .refine((value) => (value.operations === undefined) !== (value.files === undefined), {

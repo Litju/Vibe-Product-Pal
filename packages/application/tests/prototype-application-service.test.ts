@@ -211,7 +211,7 @@ const context = (
 });
 
 describe('PrototypeApplicationService', () => {
-  it('leaves sandbox and canonical state intact after a failed direct save, then retries', async () => {
+  it('saves without touching a sandbox, keeps saved state after a failure, then retries', async () => {
     const { repository, service, execution } = await createFixture();
     const before = repository.record;
     repository.failWrites = true;
@@ -230,6 +230,9 @@ describe('PrototypeApplicationService', () => {
       success: true,
       workingRevision: 2,
     });
+    // The next command that needs the sandbox brings it up to the saved source first.
+    expect(execution.files.get('src/App.tsx')).toBeUndefined();
+    await service.inspectPrototypeRuntime({ ...context(), expectedWorkingRevision: 2 });
     expect(execution.files.get('src/App.tsx')).toBe(input.files[0]?.patch);
     const product = repository.record?.project.arenas.Product;
     expect(product?.currentAcceptedSnapshotId).toBeUndefined();

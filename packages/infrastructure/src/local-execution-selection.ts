@@ -36,8 +36,12 @@ export interface LocalExecutionSelection {
 }
 
 const failureMessage = (probe: LocalExecutionProbe): string =>
-  `Local prototype execution needs an isolated container runtime, and it is not available (${probe.detail}). ` +
-  'Start Docker Desktop, run `node packages/infrastructure/scripts/prepare-container-sandbox.ts` once, then retry. ' +
+  (probe.detail.startsWith('runtime-image-missing')
+    ? 'Apps run in an isolated container, and this computer needs a one-time setup for that first. ' +
+      'Open Preview and press "Set up this computer". It downloads about 100 MB. '
+    : 'Apps run in an isolated container, and Docker is not ready on this computer. ' +
+      'Install or start Docker Desktop, then try again. ') +
+  `(Detail: ${probe.detail}) ` +
   `Setting ${TRUSTED_LOCAL_EXECUTION_ENV}=1 runs prototype code WITHOUT containment on this machine; use it only for code you trust.`;
 
 /** Refuses every operation with the actionable reason. Never runs prototype code. */
@@ -176,15 +180,36 @@ export const selectLocalExecutionSandbox = async (
  */
 export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   private selection: Promise<LocalExecutionSelection> | null = null;
+  private preparing: Promise<string> | null = null;
 
   public constructor(
     private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly runtimeFactory: () => ContainerRuntime = () => new DockerCliRuntime(),
   ) {}
 
-  public selected(): Promise<LocalExecutionSelection> {
-    this.selection ??= selectLocalExecutionSandbox(this.environment, this.runtimeFactory());
-    return this.selection;
+  public async selected(): Promise<LocalExecutionSelection> {
+    const pending = (this.selection ??= selectLocalExecutionSandbox(
+      this.environment,
+      this.runtimeFactory(),
+    ));
+    const selection = await pending.catch((caught: unknown) => {
+      if (this.selection === pending) this.selection = null;
+      throw caught;
+    });
+    // "Not ready" is not remembered: the person may start Docker and try again.
+    if (selection.isolation === 'unavailable' && this.selection === pending) this.selection = null;
+    return selection;
+  }
+
+  /** One-time setup, only when a person asks for it: downloads and builds the runtime image. */
+  public async prepare(): Promise<LocalExecutionProbe> {
+    this.preparing ??= ContainerExecutionSandboxPort.prepareImage(this.runtimeFactory()).finally(
+      () => {
+        this.preparing = null;
+      },
+    );
+    await this.preparing;
+    return (await this.selected()).probe;
   }
 
   private async port(): Promise<ExecutionSandboxPort> {
