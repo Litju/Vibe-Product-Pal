@@ -468,6 +468,63 @@ describe('PrototypeApplicationService WorkspaceTree operations', () => {
     expect(repository.persistCount).toBe(writes);
   });
 
+  it('lets a prepared change be corrected before it is approved, then promotes all of it', async () => {
+    const { repository, service } = await createFixture();
+    const patch = (id: string, operations: readonly unknown[]) =>
+      service.patchPrototypeWorkingTree({
+        ...context({ commandId: id, idempotencyKey: id }),
+        operations: operations as never,
+      });
+    const first = await patch('draft-1', [
+      { type: 'create', path: 'src/panel.ts', content: 'export const a = 1;\n' },
+    ]);
+    expect(first.success).toBe(true);
+
+    // The hash a reader is given for the draft is the one the next edit must name.
+    const read = await service.inspectPrototype({
+      ...context({ commandId: 'draft-read', idempotencyKey: 'draft-read' }),
+      request: { operation: 'read', path: 'src/panel.ts' },
+    });
+    expect(JSON.stringify(read)).toContain('export const a = 1;');
+    const second = await patch('draft-2', [
+      {
+        type: 'modify',
+        path: 'src/panel.ts',
+        baseSha256: sha256Text('export const a = 1;\n'),
+        content: 'export const a = 2;\n',
+      },
+    ]);
+    expect(second.success).toBe(true);
+
+    const stale = await patch('draft-stale', [
+      {
+        type: 'modify',
+        path: 'src/panel.ts',
+        baseSha256: sha256Text('export const a = 1;\n'),
+        content: 'export const a = 3;\n',
+      },
+    ]);
+    expect(stale.success).toBe(false);
+
+    const third = await patch('draft-3', [
+      { type: 'create', path: 'src/other.ts', content: 'export {};\n' },
+    ]);
+    if (!third.success) throw new Error(third.error.message);
+    expect(third.data.promotion.diff.files.map((file) => file.path).sort()).toEqual([
+      'src/other.ts',
+      'src/panel.ts',
+    ]);
+    // Nothing is saved until the whole draft is approved.
+    expect(contentOf(repository, 'src/panel.ts')).toBeUndefined();
+    const promoted = await service.promotePrototypeDiff({
+      ...context({ commandId: 'draft-promote', idempotencyKey: 'draft-promote' }),
+      promotion: third.data.promotion,
+    });
+    expect(promoted.success).toBe(true);
+    expect(contentOf(repository, 'src/panel.ts')).toBe('export const a = 2;\n');
+    expect(contentOf(repository, 'src/other.ts')).toBe('export {};\n');
+  });
+
   it('approves a prepared operations batch against the canonical base it names', async () => {
     const { repository, service } = await createFixture();
     const current = repository.record!.project.arenas.Product.workingState!.payload as unknown as {

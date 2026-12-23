@@ -572,7 +572,23 @@ try {
             .reduce((content, item) => once(content, item), current),
         });
       }
-      const proposal = await propose(operations);
+      // The first draft has a mistake, which is corrected in the draft before it is approved.
+      const [draftPath] = Object.keys(change.create);
+      const finished = operations.find(({ path }) => path === draftPath);
+      const mistaken = { ...finished, content: `// first draft\n${finished.content}` };
+      await propose(operations.map((item) => (item === finished ? mistaken : item)));
+      const proposal = await propose([
+        {
+          type: 'modify',
+          path: draftPath,
+          baseSha256: createHash('sha256').update(mistaken.content).digest('hex'),
+          content: finished.content,
+        },
+      ]);
+      expect(
+        proposal.data.promotion.diff.files.length === operations.length,
+        'correcting one file lost the rest of the draft',
+      );
       expect(
         (await productFiles()).length === before.length,
         'a proposal changed the project before it was approved',
@@ -580,6 +596,10 @@ try {
       await promote(proposal.data.promotion);
       const after = await productFiles();
       expect(after.length === before.length + Object.keys(change.create).length, 'files missing');
+      expect(
+        after.find(({ path }) => path === draftPath).content === finished.content,
+        'the corrected draft is not what was saved',
+      );
       const replay = await promote(proposal.data.promotion).then(
         () => 'accepted',
         (error) => String(error),

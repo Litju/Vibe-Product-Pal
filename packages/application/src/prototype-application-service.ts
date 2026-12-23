@@ -193,6 +193,19 @@ const sandboxEditsFor = (changes: readonly WorkspaceChange[]) =>
     content: change.after,
   }));
 
+/** The saved source with a prepared, not yet approved change on top: what a reader is shown. */
+const draftOf = (
+  files: readonly CanonicalSourceFile[],
+  diff: SandboxWorkingTreeDiff,
+): readonly CanonicalSourceFile[] => {
+  const draft = new Map(files.map((file) => [file.path, file]));
+  for (const { path, currentSha256, content } of diff.files) {
+    if (currentSha256 === null) draft.delete(path);
+    else if (typeof content === 'string') draft.set(path, { ...draft.get(path), path, content });
+  }
+  return [...draft.values()];
+};
+
 export interface PrototypeWorkspaceView {
   readonly sandboxSessionId: string;
   readonly canonicalRevision: number;
@@ -429,9 +442,17 @@ export class PrototypeApplicationService {
     if (prior !== undefined)
       return prior as PrototypeApplicationResult<PrototypePatchWorkingTreeResult>;
     return this.withWorkspace(input, async (workspace) => {
-      const batch = batchFor(input, workspace.files);
+      // A change is often corrected before it is approved. The next edit builds on the draft,
+      // whose bytes and hashes are the ones inspection returns, not on the saved source.
+      const earlier = await this.execution.extractWorkingTreeDiff({
+        sandbox: workspace.sandbox,
+        canonicalRevision: workspace.canonicalRevision,
+        workspaceFingerprint: workspace.workspaceFingerprint,
+      });
+      const draft = draftOf(workspace.files, earlier);
+      const batch = batchFor(input, draft);
       if (isFailure(batch)) return batch;
-      const applied = applyWorkspaceOperations(workspace.files, batch);
+      const applied = applyWorkspaceOperations(draft, batch);
       if (!applied.ok) return workspaceFailure(applied.error);
       const changes = applied.value.changed;
       if (changes.length === 0)
@@ -455,8 +476,17 @@ export class PrototypeApplicationService {
         canonicalFiles: workspace.files,
         diff,
       });
-      const paths = new Set(changes.map((change) => change.path));
-      if (diff.files.length !== paths.size || diff.files.some((file) => !paths.has(file.path)))
+      // The approval covers the whole draft. Everything in it must come from these edits, and
+      // the result must be exactly the draft that was planned.
+      const paths = new Set([
+        ...earlier.files.map((file) => file.path),
+        ...changes.map((change) => change.path),
+      ]);
+      const prepared = draftOf(workspace.files, diff);
+      if (
+        diff.files.some((file) => !paths.has(file.path)) ||
+        workspaceFingerprintFor(prepared) !== workspaceFingerprintFor(applied.value.files)
+      )
         throw new Error('Sandbox diff contains an unrelated source change.');
       const result = this.success(workspace, {
         canonical: false as const,
