@@ -1,6 +1,10 @@
 import {
   ARENAS,
   applyDesignSceneMutation,
+  applyDiscoveryChanges,
+  briefLineIds,
+  discoveryAuthorityOf,
+  readPlanDiscovery,
   applySystemOperation,
   createDesignSceneArtifact,
   buildFullstackSource,
@@ -40,6 +44,13 @@ import {
   parseSystemGraphArtifact,
   type SystemGraphArtifactV1,
 } from '@vibeproductpal/contracts';
+import {
+  DISCOVERY_STANDING,
+  planDiscoveryChanges,
+  readinessForAgent,
+  type DiscoveryRequest,
+} from './discovery-requests';
+import { agrees, personWordsFrom, sharesWords, wordsBehind } from './person-words';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -145,6 +156,26 @@ export interface UpdateBrainstormCommand extends SemanticCommandContext {
 export interface UpdateBrainstormFieldsCommand extends SemanticCommandContext {
   readonly arena: 'Brainstorm';
   readonly changes: Partial<Record<BrainstormField, string | readonly string[]>>;
+  /** Lines Product Pal worked out itself. They stay proposals until the person agrees. */
+  readonly suggested?: readonly BrainstormField[];
+}
+
+/** Adds, revises, removes, confirms or settles discovery items as one change. */
+export interface RecordDiscoveryCommand extends SemanticCommandContext {
+  readonly arena: 'Brainstorm';
+  readonly actor: 'person' | 'product-pal';
+  readonly request: DiscoveryRequest;
+}
+
+export interface RecordedDiscovery {
+  readonly items: readonly {
+    readonly id: string;
+    readonly action: string;
+    readonly text: string;
+    readonly standing: string;
+  }[];
+  readonly notes: readonly string[];
+  readonly readiness: ReturnType<typeof readinessForAgent>;
 }
 
 export interface SystemPatchChanges {
@@ -155,6 +186,11 @@ export interface SystemPatchChanges {
   readonly notes?: string;
   readonly x?: number;
   readonly y?: number;
+}
+
+export interface AcknowledgeSystemPartsCommand extends SemanticCommandContext {
+  readonly arena: 'System';
+  readonly partIds: readonly string[];
 }
 
 export interface CreateSystemElementCommand extends SemanticCommandContext {
@@ -534,6 +570,15 @@ const lineageEntry = (
     : { instructionReference: command.authority.sourceUserInstructionId }),
 });
 
+/** What a brief line said before this change, so a revision never loses the earlier words. */
+const previousValue = (
+  line: Readonly<Record<string, unknown>>,
+  value: unknown,
+): { readonly previousValue?: string } =>
+  typeof line.value === 'string' && line.value.trim() !== '' && line.value !== value
+    ? { previousValue: line.value }
+    : {};
+
 const stylePatch = (style: DesignStyleInput | undefined): Record<string, JsonValue> => {
   if (style === undefined) return {};
   const allowed = [
@@ -690,6 +735,7 @@ const acceptedExportPayload = (
       unresolvedItems: strings(source.unresolvedItems),
       contradictions: strings(source.contradictions),
       notes: [],
+      ...(source.discovery === undefined ? {} : { discovery: source.discovery }),
     } as unknown as JsonValue;
   }
   if (arena !== 'system') return payload;
@@ -819,7 +865,10 @@ export class SemanticApplicationService {
             status,
             lineage: [
               ...(Array.isArray(candidate.lineage) ? candidate.lineage : []),
-              lineageEntry(command, revision, this.options.now()),
+              {
+                ...(lineageEntry(command, revision, this.options.now()) as object),
+                ...previousValue(candidate, value),
+              },
             ],
           } as unknown as JsonValue;
         return { ...candidate, value, status: status.toLowerCase() } as unknown as JsonValue;
@@ -844,7 +893,7 @@ export class SemanticApplicationService {
 
   public async updateBrainstormFields(
     command: UpdateBrainstormFieldsCommand,
-  ): Promise<SemanticMutationResult> {
+  ): Promise<SemanticMutationResult<{ readonly notes: readonly string[] }>> {
     const entries = Object.entries(command.changes).flatMap(([field, raw]) => {
       const value = Array.isArray(raw) ? raw.join('\n') : raw;
       return typeof value === 'string' && value.trim().length > 0 ? [[field, value] as const] : [];
@@ -869,6 +918,42 @@ export class SemanticApplicationService {
           'TARGET_NOT_FOUND',
           `The Brainstorm brief has no field named ${unknown.join(', ')}.`,
         );
+      const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
+      const agreesNow = person.current !== undefined && agrees(person.current.text);
+      const suggested = new Set<string>(command.suggested ?? []);
+      const overwritten = decisions.flatMap((candidate) =>
+        isRecord(candidate) &&
+        typeof candidate.id === 'string' &&
+        suggested.has(candidate.id) &&
+        updates.has(candidate.id) &&
+        String(candidate.status).toLowerCase() === 'confirmed' &&
+        candidate.value !== updates.get(candidate.id)
+          ? [candidate.id]
+          : [],
+      );
+      if (overwritten.length > 0)
+        return candidateFailure(
+          'AUTHORITY_REJECTED',
+          `The person already confirmed ${overwritten.join(', ')}. Ask them before replacing it with your own suggestion.`,
+        );
+      /**
+       * A line is the person's when they agreed to it, or wrote about it at all. Sending an
+       * unconfirmed proposal again does not confirm it.
+       */
+      const standsBehind = (
+        candidate: Readonly<Record<string, unknown>>,
+        field: string,
+        value: string,
+      ): boolean => {
+        if (person.messages.length === 0) return !suggested.has(field);
+        if (candidate.status === 'Proposed' && candidate.value === value) return agreesNow;
+        if (suggested.has(field)) return false;
+        return (
+          person.messages.some((message) => sharesWords(message.text, value)) ||
+          wordsBehind(person, value, undefined) !== null
+        );
+      };
+      const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;
       const nextDecisions = decisions.map((candidate) => {
         if (!isRecord(candidate)) return candidate;
@@ -877,17 +962,29 @@ export class SemanticApplicationService {
         );
         if (field === undefined) return candidate;
         const value = updates.get(field)!;
+        const confirmed = standsBehind(candidate, field, value);
+        if (!confirmed) proposed.push(field);
         if ('label' in candidate || 'lineage' in candidate)
           return {
             ...candidate,
             value,
-            status: 'Confirmed',
+            status: confirmed ? 'Confirmed' : 'Proposed',
             lineage: [
               ...(Array.isArray(candidate.lineage) ? candidate.lineage : []),
-              lineageEntry(command, revision, this.options.now()),
+              {
+                ...(lineageEntry(command, revision, this.options.now()) as object),
+                ...(person.messages.length === 0 && confirmed
+                  ? {}
+                  : { authority: confirmed ? 'user' : 'product-pal' }),
+                ...previousValue(candidate, value),
+              },
             ],
           } as unknown as JsonValue;
-        return { ...candidate, value, status: 'confirmed' } as unknown as JsonValue;
+        return {
+          ...candidate,
+          value,
+          status: confirmed ? 'confirmed' : 'exploring',
+        } as unknown as JsonValue;
       });
       const edited = editArenaWorking(
         record.project,
@@ -906,6 +1003,122 @@ export class SemanticApplicationService {
           id: field,
           summary: `Brainstorm decision ${field} updated.`,
         })),
+        ...(proposed.length === 0
+          ? {}
+          : {
+              data: {
+                notes: [
+                  `Kept as your proposals until the person agrees: ${proposed.join(', ')}. Show them these lines. When they say yes, confirm each with brainstorm_revise.`,
+                ],
+              },
+            }),
+      };
+    });
+  }
+
+  /**
+   * Changes the discovery part of the plan. The same path serves the workspace, where the
+   * person's own edit is their word, and Product Pal, whose claims are checked against what
+   * the person wrote.
+   */
+  public async recordDiscovery(
+    command: RecordDiscoveryCommand,
+  ): Promise<SemanticMutationResult<RecordedDiscovery>> {
+    return this.commitSemanticCommand(command, command.arena, command, (record) => {
+      const area = record.project.arenas.Brainstorm;
+      const current = area.workingState?.payload;
+      if (!isRecord(current) || !Array.isArray(current.decisions))
+        return candidateFailure('INVALID_OPERATION', 'Brainstorm working state is unavailable.');
+      const at = this.options.now();
+      const revision = command.expectedWorkingRevision + 1;
+      const planned = planDiscoveryChanges(current, command.request, {
+        actor: command.actor,
+        person: personWordsFrom(record.productPal, command.authority.sourceUserInstructionId),
+        at,
+        revision,
+        ...(command.authority.sourceUserInstructionId === undefined
+          ? {}
+          : { instructionReference: command.authority.sourceUserInstructionId }),
+      });
+      if (!planned.ok) return candidateFailure('INVALID_OPERATION', planned.message);
+      const before = readPlanDiscovery(current);
+      if (!before.ok) return candidateFailure('INVALID_OPERATION', before.error.message);
+      const applied = applyDiscoveryChanges(before.value, planned.changes, {
+        lineIds: briefLineIds(current),
+        reservedIds: area.acceptedSnapshots.flatMap(({ payload }) => {
+          const accepted = readPlanDiscovery(payload);
+          return accepted.ok ? (accepted.value?.items ?? []).map(({ id }) => id) : [];
+        }),
+      });
+      if (!applied.ok)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          `Nothing was saved. ${applied.error.message} Correct that and send the whole call again.`,
+        );
+      const confirmed = new Map(planned.confirmedLines.map((line) => [line.id, line.stamp]));
+      const payload = {
+        ...current,
+        decisions: current.decisions.map((decision) => {
+          const agreed =
+            isRecord(decision) && typeof decision.id === 'string'
+              ? confirmed.get(decision.id)
+              : undefined;
+          return !isRecord(decision) || agreed === undefined
+            ? decision
+            : {
+                ...decision,
+                status: 'Confirmed',
+                lineage: [
+                  ...(Array.isArray(decision.lineage) ? decision.lineage : []),
+                  {
+                    ...(lineageEntry(command, revision, at) as object),
+                    authority: agreed.authority,
+                    ...(agreed.quote === undefined ? {} : { quote: agreed.quote }),
+                  },
+                ],
+              };
+        }),
+        ...(applied.value.discovery.items.length === 0
+          ? {}
+          : { discovery: applied.value.discovery }),
+      } as unknown as JsonValue;
+      const items = new Map(applied.value.discovery.items.map((item) => [item.id, item]));
+      const real = applied.value.changed.filter(({ action }) => action !== 'unchanged');
+      if (real.length + confirmed.size === 0)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          `Nothing changed: the plan already says this. ${planned.notes.join(' ')}`.trim(),
+        );
+      const edited = editArenaWorking(
+        record.project,
+        command.projectId,
+        'Brainstorm',
+        payload,
+        command.expectedWorkingRevision,
+        command.actor === 'person' ? 'user-manual' : workingOrigin,
+        at,
+      );
+      if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
+      return {
+        ok: true,
+        project: edited.value.project,
+        changed: [
+          ...real.map(({ id, action }) => ({ id, summary: `${id} ${action}.` })),
+          ...[...confirmed.keys()].map((id) => ({ id, summary: `${id} confirmed.` })),
+        ],
+        data: {
+          items: real.map(({ id, action }) => {
+            const item = items.get(id)!;
+            return {
+              id,
+              action,
+              text: item.content.text,
+              standing: DISCOVERY_STANDING[discoveryAuthorityOf(item)],
+            };
+          }),
+          notes: planned.notes,
+          readiness: readinessForAgent(payload),
+        },
       };
     });
   }
@@ -939,6 +1152,23 @@ export class SemanticApplicationService {
         element,
       };
       return this.commitSystemOperation(record, command, parsed.value, operation);
+    });
+  }
+
+  /** The person looked at parts the changed plan put in doubt, and they still fit. */
+  public async acknowledgeSystemParts(
+    command: AcknowledgeSystemPartsCommand,
+  ): Promise<SemanticMutationResult> {
+    return this.commitSemanticCommand(command, command.arena, command, (record) => {
+      const parsed = parseSystemPayload(
+        record.project.arenas.System.workingState?.payload,
+        command.projectId,
+      );
+      if (!parsed.ok) return candidateFailure('INVALID_OPERATION', parsed.error.message);
+      return this.commitSystemOperation(record, command, parsed.value, {
+        type: 'acknowledge-system-parts',
+        partIds: [...new Set(command.partIds)],
+      });
     });
   }
 
