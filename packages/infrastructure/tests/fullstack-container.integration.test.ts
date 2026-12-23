@@ -8,16 +8,36 @@ import {
   type SystemDataModel,
 } from '@vibeproductpal/domain';
 import { workspaceFingerprintFor, type SandboxHandle } from '@vibeproductpal/application';
-import { ContainerExecutionSandboxPort, DockerCliRuntime } from '../src';
+import {
+  ContainerExecutionSandboxPort,
+  createVercelSandboxFactory,
+  DockerCliRuntime,
+  RemoteProductionSandboxBackend,
+} from '../src';
 
 /**
  * A repository Product Pal generates, run by the same sandbox the product uses:
  * locked install, its own checks, then a live server and database with no network.
+ *
+ * The same proof runs on both hosts. VPP_CONTAINER_TESTS=1 uses this computer's Docker.
+ * VPP_VERCEL_SANDBOX_TESTS=1 uses a real Vercel Sandbox and needs VERCEL_OIDC_TOKEN, which
+ * `vercel env pull` writes for a linked checkout; it is billed to that project.
  */
-const enabled = process.env.VPP_CONTAINER_TESTS === '1';
 const runtime = new DockerCliRuntime();
-const port = new ContainerExecutionSandboxPort(runtime);
-let sandbox: SandboxHandle;
+const hosts = [
+  {
+    name: 'the container sandbox',
+    enabled: process.env.VPP_CONTAINER_TESTS === '1',
+    port: new ContainerExecutionSandboxPort(runtime),
+    prepare: async () => void (await ContainerExecutionSandboxPort.prepareImage(runtime)),
+  },
+  {
+    name: 'a Vercel Sandbox',
+    enabled: process.env.VPP_VERCEL_SANDBOX_TESTS === '1',
+    port: new RemoteProductionSandboxBackend(createVercelSandboxFactory()),
+    prepare: async () => undefined,
+  },
+];
 
 const model: SystemDataModel = {
   entities: [
@@ -126,17 +146,14 @@ const repository = () => {
   return artifact.source!.files.map(({ path, content }) => ({ path, content }));
 };
 
-beforeAll(async () => {
-  if (enabled) await ContainerExecutionSandboxPort.prepareImage(runtime);
-}, 900_000);
-afterAll(async () => {
-  if (enabled && sandbox !== undefined) await port.destroy(sandbox);
-}, 120_000);
+for (const { name, enabled, port, prepare } of hosts)
+  describe.skipIf(!enabled)(`a generated full-stack app in ${name}`, { timeout: 900_000 }, () => {
+    let sandbox: SandboxHandle | undefined;
+    beforeAll(prepare, 900_000);
+    afterAll(async () => {
+      if (sandbox !== undefined) await port.destroy(sandbox);
+    }, 120_000);
 
-describe.skipIf(!enabled)(
-  'a generated full-stack app in the container sandbox',
-  { timeout: 900_000 },
-  () => {
     it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
       const files = repository();
       const binding = {
@@ -154,7 +171,10 @@ describe.skipIf(!enabled)(
         files,
       });
       for (const task of ['install_dependencies', 'typecheck', 'test', 'build'] as const) {
+        const from = Date.now();
         const result = await port.executeTask({ sandbox, ...binding, task: { task } });
+        process.stdout.write(`${name}: ${task} ${Date.now() - from} ms
+`);
         expect(result.ok, `${task}\n${result.output.slice(-2500)}`).toBe(true);
         // Exit 0 once meant that the test workers had been killed and nothing had run.
         if (task === 'test') expect(result.output).toMatch(/Tests\s+\d+ passed/u);
@@ -194,5 +214,4 @@ describe.skipIf(!enabled)(
       expect(after.total).toBe(1);
       expect(after.items).toEqual([expect.objectContaining({ borrower: 'Sam' })]);
     });
-  },
-);
+  });
