@@ -1,5 +1,13 @@
 import type { GeneratedFile, ImplementationSpecV1 } from '../implementation-spec';
 import type { SystemDataModel } from '../system-data-model';
+import {
+  ACCESS_ENV_EXAMPLE,
+  accessErrors,
+  accessIndex,
+  accessServerFiles,
+  swap,
+} from './access-server';
+import { ACCESS_LIMITS_README, accessReadme } from './access-docs';
 import { PNPM_LOCKFILE } from './lockfile';
 import { generateDocs } from './docs';
 import { jsString, packageSlug, pascalCase } from './naming';
@@ -99,7 +107,7 @@ const TSCONFIG = `${JSON.stringify(
 )}\n`;
 
 /** The app module: builds the Hono application, mounts every entity's routes and the error handling. */
-const appTs = (spec: ImplementationSpecV1, model: SystemDataModel): string => {
+const openAppTs = (spec: ImplementationSpecV1, model: SystemDataModel): string => {
   const registrations = model.entities.map((entity) => 'register' + pascalCase(entity.plural));
   const imports = model.entities.map(
     (entity) =>
@@ -158,6 +166,29 @@ const appTs = (spec: ImplementationSpecV1, model: SystemDataModel): string => {
     '};',
     '',
   ].join('\n');
+};
+
+/** With accounts, one guard runs before every route, the ones added later included. */
+const appTs = (spec: ImplementationSpecV1, model: SystemDataModel): string => {
+  const source = openAppTs(spec, model);
+  if (model.access === undefined) return source;
+  return (
+    [
+      [
+        "import type { Database } from './db.ts';\n",
+        "import { readAuthConfig } from './auth/config.ts';\nimport { guard, type AppEnv } from './auth/guard.ts';\nimport { registerAuth } from './auth/routes.ts';\nimport type { Database } from './db.ts';\n",
+      ],
+      [
+        '  const app = new OpenAPIHono({\n',
+        '  const config = readAuthConfig();\n  const app = new OpenAPIHono<AppEnv>({\n',
+      ],
+      [
+        "64 KiB.'), 400),\n  }));\n",
+        "64 KiB.'), 400),\n  }));\n  app.use('/api/*', guard(db, config));\n",
+      ],
+      ['    }\n  });\n\n', '    }\n  });\n\n  registerAuth(app, db, config);\n'],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), source);
 };
 
 const readme = (spec: ImplementationSpecV1): string => {
@@ -227,6 +258,7 @@ const readme = (spec: ImplementationSpecV1): string => {
     '',
     'Also `GET /api/health`, which answers `200` when the database responds and `503` when it does not.',
     '',
+    ...(spec.dataModel.access === undefined ? [] : accessReadme(spec, spec.dataModel.access)),
     '## Data',
     '',
     ...model(spec).map((line) => line),
@@ -237,9 +269,13 @@ const readme = (spec: ImplementationSpecV1): string => {
     'durability for a single-process app; it does not prove production concurrency. Run the same routes with',
     '`DATABASE_URL` against a PostgreSQL server to check concurrency.',
     '',
-    'There is no sign-in, no roles and no separation between users: anyone who can reach the port can read',
-    'and change all data. It listens on `127.0.0.1` unless `HOST` is changed. Do not put it on a shared',
-    'network, or store personal data in it, without adding access control first.',
+    ...(spec.dataModel.access === undefined
+      ? [
+          'There is no sign-in, no roles and no separation between users: anyone who can reach the port can read',
+          'and change all data. It listens on `127.0.0.1` unless `HOST` is changed. Do not put it on a shared',
+          'network, or store personal data in it, without adding access control first.',
+        ]
+      : ACCESS_LIMITS_README),
     '',
     String(spec.gaps.length) +
       ' approved items are not implemented, or not shown to be implemented, by this',
@@ -262,30 +298,38 @@ const model = (spec: ImplementationSpecV1): string[] =>
  */
 export const generateServerFiles = (spec: ImplementationSpecV1): readonly GeneratedFile[] => {
   const model = spec.dataModel;
+  const access = model.access;
   const files: GeneratedFile[] = [
     { path: 'package.json', content: packageJson(spec) },
     { path: 'pnpm-lock.yaml', content: PNPM_LOCKFILE },
     { path: 'tsconfig.json', content: TSCONFIG },
     { path: 'vite.config.ts', content: VITE_CONFIG_TS },
     { path: '.gitignore', content: GITIGNORE },
-    { path: '.env.example', content: ENV_EXAMPLE },
+    {
+      path: '.env.example',
+      content: access === undefined ? ENV_EXAMPLE : ENV_EXAMPLE + ACCESS_ENV_EXAMPLE,
+    },
     { path: 'README.md', content: readme(spec) },
     { path: 'drizzle/0000_init.sql', content: migrationSql(model) },
     { path: 'drizzle/meta/_journal.json', content: migrationJournal() },
-    { path: 'server/index.ts', content: INDEX_TS },
+    { path: 'server/index.ts', content: access === undefined ? INDEX_TS : accessIndex(INDEX_TS) },
     { path: 'server/dev.ts', content: DEV_TS },
     { path: 'server/app.ts', content: appTs(spec, model) },
     { path: 'server/db.ts', content: DB_TS },
     { path: 'server/migrate.ts', content: MIGRATE_TS },
     { path: 'server/seed.ts', content: seedTs(model) },
     { path: 'server/schema.ts', content: schemaTs(model) },
-    { path: 'server/errors.ts', content: ERRORS_TS },
+    {
+      path: 'server/errors.ts',
+      content: access === undefined ? ERRORS_TS : accessErrors(ERRORS_TS),
+    },
     { path: 'server/values.ts', content: VALUES_TS },
     { path: 'server/static.ts', content: STATIC_TS },
     ...model.entities.map((entity) => ({
       path: 'server/routes/' + entity.plural + '.ts',
       content: routeFileTs(entity, model),
     })),
+    ...(access === undefined ? [] : accessServerFiles(model, access, spec.projectId)),
     ...generateDocs(spec),
   ];
   return files.sort((left, right) =>

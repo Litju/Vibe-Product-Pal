@@ -1,4 +1,5 @@
 import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { swap } from './access-server';
 import { camelCase, kebabCase, literal, pascalCase } from './client-util';
 
 /** What the screens of a design ask of one entity, so its module only has what is used. */
@@ -62,7 +63,8 @@ const fieldRule = (field: EntityField): string => {
 
 /** The typed client for every entity, from the same model the server is generated from. */
 export const apiModule = (model: SystemDataModel): string => {
-  const sections: string[] = [API_CORE];
+  const signedIn = model.access !== undefined;
+  const sections: string[] = [signedIn ? apiCoreWithSessions() : API_CORE];
   const keys: string[] = [];
   for (const entity of model.entities) {
     const pascal = componentPrefix(entity);
@@ -104,6 +106,7 @@ export const apiModule = (model: SystemDataModel): string => {
         '/** ' + entity.description.replace(/\*\//g, '* /') + ' */',
         'export interface ' + pascal + ' {',
         '  readonly id: number;',
+        ...(signedIn ? ['  readonly created_by: number;'] : []),
         ...rowFields,
         '  readonly created_at: string;',
         '  readonly updated_at: string;',
@@ -270,3 +273,28 @@ async function request<T>(
   return parsed as T;
 }
 `;
+
+/** With accounts, other modules send requests too, and a session that has ended is noticed anywhere. */
+const apiCoreWithSessions = (): string =>
+  (
+    [
+      ['async function request<T>(', 'export async function request<T>('],
+      [
+        'function readEnvelope(',
+        [
+          'const signedOutListeners = new Set<() => void>();',
+          '',
+          '/** Runs the listener when the server says that nobody is signed in any more. */',
+          'export function onSignedOut(listener: () => void): void {',
+          '  signedOutListeners.add(listener);',
+          '}',
+          '',
+          'function readEnvelope(',
+        ].join('\n'),
+      ],
+      [
+        '    const envelope = readEnvelope(parsed);\n',
+        "    const envelope = readEnvelope(parsed);\n    if (envelope?.code === 'UNAUTHENTICATED') for (const listener of signedOutListeners) listener();\n",
+      ],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), API_CORE);

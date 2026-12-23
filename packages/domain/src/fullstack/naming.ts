@@ -5,6 +5,15 @@ import type { SystemEntity } from '../system-data-model';
 export const MIGRATION_PATH = 'drizzle/0000_init.sql';
 export const SCHEMA_PATH = 'server/schema.ts';
 
+/** The files that carry accounts, sessions and rules when the data model has an access contract. */
+export const ACCESS_PATHS: readonly string[] = [
+  'server/auth/guard.ts',
+  'server/auth/policy.ts',
+  'server/auth/routes.ts',
+  'server/auth/tables.ts',
+  'src/auth/Gate.tsx',
+];
+
 export const pascalCase = (value: string): string =>
   value
     .split(/[_\-\s]+/u)
@@ -48,6 +57,10 @@ export const constraintNames = {
   check: (plural: string, field: string): string => `${plural}_${field}_ck`,
   orderedCheck: (plural: string, id: string): string => `${plural}_${id}_ck`,
   index: (plural: string, field: string): string => `${plural}_${field}_idx`,
+  /** With an access contract. The endings differ from the ones above, so no field name can clash. */
+  organizationRow: (plural: string): string => `${plural}_org_row`,
+  organization: (plural: string): string => `${plural}_org_ref`,
+  creator: (plural: string): string => `${plural}_creator_ref`,
 };
 
 /** The package name: a lowercase, npm-safe slug derived from the project id. */

@@ -29,7 +29,13 @@ const everything: LifecycleApp = {
           seed: [{ name: "O'Neil" }, { name: 'Second', active: false }],
           fields: [
             { name: 'name', label: 'Name', type: 'text', required: true, unique: true },
-            { name: 'active', label: 'Active', type: 'boolean', required: true, defaultValue: true },
+            {
+              name: 'active',
+              label: 'Active',
+              type: 'boolean',
+              required: true,
+              defaultValue: true,
+            },
           ],
         },
         {

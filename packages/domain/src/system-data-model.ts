@@ -1,3 +1,6 @@
+import type { SystemAccess } from './system-access';
+import { accessProblem } from './system-access';
+
 /**
  * The executable half of a System architecture.
  *
@@ -102,6 +105,8 @@ export interface SystemEntity {
 
 export interface SystemDataModel {
   readonly entities: readonly SystemEntity[];
+  /** Sign-in, roles and separate organizations. Without it the app is open to anyone who can reach it. */
+  readonly access?: SystemAccess;
 }
 
 export interface DataModelFailure {
@@ -685,7 +690,7 @@ const requiredCycle = (entities: readonly Record<string, unknown>[]): string | n
 export const parseSystemDataModel = (value: unknown): DataModelResult => {
   if (!record(value))
     return bad('dataModel', 'dataModel must be an object with an "entities" array.');
-  const shape = keysCheck(value, ['entities'], [], 'dataModel');
+  const shape = keysCheck(value, ['entities'], ['access'], 'dataModel');
   if (shape) return shape;
   const entities = value.entities;
   if (!Array.isArray(entities) || entities.length > DATA_MODEL_LIMITS.maxEntities)
@@ -885,6 +890,10 @@ export const parseSystemDataModel = (value: unknown): DataModelResult => {
         }
       }
     }
+  }
+  if (value.access !== undefined) {
+    const problem = accessProblem(value.access, entities as unknown as SystemEntity[]);
+    if (problem) return problem;
   }
   return { ok: true, value: value as unknown as SystemDataModel };
 };

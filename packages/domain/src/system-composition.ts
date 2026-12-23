@@ -17,6 +17,7 @@ import {
   type SystemStateModel,
   SYSTEM_COMPONENT_KINDS,
 } from './system';
+import type { SystemAccess } from './system-access';
 import { parseSystemDataModel, type SystemDataModel, type SystemEntity } from './system-data-model';
 
 /**
@@ -50,8 +51,13 @@ export interface SystemArchitectureDraft {
 export type DraftDataEntity = Omit<SystemEntity, 'brainstormRefs'> & {
   readonly traceIds?: readonly string[];
 };
+export type DraftAccess = Omit<SystemAccess, 'brainstormRefs'> & {
+  readonly traceIds?: readonly string[];
+};
 export interface DraftDataModel {
   readonly entities: readonly DraftDataEntity[];
+  /** Sign-in, roles and separate organizations. */
+  readonly access?: DraftAccess;
 }
 
 interface DraftBase {
@@ -603,7 +609,25 @@ const composeDataModel = (
       );
     entities.push({ ...rest, brainstormRefs: [...(traceIds ?? [])] } as SystemEntity);
   }
-  const parsed = parseSystemDataModel({ entities });
+  let access: SystemAccess | undefined;
+  if (draft.access !== undefined) {
+    if (draft.access === null || typeof draft.access !== 'object')
+      return fail('INVALID_SYSTEM_OPERATION', 'dataModel.access must be an object.');
+    const { traceIds, ...rest } = draft.access;
+    if (traceIds !== undefined && !Array.isArray(traceIds))
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        'dataModel.access.traceIds must be a list of decision ids.',
+      );
+    const unknown = (traceIds ?? []).filter((id) => !acceptedIds.has(id));
+    if (unknown.length > 0)
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        `The access rules trace decisions that the accepted Brainstorm Snapshot does not contain: ${unknown.join(', ')}.`,
+      );
+    access = { ...rest, brainstormRefs: [...(traceIds ?? [])] };
+  }
+  const parsed = parseSystemDataModel({ entities, ...(access === undefined ? {} : { access }) });
   if (!parsed.ok)
     return fail('INVALID_SYSTEM_OPERATION', `dataModel ${parsed.path}: ${parsed.message}`);
   return { ok: true, value: parsed.value };

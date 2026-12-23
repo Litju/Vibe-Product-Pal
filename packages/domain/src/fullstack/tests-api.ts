@@ -6,11 +6,21 @@ import type {
   SystemEntity,
 } from '../system-data-model';
 
+import { authTestLines, isAuthKind } from './access-tests';
+
 const lit = (value: unknown): string => JSON.stringify(value);
 
 const HEADER = [
   "import { describe, expect, it } from 'vitest';",
   "import { buildBody, call, disposeTestApp, expectRowMatches, makeRow, openTestApp, restartTestApp } from './helpers.ts';",
+  '',
+].join('\n');
+
+const ACCESS_HEADER = [
+  "import { sql } from 'drizzle-orm';",
+  "import { describe, expect, it } from 'vitest';",
+  "import { createApp } from '../server/app.ts';",
+  "import { addMember, bodyFor, buildBody, call, disposeTestApp, expectRowMatches, makeRow, makeRowAs, openTestApp, PASSWORD, ROLES, signIn, signUp, visitor } from './helpers.ts';",
   '',
 ].join('\n');
 
@@ -60,7 +70,7 @@ const invariantFieldNames = (entity: SystemEntity): Set<string> => {
 const UPDATABLE = ['text', 'integer', 'number', 'boolean', 'date', 'datetime'];
 
 /** A field an update test may change without tripping an invariant. */
-const mutableFieldOf = (entity: SystemEntity): EntityField | undefined => {
+export const mutableFieldOf = (entity: SystemEntity): EntityField | undefined => {
   const reserved = invariantFieldNames(entity);
   const typed = entity.fields.filter((field) => UPDATABLE.includes(field.type));
   const free = (field: EntityField): boolean => !reserved.has(field.name);
@@ -73,7 +83,7 @@ const mutableFieldOf = (entity: SystemEntity): EntityField | undefined => {
   );
 };
 
-const updateValue = (field: EntityField): unknown => {
+export const updateValue = (field: EntityField): unknown => {
   switch (field.type) {
     case 'text':
       return 'Updated value'.slice(0, field.maxLength ?? 60);
@@ -537,7 +547,8 @@ const bodyFor = (
 
 export const predicateTest = (model: SystemDataModel, predicate: AcceptancePredicate): string => {
   const title = lit('[' + predicate.id + '] ' + predicate.statement);
-  const resolved = bodyFor(model, predicate);
+  const auth = isAuthKind(predicate.kind) ? authTestLines(model, predicate) : null;
+  const resolved = auth === null ? bodyFor(model, predicate) : { lines: [...auth] };
   const body =
     'error' in resolved ? ['throw new Error(' + lit(resolved.error) + ');'] : resolved.lines;
   return [
@@ -574,18 +585,22 @@ const baseline = (model: SystemDataModel): string => {
   ].join('\n');
 };
 
-const suite = (name: string, blocks: readonly string[]): string =>
-  [HEADER, 'describe(' + lit(name) + ', () => {', ...blocks, '});', ''].join('\n');
+const suite = (name: string, blocks: readonly string[], header = HEADER): string =>
+  [header, 'describe(' + lit(name) + ', () => {', ...blocks, '});', ''].join('\n');
 
 /** One file, so the suite starts one database for all of these and copies it for each test. */
 export const apiTestSource = (spec: ImplementationSpecV1): string => {
   const predicates = spec.predicates.filter(
     (predicate) => predicate.kind !== 'persistence-restart' && !predicate.kind.startsWith('ui-'),
   );
-  return suite('generated API contract', [
-    baseline(spec.dataModel),
-    ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
-  ]);
+  return suite(
+    'generated API contract',
+    [
+      baseline(spec.dataModel),
+      ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
+    ],
+    spec.dataModel.access === undefined ? HEADER : ACCESS_HEADER,
+  );
 };
 
 export const persistenceTestSource = (spec: ImplementationSpecV1): string => {

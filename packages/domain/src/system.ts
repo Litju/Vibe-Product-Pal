@@ -606,6 +606,7 @@ const validateIntegrity = (
   for (const collection of SYSTEM_COLLECTIONS)
     for (const element of payload[collection]) traced.push(element);
   for (const entity of payload.dataModel?.entities ?? []) traced.push(entity);
+  if (payload.dataModel?.access !== undefined) traced.push(payload.dataModel.access);
   for (const item of traced)
     for (const reference of item.brainstormRefs)
       if (!brainstormIds.has(reference))

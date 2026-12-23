@@ -69,6 +69,7 @@ const UI_KINDS: readonly AcceptancePredicateKind[] = [
   'ui-screen',
   'ui-navigation',
   'ui-form-submit',
+  'ui-auth',
 ];
 
 /** Which generated test file a predicate's tests must live in. */

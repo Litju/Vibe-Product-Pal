@@ -4,6 +4,7 @@ import type {
   SystemDataModel,
   SystemEntity,
 } from '../system-data-model';
+import { accessTablesSql } from './access-server';
 import { constraintNames, jsLiteral, jsString, quoteIdent, sqlString } from './naming';
 
 /** The migration file name; the journal and the migrator refer to it by tag. */
@@ -67,13 +68,24 @@ const fieldChecks = (field: EntityField): string[] => {
 const orderedCheck = (invariant: Extract<EntityInvariant, { kind: 'ordered' }>): string =>
   quoteIdent(invariant.left) + ' < ' + quoteIdent(invariant.right);
 
-const createTable = (entity: SystemEntity): string => {
+/** With an access contract every row belongs to one organization, and the database holds it to that. */
+const organizationColumns = (plural: string): string[] => [
+  '"organization_id" integer NOT NULL CONSTRAINT ' +
+    quoteIdent(constraintNames.organization(plural)) +
+    ' REFERENCES "organizations" ("id") ON DELETE CASCADE',
+  '"created_by" integer NOT NULL CONSTRAINT ' +
+    quoteIdent(constraintNames.creator(plural)) +
+    ' REFERENCES "users" ("id")',
+];
+
+const createTable = (entity: SystemEntity, scoped: boolean): string => {
   const lines: string[] = ['"id" integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY'];
+  if (scoped) lines.push(...organizationColumns(entity.plural));
   for (const field of entity.fields) {
     const parts = [quoteIdent(field.name), SQL_TYPES[field.type]];
     if (field.required) parts.push('NOT NULL');
     if (field.defaultValue !== undefined) parts.push('DEFAULT ' + sqlLiteral(field.defaultValue));
-    if (field.unique)
+    if (field.unique && !scoped)
       parts.push(
         'CONSTRAINT ' + quoteIdent(constraintNames.unique(entity.plural, field.name)) + ' UNIQUE',
       );
@@ -81,6 +93,23 @@ const createTable = (entity: SystemEntity): string => {
   }
   lines.push('"created_at" timestamp with time zone DEFAULT now() NOT NULL');
   lines.push('"updated_at" timestamp with time zone DEFAULT now() NOT NULL');
+  if (scoped) {
+    // The target of every reference to this table, so a row can only name one of its own organization.
+    lines.push(
+      'CONSTRAINT ' +
+        quoteIdent(constraintNames.organizationRow(entity.plural)) +
+        ' UNIQUE ("organization_id", "id")',
+    );
+    for (const field of entity.fields)
+      if (field.unique)
+        lines.push(
+          'CONSTRAINT ' +
+            quoteIdent(constraintNames.unique(entity.plural, field.name)) +
+            ' UNIQUE ("organization_id", ' +
+            quoteIdent(field.name) +
+            ')',
+        );
+  }
   for (const field of entity.fields) {
     const checks = fieldChecks(field);
     if (checks.length > 0)
@@ -98,7 +127,7 @@ const createTable = (entity: SystemEntity): string => {
         'CONSTRAINT ' +
           quoteIdent(constraintNames.uniqueTogether(entity.plural, invariant.id)) +
           ' UNIQUE (' +
-          invariant.fields.map(quoteIdent).join(', ') +
+          [...(scoped ? ['organization_id'] : []), ...invariant.fields].map(quoteIdent).join(', ') +
           ')',
       );
     if (invariant.kind === 'ordered')
@@ -115,9 +144,10 @@ const createTable = (entity: SystemEntity): string => {
 
 /** The first migration. Statements are separated by Drizzle's breakpoint marker, which the migrator splits on. */
 export const migrationSql = (model: SystemDataModel): string => {
-  const statements: string[] = [];
+  const scoped = model.access !== undefined;
+  const statements: string[] = model.access === undefined ? [] : [...accessTablesSql(model.access)];
   const ordered = dependencyOrder(model.entities);
-  for (const entity of ordered) statements.push(createTable(entity));
+  for (const entity of ordered) statements.push(createTable(entity, scoped));
   for (const entity of ordered) {
     for (const field of entity.fields) {
       if (field.type !== 'reference' || field.references === undefined) continue;
@@ -130,10 +160,12 @@ export const migrationSql = (model: SystemDataModel): string => {
           ' ADD CONSTRAINT ' +
           quoteIdent(constraintNames.foreignKey(entity.plural, field.name)) +
           ' FOREIGN KEY (' +
+          (scoped ? '"organization_id", ' : '') +
           quoteIdent(field.name) +
           ') REFERENCES ' +
           quoteIdent(target.plural) +
           ' (' +
+          (scoped ? '"organization_id", ' : '') +
           quoteIdent('id') +
           ') ON DELETE ' +
           action,
@@ -201,7 +233,7 @@ const constraintMessageMap = (model: SystemDataModel): Record<string, string> =>
     ),
   );
 
-const columnExpression = (field: EntityField, plural: string): string => {
+const columnExpression = (field: EntityField, plural: string, scoped: boolean): string => {
   const name = jsString(field.name);
   let base: string;
   switch (field.type) {
@@ -227,13 +259,14 @@ const columnExpression = (field: EntityField, plural: string): string => {
       break;
   }
   if (field.required) base += '.notNull()';
-  if (field.unique) base += '.unique(' + jsString(constraintNames.unique(plural, field.name)) + ')';
+  if (field.unique && !scoped)
+    base += '.unique(' + jsString(constraintNames.unique(plural, field.name)) + ')';
   return base;
 };
 
-const tableFor = (entity: SystemEntity): string => {
+const tableFor = (entity: SystemEntity, scoped: boolean): string => {
   const columns = entity.fields.map(
-    (field) => '    ' + field.name + ': ' + columnExpression(field, entity.plural),
+    (field) => '    ' + field.name + ': ' + columnExpression(field, entity.plural, scoped),
   );
   columns.push(
     "    created_at: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow()",
@@ -241,15 +274,38 @@ const tableFor = (entity: SystemEntity): string => {
   columns.push(
     "    updated_at: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow()",
   );
+  if (scoped)
+    columns.unshift(
+      "    organization_id: integer('organization_id').notNull()",
+      "    created_by: integer('created_by').notNull()",
+    );
   columns.unshift("    id: integer('id').primaryKey().generatedAlwaysAsIdentity()");
   const extras: string[] = [];
+  if (scoped) {
+    extras.push(
+      'unique(' +
+        jsString(constraintNames.organizationRow(entity.plural)) +
+        ').on(table.organization_id, table.id)',
+    );
+    for (const field of entity.fields)
+      if (field.unique)
+        extras.push(
+          'unique(' +
+            jsString(constraintNames.unique(entity.plural, field.name)) +
+            ').on(table.organization_id, table.' +
+            field.name +
+            ')',
+        );
+  }
   for (const invariant of entity.invariants)
     if (invariant.kind === 'unique-together')
       extras.push(
         'unique(' +
           jsString(constraintNames.uniqueTogether(entity.plural, invariant.id)) +
           ').on(' +
-          invariant.fields.map((name) => 'table.' + name).join(', ') +
+          [...(scoped ? ['organization_id'] : []), ...invariant.fields]
+            .map((name) => 'table.' + name)
+            .join(', ') +
           ')',
       );
   for (const field of entity.fields)
@@ -288,7 +344,7 @@ export const schemaTs = (model: SystemDataModel): string => {
     'timestamp',
     'unique',
   ];
-  const tables = model.entities.map(tableFor);
+  const tables = model.entities.map((entity) => tableFor(entity, model.access !== undefined));
   const names = model.entities.map((entity) => entity.plural + 'Table');
   const map = constraintFieldMap(model);
   const body = [
