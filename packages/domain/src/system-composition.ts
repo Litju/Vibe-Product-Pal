@@ -18,7 +18,12 @@ import {
   SYSTEM_COMPONENT_KINDS,
 } from './system';
 import type { SystemAccess } from './system-access';
-import { parseSystemDataModel, type SystemDataModel, type SystemEntity } from './system-data-model';
+import {
+  enforcementTargets,
+  parseSystemDataModel,
+  type SystemDataModel,
+  type SystemEntity,
+} from './system-data-model';
 
 /**
  * A proposed architecture, as authored by Product Pal.
@@ -104,7 +109,11 @@ export interface DraftFlow extends DraftBase {
   readonly flowType: string;
   readonly steps: readonly DraftFlowStep[];
 }
-export interface DraftRule extends DraftBase {
+/** `enforcedBy` names what makes the server keep it: `entity.rule_id` from the data model, or `access`. */
+interface DraftEnforceable extends DraftBase {
+  readonly enforcedBy?: readonly string[];
+}
+export interface DraftRule extends DraftEnforceable {
   readonly condition: string;
   readonly effect: string;
   readonly appliesTo?: readonly DraftEndpoint[];
@@ -125,11 +134,11 @@ export interface DraftStateModel extends DraftBase {
   readonly initialState: string;
   readonly transitions?: readonly DraftTransition[];
 }
-export interface DraftConstraint extends DraftBase {
+export interface DraftConstraint extends DraftEnforceable {
   readonly description: string;
   readonly appliesTo?: readonly DraftEndpoint[];
 }
-export interface DraftFailureMode extends DraftBase {
+export interface DraftFailureMode extends DraftEnforceable {
   readonly description: string;
   readonly affectedComponents?: readonly string[];
   readonly mitigations?: readonly string[];
@@ -428,6 +437,7 @@ export const composeSystemArchitecture = (
       effect: entry.effect,
       appliesTo,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     } satisfies SystemRule);
   }
 
@@ -510,6 +520,7 @@ export const composeSystemArchitecture = (
       description: entry.description,
       appliesTo,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     });
   }
 
@@ -534,6 +545,7 @@ export const composeSystemArchitecture = (
       mitigations: (entry.mitigations ?? []).filter(text),
       detection: entry.detection,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     });
   }
 
@@ -561,6 +573,23 @@ export const composeSystemArchitecture = (
   void _staleParts;
   const model = composeDataModel(draft.dataModel, acceptedIds);
   if (!model.ok) return model;
+  const targets = enforcementTargets(model.value ?? { entities: [] });
+  const claims = [
+    ...(draft.rules ?? []),
+    ...(draft.constraints ?? []),
+    ...(draft.failureModes ?? []),
+  ];
+  for (const { name, enforcedBy } of claims) {
+    if (enforcedBy === undefined) continue;
+    const missing = Array.isArray(enforcedBy)
+      ? enforcedBy.filter((target) => !targets.includes(target))
+      : ['(not a list)'];
+    if (missing.length > 0)
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        `"${name}" says it is enforced by ${missing.join(', ')}, which this data model does not have. Add that invariant, or leave enforcedBy out so that the rule is reported as not enforced. There is: ${targets.join(', ') || 'nothing yet'}.`,
+      );
+  }
 
   return parseSystemPayload(
     {
@@ -580,6 +609,9 @@ export const composeSystemArchitecture = (
     projectId,
   );
 };
+
+const enforcement = ({ enforcedBy }: DraftEnforceable): Pick<DraftEnforceable, 'enforcedBy'> =>
+  enforcedBy === undefined || enforcedBy.length === 0 ? {} : { enforcedBy };
 
 const composeDataModel = (
   draft: DraftDataModel | undefined,

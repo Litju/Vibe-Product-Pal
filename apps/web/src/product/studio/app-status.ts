@@ -217,12 +217,37 @@ export const describeRule = (
             ' to ' +
             fieldLabel(invariant.end) +
             ' may not overlap.'
-          : fieldLabel(invariant.field) +
-            ' moves only along these steps: ' +
-            invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
-            '. A new one starts as ' +
-            invariant.initial +
-            '.';
+          : invariant.kind === 'required-when'
+            ? fieldLabel(invariant.field) +
+              ' is needed once ' +
+              fieldLabel(invariant.when.field) +
+              ' is ' +
+              invariant.when.values.join(' or ') +
+              '.'
+            : invariant.kind === 'locked-when'
+              ? 'Once ' +
+                fieldLabel(invariant.when.field) +
+                ' is ' +
+                invariant.when.values.join(' or ') +
+                ', nothing else may change and the ' +
+                entityLabel +
+                ' cannot be deleted.'
+              : invariant.kind === 'limit'
+                ? 'At most ' +
+                  invariant.max +
+                  ' ' +
+                  entityLabel +
+                  ' rows for the same ' +
+                  invariant.scope.map(fieldLabel).join(' and ') +
+                  (invariant.ignoreWhen === undefined
+                    ? '.'
+                    : ', not counting ' + invariant.ignoreWhen.values.join(' or ') + '.')
+                : fieldLabel(invariant.field) +
+                  ' moves only along these steps: ' +
+                  invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
+                  '. A new one starts as ' +
+                  invariant.initial +
+                  '.';
   return summary + ' Rule message: "' + invariant.message + '"';
 };
 

@@ -9,7 +9,7 @@
  */
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { counter, Sampler } from './api-checks.mjs';
+import { counter, Sampler, stateChange } from './api-checks.mjs';
 
 const PASSWORD = 'qualifier long passphrase';
 const JSON_TYPE = 'application/json';
@@ -812,7 +812,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
               // Rows that never change get the value when they are added, or not at all.
               const body = {
                 ...(await bodyFor(entity, role, person)),
-                [guard.field]: guard.values[0],
+                ...stateChange(entity, guard.field, guard.values[0]),
               };
               const reply = await person.browser.send('POST', path, { body });
               const wanted = guard.roles.includes(role) ? 201 : 403;
@@ -825,7 +825,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
               : await adminRows.ensure(entity.name);
             const one = `${path}/${row.id}`;
             const set = (browser, value) =>
-              browser.send('PATCH', one, { body: { [guard.field]: value } });
+              browser.send('PATCH', one, { body: stateChange(entity, guard.field, value) });
             for (const value of way.slice(1, -1)) must(await set(admin, value), 200, 'preparing');
             const last = way.at(-1);
             const reply = await set(person.browser, last);

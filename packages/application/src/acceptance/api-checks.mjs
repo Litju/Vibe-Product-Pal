@@ -82,9 +82,60 @@ const involvedFields = (entity) => {
     for (const key of ['left', 'right', 'start', 'end', 'field'])
       if (invariant[key]) names.add(invariant[key]);
     if (invariant.scope) invariant.scope.forEach((name) => names.add(name));
-    if (invariant.ignoreWhen) names.add(invariant.ignoreWhen.field);
+    for (const condition of [invariant.ignoreWhen, invariant.when])
+      if (condition) names.add(condition.field);
   }
   return names;
+};
+
+/** The fields a state needs next to it, worked out from the plan's own rules. */
+const neededWith = (entity, stateField, value) =>
+  Object.fromEntries(
+    (entity.invariants ?? [])
+      .filter(
+        (rule) =>
+          rule.kind === 'required-when' &&
+          rule.when.field === stateField &&
+          rule.when.values.includes(value),
+      )
+      .map((rule) => {
+        const field = entity.fields.find(({ name }) => name === rule.field);
+        const first = entity.invariants.some(
+          (other) => other.kind === 'ordered' && other.left === field.name,
+        );
+        const day = first ? '2002-02-02' : '2042-02-02';
+        const samples = {
+          text: 'Given by the evaluator'.slice(0, field.maxLength ?? 60),
+          boolean: true,
+          date: day,
+          datetime: `${day}T08:00:00.000Z`,
+          enum: field.values?.[0],
+          integer: field.max ?? field.min ?? 3,
+          number: field.max ?? field.min ?? 3,
+        };
+        return [field.name, samples[field.type]];
+      }),
+  );
+/** A change to a state, with whatever that state makes necessary. */
+export const stateChange = (entity, stateField, value) => ({
+  [stateField]: value,
+  ...neededWith(entity, stateField, value),
+});
+
+/** The states a row passes from a new one to the first of the wanted ones, that one included. */
+const statesTo = (entity, stateField, wanted) => {
+  const flow = (entity.invariants ?? []).find(
+    (rule) => rule.kind === 'transitions' && rule.field === stateField,
+  );
+  if (flow === undefined) return [wanted[0]];
+  const ways = [[flow.initial]];
+  for (const way of ways)
+    for (const { from, to } of flow.allowed) {
+      if (from !== way.at(-1) || way.includes(to)) continue;
+      if (wanted.includes(to)) return [...way.slice(1), to];
+      ways.push([...way, to]);
+    }
+  return failure(`the plan has no way from a new ${entity.name} to ${wanted.join(' or ')}`);
 };
 
 /** Builds valid bodies from field definitions, creating referenced parents first. */
@@ -427,28 +478,30 @@ export const runApiSteps = async ({
           );
           return;
         }
+        // A field no rule speaks of, tried in the order of how little can go wrong.
+        const samples = {
+          text: ({ maxLength }) => `Patched ${tag}`.slice(0, maxLength ?? 60),
+          integer: ({ min, max }) => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
+          number: ({ min, max }) => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
+          boolean: () => state().row[patchable.name] !== true,
+          date: () => '2033-03-03',
+          datetime: () => '2041-03-03T03:00:00.000Z',
+        };
+        const free = entity.fields.filter(
+          (field) => !field.unique && !involvedFields(entity).has(field.name),
+        );
         const patchable =
-          entity.fields.find(
-            (field) =>
-              field.type === 'text' && !field.unique && !involvedFields(entity).has(field.name),
-          ) ??
-          entity.fields.find(
-            (field) =>
-              (field.type === 'integer' || field.type === 'number') &&
-              !involvedFields(entity).has(field.name),
-          ) ??
-          entity.fields.find((field) => field.type === 'text');
+          Object.keys(samples)
+            .map((type) => free.find((field) => field.type === type))
+            .find(Boolean) ?? entity.fields.find((field) => field.type === 'text');
         c.check(patchable !== undefined, 'no patchable field');
-        const value =
-          patchable.type === 'text'
-            ? `Patched ${tag}`.slice(0, patchable.maxLength ?? 60)
-            : (patchable.min ?? 1) + 3;
+        const value = samples[patchable.type](patchable);
         const patch = { [patchable.name]: value };
         const reply = await client('PATCH', single(state().row.id), { body: patch });
         c.equal(reply.status, 200, 'patch status');
-        c.equal(reply.json[patchable.name], value, 'patch response');
+        c.check(sameValue(patchable, value, reply.json[patchable.name]), 'patch response');
         const read = await client('GET', single(state().row.id));
-        c.equal(read.json[patchable.name], value, 'patch did not persist');
+        c.check(sameValue(patchable, value, read.json[patchable.name]), 'patch did not persist');
         state().row = read.json;
       },
       [`${label}:create`],
@@ -624,7 +677,7 @@ export const runApiSteps = async ({
               );
               if (edge) {
                 const moved = await client('PATCH', single(row.id), {
-                  body: { [invariant.ignoreWhen.field]: edge.to },
+                  body: stateChange(entity, invariant.ignoreWhen.field, edge.to),
                 });
                 c.equal(moved.status, 200, 'moving the row out of the occupying state');
                 const retry = await client('POST', path, {
@@ -645,7 +698,7 @@ export const runApiSteps = async ({
             );
             if (edge) {
               const moved = await client('PATCH', single(fresh.id), {
-                body: { [invariant.field]: edge.to },
+                body: stateChange(entity, invariant.field, edge.to),
               });
               c.equal(moved.status, 200, `allowed transition ${edge.from} -> ${edge.to}`);
             }
@@ -662,7 +715,7 @@ export const runApiSteps = async ({
             );
             if (direct !== undefined) {
               const blocked = await client('PATCH', single(probeRow.id), {
-                body: { [invariant.field]: direct },
+                body: stateChange(entity, invariant.field, direct),
               });
               expectEnvelope(c, blocked, 409, 'CONFLICT');
               const read = await client('GET', single(probeRow.id));
@@ -686,7 +739,7 @@ export const runApiSteps = async ({
                     );
               c.check(later !== undefined, 'spec has no refused transition to probe');
               const blocked = await client('PATCH', single(fresh.id), {
-                body: { [invariant.field]: later },
+                body: stateChange(entity, invariant.field, later),
               });
               expectEnvelope(c, blocked, 409, 'CONFLICT');
               const read = await client('GET', single(fresh.id));
@@ -695,6 +748,65 @@ export const runApiSteps = async ({
                 reached,
                 'refused transition must not change the row',
               );
+            }
+          } else if (invariant.kind === 'required-when') {
+            const { field, when } = invariant;
+            const fresh = await sampler.ensure(entity.name, { [field]: null });
+            const way = statesTo(entity, when.field, when.values);
+            const move = (change) => client('PATCH', single(fresh.id), { body: change });
+            for (const value of way.slice(0, -1))
+              c.equal((await move(stateChange(entity, when.field, value))).status, 200, value);
+            const { [field]: given, ...without } = stateChange(entity, when.field, way.at(-1));
+            const bare = await move(without);
+            expectEnvelope(c, bare, 422, 'VALIDATION_FAILED');
+            c.check(typeof bare.json.error.fields?.[field] === 'string', `it must name ${field}`);
+            const before = await client('GET', single(fresh.id));
+            c.check(!when.values.includes(before.json[when.field]), 'a refused change was kept');
+            c.equal((await move({ ...without, [field]: given })).status, 200, `with ${field}`);
+            const emptied = await move({ [field]: null });
+            c.check([409, 422].includes(emptied.status), `emptying ${field}: ${emptied.status}`);
+            const after = await client('GET', single(fresh.id));
+            c.check(after.json[field] !== null, `${field} must still be filled in`);
+          } else if (invariant.kind === 'locked-when') {
+            const { when } = invariant;
+            const fresh = await sampler.ensure(entity.name);
+            for (const value of statesTo(entity, when.field, when.values)) {
+              const body = stateChange(entity, when.field, value);
+              const moved = await client('PATCH', single(fresh.id), { body });
+              c.equal(moved.status, 200, `moving to ${value}`);
+            }
+            const closed = (await client('GET', single(fresh.id))).json;
+            // Every field in turn, each with a value that would otherwise be fine.
+            const other = await sampler.body(entity);
+            for (const [name, value] of Object.entries(other)) {
+              if (name === when.field) continue;
+              const reply = await client('PATCH', single(fresh.id), { body: { [name]: value } });
+              expectEnvelope(c, reply, 409, 'CONFLICT');
+            }
+            if (allows('delete'))
+              expectEnvelope(c, await client('DELETE', single(fresh.id)), 409, 'CONFLICT');
+            c.equal((await client('GET', single(fresh.id))).json, closed, 'the closed row');
+          } else if (invariant.kind === 'limit') {
+            const { scope, max, ignoreWhen } = invariant;
+            const first = await sampler.ensure(entity.name);
+            const same = Object.fromEntries(scope.map((name) => [name, first[name]]));
+            for (let count = 1; count < max; count += 1) await sampler.ensure(entity.name, same);
+            const add = async () =>
+              client('POST', path, { body: await sampler.body(entity, same) });
+            expectEnvelope(c, await add(), 409, 'CONFLICT');
+            if (allows('update')) {
+              const apart = await sampler.ensure(entity.name);
+              const onto = await client('PATCH', single(apart.id), { body: same });
+              expectEnvelope(c, onto, 409, 'CONFLICT');
+            }
+            if (ignoreWhen && allows('update')) {
+              for (const value of statesTo(entity, ignoreWhen.field, ignoreWhen.values)) {
+                const body = stateChange(entity, ignoreWhen.field, value);
+                c.equal((await client('PATCH', single(first.id), { body })).status, 200, value);
+              }
+              const raced = await Promise.all([add(), add(), add()]);
+              const made = raced.filter(({ status }) => status === 201).length;
+              c.equal(made, 1, 'one place is free, so one of three at once may take it');
             }
           } else {
             c.check(false, `unknown invariant kind ${invariant.kind}`);

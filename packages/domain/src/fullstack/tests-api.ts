@@ -6,6 +6,7 @@ import type {
   SystemEntity,
 } from '../system-data-model';
 
+import { changeTo, wayTo } from '../rule-support';
 import { authTestLines, isAuthKind } from './access-tests';
 
 const lit = (value: unknown): string => JSON.stringify(value);
@@ -63,6 +64,12 @@ const invariantFieldNames = (entity: SystemEntity): Set<string> => {
       if (invariant.ignoreWhen) names.add(invariant.ignoreWhen.field);
     }
     if (invariant.kind === 'transitions') names.add(invariant.field);
+    if (invariant.kind === 'required-when') names.add(invariant.field).add(invariant.when.field);
+    if (invariant.kind === 'locked-when') names.add(invariant.when.field);
+    if (invariant.kind === 'limit') {
+      invariant.scope.forEach((name) => names.add(name));
+      if (invariant.ignoreWhen) names.add(invariant.ignoreWhen.field);
+    }
   }
   return names;
 };
@@ -282,9 +289,100 @@ const referenceField = (
   return lines;
 };
 
+/** Takes `row` along the allowed way to a value, up to but not including the last step. */
+const stepsBefore = (entity: SystemEntity, field: string, way: readonly string[]): string[] =>
+  way
+    .slice(0, -1)
+    .map(
+      (value) =>
+        `expect((await call(ctx, 'PATCH', ${base(entity)} + '/' + row.id, ${lit(changeTo(entity, field, value))})).status).toBe(200);`,
+    );
+
+/** The body that sets a state, written out in full only when a rule needs more fields with it. */
+const stateLiteral = (entity: SystemEntity, field: string, value: string): string => {
+  const change = changeTo(entity, field, value);
+  return Object.keys(change).length > 1
+    ? lit(change)
+    : '{ [' + lit(field) + ']: ' + lit(value) + ' }';
+};
+
+const lockedAt = (entity: SystemEntity, field: string, value: string): boolean =>
+  entity.invariants.some(
+    (rule) =>
+      rule.kind === 'locked-when' && rule.when.field === field && rule.when.values.includes(value),
+  );
+
 const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): string[] => {
   const name = lit(entity.name);
   switch (invariant.kind) {
+    case 'required-when': {
+      const { field, when } = invariant;
+      const way = wayTo(entity, when.field, when.values)!;
+      const one = `${base(entity)} + '/' + row.id`;
+      return [
+        `const row = await makeRow(ctx, ${name}, { ${lit(field)}: null });`,
+        ...stepsBefore(entity, when.field, way),
+        `const without = await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!, field))});`,
+        'expect(without.status).toBe(422);',
+        `expect(without.body.error.fields[${lit(field)}]).toBe(${lit(invariant.message)});`,
+        `const complete = await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!))});`,
+        'expect(complete.status).toBe(200);',
+        `const emptied = await call(ctx, 'PATCH', ${one}, { ${lit(field)}: null });`,
+        // Another rule may have closed the row by now; either way the field stays filled in.
+        'expect([409, 422]).toContain(emptied.status);',
+        `expect((await call(ctx, 'GET', ${one})).body[${lit(field)}]).not.toBeNull();`,
+      ];
+    }
+    case 'locked-when': {
+      const { when } = invariant;
+      const way = wayTo(entity, when.field, when.values)!;
+      const one = `${base(entity)} + '/' + row.id`;
+      const free = mutableFieldOf(entity);
+      return [
+        `const row = await makeRow(ctx, ${name});`,
+        ...stepsBefore(entity, when.field, way),
+        `expect((await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!))})).status).toBe(200);`,
+        `const closed = (await call(ctx, 'GET', ${one})).body;`,
+        ...(free === undefined
+          ? []
+          : [
+              `const changed = await call(ctx, 'PATCH', ${one}, ${lit({ [free.name]: updateValue(free) })});`,
+              'expect(changed.status).toBe(409);',
+              `expect(changed.body.error.message).toBe(${lit(invariant.message)});`,
+            ]),
+        ...(entity.operations.includes('delete')
+          ? [`expect((await call(ctx, 'DELETE', ${one})).status).toBe(409);`]
+          : []),
+        `expect((await call(ctx, 'GET', ${one})).body).toEqual(closed);`,
+      ];
+    }
+    case 'limit': {
+      const { scope, max, ignoreWhen } = invariant;
+      const freeing =
+        ignoreWhen === undefined ? null : wayTo(entity, ignoreWhen.field, ignoreWhen.values);
+      return [
+        `const row = await makeRow(ctx, ${name});`,
+        'const same: Record<string, unknown> = {};',
+        `for (const key of ${lit(scope)}) same[key] = row[key];`,
+        `for (let count = 1; count < ${max}; count += 1) await makeRow(ctx, ${name}, same);`,
+        `const over = await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, same));`,
+        'expect(over.status).toBe(409);',
+        `expect(over.body.error.message).toBe(${lit(invariant.message)});`,
+        ...(entity.operations.includes('update')
+          ? [
+              `const apart = await makeRow(ctx, ${name});`,
+              `expect((await call(ctx, 'PATCH', ${base(entity)} + '/' + apart.id, same)).status).toBe(409);`,
+            ]
+          : []),
+        ...(freeing === null || !entity.operations.includes('update')
+          ? []
+          : [
+              ...stepsBefore(entity, ignoreWhen!.field, freeing),
+              `expect((await call(ctx, 'PATCH', ${base(entity)} + '/' + row.id, ${lit(changeTo(entity, ignoreWhen!.field, freeing.at(-1)!))})).status).toBe(200);`,
+              `expect((await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, same))).status).toBe(201);`,
+            ]),
+      ];
+    }
     case 'ordered':
       return [
         'const valid = await buildBody(ctx, ' + name + ');',
@@ -378,24 +476,25 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
           lines.push(
             "const freed = await call(ctx, 'PATCH', " +
               base(entity) +
-              " + '/' + first.id, { [" +
-              lit(invariant.ignoreWhen.field) +
-              ']: ' +
-              lit(freeing.to) +
-              ' });',
+              " + '/' + first.id, " +
+              stateLiteral(entity, invariant.ignoreWhen.field, freeing.to) +
+              ');',
             'expect(freed.status).toBe(200);',
             "const retry = await call(ctx, 'POST', " + base(entity) + ', clash);',
             'expect(retry.status).toBe(201);',
-            // The freed row takes no slot, so it can still be edited while another row holds it.
-            "const kept = await call(ctx, 'PATCH', " +
-              base(entity) +
-              " + '/' + first.id, { [" +
-              lit(invariant.start) +
-              ']: first[' +
-              lit(invariant.start) +
-              '] });',
-            'expect(kept.status).toBe(200);',
           );
+          if (!lockedAt(entity, invariant.ignoreWhen.field, freeing.to))
+            lines.push(
+              // The freed row takes no slot, so it can still be edited while another row holds it.
+              "const kept = await call(ctx, 'PATCH', " +
+                base(entity) +
+                " + '/' + first.id, { [" +
+                lit(invariant.start) +
+                ']: first[' +
+                lit(invariant.start) +
+                '] });',
+              'expect(kept.status).toBe(200);',
+            );
         }
       }
       return lines;
@@ -410,11 +509,9 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         lines.push(
           "const moved = await call(ctx, 'PATCH', " +
             base(entity) +
-            " + '/' + row.id, { [" +
-            lit(invariant.field) +
-            ']: ' +
-            lit(edge.to) +
-            ' });',
+            " + '/' + row.id, " +
+            stateLiteral(entity, invariant.field, edge.to) +
+            ');',
           'expect(moved.status).toBe(200);',
           'expect(moved.body[' + lit(invariant.field) + ']).toBe(' + lit(edge.to) + ');',
         );
@@ -432,11 +529,9 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
           'const fresh = await makeRow(ctx, ' + name + ');',
           "const blocked = await call(ctx, 'PATCH', " +
             base(entity) +
-            " + '/' + fresh.id, { [" +
-            lit(invariant.field) +
-            ']: ' +
-            lit(direct) +
-            ' });',
+            " + '/' + fresh.id, " +
+            stateLiteral(entity, invariant.field, direct) +
+            ');',
           'expect(blocked.status).toBe(409);',
           "expect(blocked.body.error.code).toBe('CONFLICT');",
           "const unchanged = await call(ctx, 'GET', " + base(entity) + " + '/' + fresh.id);",
@@ -469,11 +564,9 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
       lines.push(
         "const refused = await call(ctx, 'PATCH', " +
           base(entity) +
-          " + '/' + row.id, { [" +
-          lit(invariant.field) +
-          ']: ' +
-          lit(later) +
-          ' });',
+          " + '/' + row.id, " +
+          stateLiteral(entity, invariant.field, later) +
+          ');',
         'expect(refused.status).toBe(409);',
         "expect(refused.body.error.code).toBe('CONFLICT');",
         "const stays = await call(ctx, 'GET', " + base(entity) + " + '/' + row.id);",

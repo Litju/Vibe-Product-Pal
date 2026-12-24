@@ -161,6 +161,17 @@ const guardProblem = (
       `${path}.values`,
       `"${start}" is the value a new row starts at, so it cannot be kept for some roles.`,
     );
+  const locked = entity.invariants.find(
+    (rule) =>
+      rule.kind === 'locked-when' &&
+      rule.when.field === field.name &&
+      rule.when.values.some((value) => (guard.values as string[]).includes(value)),
+  );
+  if (locked !== undefined)
+    return bad(
+      `${path}.values`,
+      `"${locked.id}" already stops everyone from changing such a row, and this guard would let some roles do it. Keep one of the two for that value.`,
+    );
   return null;
 };
 

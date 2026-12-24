@@ -58,7 +58,42 @@ const entityField = z.object({
     .describe('The value used when a create omits this field. Not allowed on reference fields.'),
 });
 
+const enumCondition = z.object({
+  field: identifier.describe('An enum field with a transitions rule or a defaultValue.'),
+  values: z.array(z.string().min(1)).min(1),
+});
+
 const entityInvariant = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('required-when'),
+    id: identifier,
+    message: boundedText,
+    field: identifier.describe('An optional field, for example the reason of a rejection.'),
+    when: enumCondition.describe('It must be filled in while the enum holds one of these.'),
+  }),
+  z.object({
+    kind: z.literal('locked-when'),
+    id: identifier,
+    message: boundedText,
+    when: enumCondition.describe(
+      'While the enum holds one of these, nothing else changes and nobody deletes the row, for example a returned loan.',
+    ),
+  }),
+  z.object({
+    kind: z.literal('limit'),
+    id: identifier,
+    message: boundedText,
+    max: z.number().int().min(1).max(20),
+    scope: z
+      .array(identifier)
+      .min(1)
+      .describe(
+        'Rows are counted for each of these, for example the member. One must be a required reference.',
+      ),
+    ignoreWhen: enumCondition
+      .optional()
+      .describe('Rows that do not count, for example returned loans.'),
+  }),
   z.object({
     kind: z.literal('unique-together'),
     id: identifier,
@@ -108,6 +143,14 @@ const entityInvariant = z.discriminatedUnion('kind', [
       .describe('The only moves an update may make.'),
   }),
 ]);
+
+const enforcedBy = z
+  .array(z.string().min(1))
+  .max(12)
+  .optional()
+  .describe(
+    'What makes the server keep this: invariants of dataModel as "entity.invariant_id", for example "loan.one_at_a_time", or "access". Leave it out when nothing does; the person is then told that it is not enforced.',
+  );
 
 const dataModelEntity = z.object({
   name: identifier.describe('Singular snake_case entity name, for example booking.'),
@@ -289,6 +332,7 @@ export default defineTool({
           condition: boundedText,
           effect: boundedText,
           appliesTo: z.array(endpoint).max(24).optional(),
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -332,6 +376,7 @@ export default defineTool({
           name,
           description: boundedText,
           appliesTo: z.array(endpoint).max(24).optional(),
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -345,6 +390,7 @@ export default defineTool({
           affectedComponents: z.array(name).max(24).optional(),
           mitigations: z.array(boundedText).max(16).optional(),
           detection: boundedText,
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -356,7 +402,7 @@ export default defineTool({
           .array(dataModelEntity)
           .max(16)
           .describe(
-            'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
+            'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys, required-when for a field a status needs, locked-when for closed records, limit for at most N per something). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
           ),
         access: dataModelAccess
           .optional()

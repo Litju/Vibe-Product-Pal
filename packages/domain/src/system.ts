@@ -112,7 +112,13 @@ export interface SystemFlow extends TracedElement {
   readonly steps: readonly SystemFlowStep[];
 }
 
-export interface SystemRule extends TracedElement {
+/** Prose that something generated can enforce. */
+export interface EnforceableElement extends TracedElement {
+  /** Rules of the data model, as `entity.rule_id`, or `access`. Without it this stays prose. */
+  readonly enforcedBy?: readonly string[];
+}
+
+export interface SystemRule extends EnforceableElement {
   readonly condition: string;
   readonly effect: string;
   readonly appliesTo: readonly SystemReference[];
@@ -139,12 +145,12 @@ export interface SystemStateModel extends TracedElement {
   readonly transitions: readonly SystemStateTransition[];
 }
 
-export interface SystemConstraint extends TracedElement {
+export interface SystemConstraint extends EnforceableElement {
   readonly description: string;
   readonly appliesTo: readonly SystemReference[];
 }
 
-export interface SystemFailureMode extends TracedElement {
+export interface SystemFailureMode extends EnforceableElement {
   readonly description: string;
   readonly affectedComponentRefs: readonly SystemReference[];
   readonly mitigations: readonly string[];
@@ -445,9 +451,12 @@ const isFlow = (value: unknown): value is SystemFlow =>
   value.steps.length > 0 &&
   value.steps.every(isFlowStep) &&
   new Set(value.steps.map((step) => step.id)).size === value.steps.length;
+const isEnforceable = (value: Record<string, unknown>, required: readonly string[]): boolean =>
+  tracedOptional(value, required, ['enforcedBy']) &&
+  (value.enforcedBy === undefined || stringArray(value.enforcedBy));
 const isRule = (value: unknown): value is SystemRule =>
   record(value) &&
-  traced(value, ['condition', 'effect', 'appliesTo']) &&
+  isEnforceable(value, ['condition', 'effect', 'appliesTo']) &&
   text(value.condition) &&
   text(value.effect) &&
   refs(value.appliesTo);
@@ -479,12 +488,12 @@ const isStateModel = (value: unknown): value is SystemStateModel =>
   new Set(value.transitions.map((transition) => transition.id)).size === value.transitions.length;
 const isConstraint = (value: unknown): value is SystemConstraint =>
   record(value) &&
-  traced(value, ['description', 'appliesTo']) &&
+  isEnforceable(value, ['description', 'appliesTo']) &&
   text(value.description) &&
   refs(value.appliesTo);
 const isFailureMode = (value: unknown): value is SystemFailureMode =>
   record(value) &&
-  traced(value, ['description', 'affectedComponentRefs', 'mitigations', 'detection']) &&
+  isEnforceable(value, ['description', 'affectedComponentRefs', 'mitigations', 'detection']) &&
   text(value.description) &&
   refs(value.affectedComponentRefs) &&
   stringArray(value.mitigations) &&

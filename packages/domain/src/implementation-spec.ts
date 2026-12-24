@@ -2,6 +2,7 @@ import type { DesignSceneArtifactV1 } from './design-scene';
 import { sha256CanonicalJson } from './artifacts';
 import {
   parseSystemDataModel,
+  enforcementTargets,
   type EntityOperation,
   type SystemDataModel,
   type SystemEntity,
@@ -86,7 +87,14 @@ export interface AcceptancePredicate {
 
 export interface ImplementationTrace {
   readonly sourceId: string;
-  readonly sourceKind: 'requirement' | 'component' | 'entity' | 'endpoint' | 'invariant' | 'screen';
+  readonly sourceKind:
+    | 'requirement'
+    | 'component'
+    | 'entity'
+    | 'endpoint'
+    | 'invariant'
+    | 'rule'
+    | 'screen';
   readonly paths: readonly string[];
 }
 
@@ -527,6 +535,29 @@ export const deriveImplementationSpec = (
     if (paths !== null) traces.push({ sourceId: component.id, sourceKind: 'component', paths });
   }
 
+  for (const element of [...system.rules, ...system.constraints, ...system.failureModes]) {
+    const targets = (element.enforcedBy ?? []).filter((target) =>
+      enforcementTargets(model).includes(target),
+    );
+    if (hasServer && targets.length > 0)
+      traces.push({
+        sourceId: element.id,
+        sourceKind: 'rule',
+        paths: [
+          ...new Set(
+            targets.flatMap((target) =>
+              target === 'access'
+                ? [...ACCESS_PATHS]
+                : model.entities
+                    .filter(({ name }) => name === target.split('.')[0])
+                    .flatMap((entity) => entityPaths(entity))
+                    .filter((path) => path.startsWith('server/routes/')),
+            ),
+          ),
+        ],
+      });
+  }
+
   const gaps: ImplementationGap[] = [];
   const gap = (source: ImplementationGap['source'], sourceId: string, reason: string) =>
     gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
@@ -576,19 +607,24 @@ export const deriveImplementationSpec = (
         ? `"${part.partName}" was designed for ${part.requirementId}, which is no longer in the first version.`
         : `"${part.partName}" was designed for an earlier version of ${part.requirementId}, and nobody has looked at it since.`,
     );
-  for (const rule of system.rules)
+  /** Whether something generated really enforces it: a rule of the data model, or access control. */
+  const enforced = ({ enforcedBy }: { readonly enforcedBy?: readonly string[] }) =>
+    hasServer &&
+    (enforcedBy ?? []).length > 0 &&
+    enforcedBy!.every((target) => enforcementTargets(model).includes(target));
+  for (const rule of system.rules.filter((item) => !enforced(item)))
     gap(
       'system',
       rule.id,
-      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced.`,
+      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced. Name the one that covers it, or add one.`,
     );
-  for (const constraint of system.constraints)
+  for (const constraint of system.constraints.filter((item) => !enforced(item)))
     gap(
       'system',
       constraint.id,
       `Constraint "${constraint.name}" is not enforced by generated code.`,
     );
-  for (const failure of system.failureModes)
+  for (const failure of system.failureModes.filter((item) => !enforced(item)))
     gap(
       'system',
       failure.id,

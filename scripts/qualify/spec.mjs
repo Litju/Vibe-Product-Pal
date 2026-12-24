@@ -19,7 +19,15 @@ const FIELD_TYPES = new Set([
   'enum',
   'reference',
 ]);
-const INVARIANT_KINDS = new Set(['unique-together', 'ordered', 'no-overlap', 'transitions']);
+const INVARIANT_KINDS = new Set([
+  'unique-together',
+  'ordered',
+  'no-overlap',
+  'transitions',
+  'required-when',
+  'locked-when',
+  'limit',
+]);
 const OPERATIONS = new Set(['list', 'read', 'create', 'update', 'delete']);
 const GAP_SOURCES = new Set(['requirement', 'system', 'design']);
 

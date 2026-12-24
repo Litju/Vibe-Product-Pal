@@ -81,6 +81,26 @@ merged row. `no-overlap` runs inside a transaction that first takes
 `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`, so it also holds on a real
 multi-connection PostgreSQL server.
 
+## Business rules
+
+A rule of the data model is enforced by the server on every create, update and delete, tested by the
+generated suite and checked from outside. These kinds exist:
+
+| Kind              | Holds                                                                             | Refused with |
+| ----------------- | --------------------------------------------------------------------------------- | ------------ |
+| `unique-together` | No two rows share these fields                                                    | 409          |
+| `ordered`         | `left` comes before `right`                                                       | 422          |
+| `no-overlap`      | Ranges with the same scope do not overlap                                         | 409          |
+| `transitions`     | An enum moves only along these steps                                              | 409          |
+| `required-when`   | An optional field is filled in while an enum holds one of these values            | 422          |
+| `locked-when`     | While an enum holds one of these values, nothing else changes, and no one deletes | 409          |
+| `limit`           | At most `max` rows with the same scope, counted under a table lock                | 409          |
+
+System rules, constraints and failure modes are prose. Each may name what enforces it in
+`enforcedBy`: rules of the data model as `entity.rule_id`, or `access`. A name the model does not
+have is refused. Prose that names nothing stays an `ImplementationGap`, so a person sees that it is
+not enforced.
+
 ## Generator entry points
 
 All live in `packages/domain/src/fullstack/`, are pure and deterministic, and

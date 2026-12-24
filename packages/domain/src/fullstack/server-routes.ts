@@ -85,6 +85,11 @@ const invariantFields = (entity: SystemEntity): string[] => {
       if (invariant.ignoreWhen !== undefined) names.add(invariant.ignoreWhen.field);
     }
     if (invariant.kind === 'transitions') names.add(invariant.field);
+    if (invariant.kind === 'required-when') names.add(invariant.field).add(invariant.when.field);
+    if (invariant.kind === 'limit') {
+      invariant.scope.forEach((name) => names.add(name));
+      if (invariant.ignoreWhen !== undefined) names.add(invariant.ignoreWhen.field);
+    }
   }
   names.delete('id');
   return [...names];
@@ -98,7 +103,42 @@ const ruleBlock = (
 ): string | null => {
   switch (invariant.kind) {
     case 'unique-together':
+    // Checked where the whole change is known: see lockedCheck.
+    case 'locked-when':
       return null;
+    case 'required-when': {
+      const { field, when, message } = invariant;
+      return [
+        `  if ((${jsLiteral(when.values)} as unknown[]).includes(merged.${when.field}) && (merged.${field} === null || merged.${field} === undefined))`,
+        `    throw new ApiError(422, "VALIDATION_FAILED", ${jsString(message)}, { ${field}: ${jsString(message)} });`,
+      ].join('\n');
+    }
+    case 'limit': {
+      const { scope, ignoreWhen: ignore, max } = invariant;
+      const message = jsString(invariant.message);
+      const same = (name: string) =>
+        `merged.${name} === null ? isNull(${table}.${name}) : eq(${table}.${name}, merged.${name})`;
+      const body = [
+        `await tx.execute(sql.raw(${jsString(`LOCK TABLE "${entity.plural}" IN SHARE ROW EXCLUSIVE MODE`)}));`,
+        'const counted: (SQL | undefined)[] = [',
+        ...(scoped ? [`  eq(${table}.organization_id, merged.organization_id),`] : []),
+        ...scope.map((name) => `  ${same(name)},`),
+        ...(ignore === undefined
+          ? []
+          : [
+              `  or(isNull(${table}.${ignore.field}), not(inArray(${table}.${ignore.field}, ${jsLiteral(ignore.values)}))),`,
+            ]),
+        '];',
+        `if (selfId !== null) counted.push(ne(${table}.id, selfId));`,
+        `const [others] = await tx.select({ total: count() }).from(${table}).where(and(...counted));`,
+        `if (Number(others?.total ?? 0) >= ${max}) throw new ApiError(409, "CONFLICT", ${message}, { ${scope[0]}: ${message} });`,
+      ];
+      const applies =
+        ignore === undefined
+          ? '  {'
+          : `  if (!(${jsLiteral(ignore.values)} as unknown[]).includes(merged.${ignore.field})) {`;
+      return [applies, ...body.map((line) => `    ${line}`), '  }'].join('\n');
+    }
     case 'ordered':
       return [
         '  if (merged.' +
@@ -336,7 +376,10 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     if (invariant.kind === 'transitions')
       defaultValues.set(invariant.field, jsString(invariant.initial));
   const defaults = [...defaultValues].map(([name, literal]) => name + ': ' + literal);
-  const hasRules = entity.invariants.some((invariant) => invariant.kind !== 'unique-together');
+  const hasRules = entity.invariants.some(
+    ({ kind }) => kind !== 'unique-together' && kind !== 'locked-when',
+  );
+  const locks = entity.invariants.filter((invariant) => invariant.kind === 'locked-when');
   const merged = invariantFields(entity);
   const rowFields = fields.map((field) => '  ' + field.name + ': ' + rowField(field) + ',');
 
@@ -596,6 +639,19 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     lines.push('');
   }
 
+  if (locks.length > 0)
+    lines.push(
+      '/** Rows that are closed. Only the field that closed one may still change, to open it again. */',
+      'const checkLocked = (current: Row, changes: Partial<Insert> | null): void => {',
+      ...locks.flatMap(({ when, message }) => [
+        `  if ((${jsLiteral(when.values)} as unknown[]).includes(current.${when.field}) &&`,
+        `    (changes === null || ((changes.${when.field} === undefined || (${jsLiteral(when.values)} as unknown[]).includes(changes.${when.field})) && Object.keys(changes).some((name) => name !== ${jsString(when.field)}))))`,
+        `    throw new ApiError(409, "CONFLICT", ${jsString(message)}, { ${when.field}: ${jsString(message)} });`,
+      ]),
+      '};',
+      '',
+    );
+
   lines.push(
     'export const register' +
       pascalCase(entity.plural) +
@@ -693,6 +749,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     if (access?.owned) lines.push("      checkOwner(auth, 'update', current);");
     if (access?.guarded) lines.push('      checkGuards(auth, current, changes);');
     if (pointed.length > 0) lines.push('      await checkReferences(tx, auth, changes);');
+    if (locks.length > 0) lines.push('      checkLocked(current, changes);');
     if (hasRules)
       lines.push('      await checkRules(tx, id, { ...current, ...changes } as Merged, current);');
     lines.push(
@@ -711,7 +768,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   if (ops.has('delete')) {
     lines.push('  app.openapi(deleteRoute, async (c) => {', ...signedIn);
     lines.push('    const id = parseId(c.req.valid("param").id, ' + jsString(type) + ');');
-    if (access?.owned || access?.guarded) {
+    if (access?.owned || access?.guarded || locks.length > 0) {
       // The row is read and locked first, because who may delete it depends on what it holds.
       lines.push(
         '    await db.transaction(async (tx) => {',
@@ -721,8 +778,9 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
           byId +
           ').limit(1).for("update");',
         '      if (current === undefined) throw notFound(' + jsString(type) + ');',
-        ...(access.owned ? ["      checkOwner(auth, 'delete', current);"] : []),
-        ...(access.guarded ? ['      checkGuards(auth, current);'] : []),
+        ...(access?.owned ? ["      checkOwner(auth, 'delete', current);"] : []),
+        ...(access?.guarded ? ['      checkGuards(auth, current);'] : []),
+        ...(locks.length > 0 ? ['      checkLocked(current, null);'] : []),
         '      await tx.delete(' + table + ').where(' + byId + ');',
         '    });',
       );

@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest';
+import {
+  changeTo,
+  composeSystemArchitecture,
+  createSystemPayloadFromBrainstorm,
+  parseSystemDataModel,
+  wayTo,
+  type SystemArchitectureDraft,
+  type SystemDataModel,
+} from '../src';
+import { buildLifecycleApp, lifecycleApp } from './support/lifecycle-app';
+
+const app = lifecycleApp('lendwell');
+const model = (): any => {
+  const { entities } = structuredClone(app.architecture.dataModel) as any;
+  return {
+    entities: entities.map(({ traceIds, ...entity }: any) => ({
+      ...entity,
+      brainstormRefs: traceIds,
+    })),
+  };
+};
+const loanOf = (value: any) => value.entities.find(({ name }: any) => name === 'loan');
+const ruleOf = (value: any, id: string) =>
+  loanOf(value).invariants.find((rule: any) => rule.id === id);
+const problem = (change: (value: any) => void): string => {
+  const value = model();
+  change(value);
+  const parsed = parseSystemDataModel(value);
+  return parsed.ok ? '' : parsed.message;
+};
+
+describe('rules about a state and limits', () => {
+  it('accepts a model that uses all of them', () => {
+    expect(problem(() => undefined)).toBe('');
+  });
+
+  it('refuses rules that could never hold or never apply, and says what to do', () => {
+    expect(problem((value) => (ruleOf(value, 'closed').when.values = ['out']))).toContain(
+      'would already apply to a new row',
+    );
+    expect(problem((value) => (ruleOf(value, 'return_date').field = 'out_on'))).toContain(
+      'optional field',
+    );
+    expect(problem((value) => (ruleOf(value, 'two_at_most').scope = ['status']))).toContain(
+      'required reference',
+    );
+    expect(problem((value) => (ruleOf(value, 'two_at_most').max = 0))).toContain('from 1 to 20');
+    expect(
+      problem((value) => {
+        loanOf(value).fields.find(({ name }: any) => name === 'member_id').onDelete = 'cascade';
+      }),
+    ).toContain('Use onDelete "restrict"');
+    expect(
+      problem((value) => {
+        const status = loanOf(value).fields.find(({ name }: any) => name === 'status');
+        status.values.push('lost');
+        ruleOf(value, 'closed').when.values = ['lost'];
+      }),
+    ).toContain('no allowed transition leads');
+  });
+
+  it('finds the way to a state and what the state needs', () => {
+    const parsed = parseSystemDataModel(model());
+    if (!parsed.ok) throw new Error(parsed.message);
+    const loan = loanOf(parsed.value) as SystemDataModel['entities'][number];
+    expect(wayTo(loan, 'status', ['returned'])).toEqual(['returned']);
+    expect(Object.keys(changeTo(loan, 'status', 'returned'))).toEqual(['status', 'returned_on']);
+    expect(changeTo(loan, 'status', 'returned', 'returned_on')).toEqual({ status: 'returned' });
+  });
+
+  it('enforces them on the server, for changes and for deletes', () => {
+    const { files } = buildLifecycleApp(app).source;
+    const route = files.find(({ path }) => path === 'server/routes/loans.ts')!.content;
+    expect(route).toContain('checkLocked(current, changes);');
+    expect(route).toContain('checkLocked(current, null);');
+    expect(route).toContain('LOCK TABLE \\"loans\\" IN SHARE ROW EXCLUSIVE MODE');
+    expect(route).toContain('Say when the tool came back.');
+  });
+});
+
+describe('prose rules and what enforces them', () => {
+  const gapsOf = (change: (draft: any) => void) => {
+    const architecture = structuredClone(app.architecture) as any;
+    change(architecture);
+    const { derived } = buildLifecycleApp({ ...app, architecture });
+    return { gaps: derived.gaps.filter(({ source }) => source === 'system'), derived };
+  };
+
+  it('is no gap once a rule of the data model backs it, and is traced to the code', () => {
+    const { gaps, derived } = gapsOf(() => undefined);
+    expect(gaps).toEqual([]);
+    expect(derived.traces.filter(({ sourceKind }) => sourceKind === 'rule')).toHaveLength(3);
+    expect(derived.traces.find(({ sourceId }) => sourceId === 'rule-001')?.paths).toEqual([
+      'server/routes/loans.ts',
+    ]);
+  });
+
+  it('stays a gap when nothing is named', () => {
+    const { gaps } = gapsOf((draft) => delete draft.rules[0].enforcedBy);
+    expect(gaps.map(({ sourceId }) => sourceId)).toEqual(['rule-001']);
+  });
+
+  it('refuses a claim that names something the model does not have', () => {
+    const system = createSystemPayloadFromBrainstorm(app.id, {
+      id: 'b',
+      projectId: app.id,
+      arena: 'Brainstorm',
+      version: 1,
+      sourceWorkingRevision: 1,
+      acceptedAt: '2026-12-23T00:00:00.000Z',
+      origin: 'user-manual',
+      dependencySnapshotIds: [],
+      payload: {
+        decisions: app.brief.map(([id, value]) => ({
+          id,
+          label: id,
+          value,
+          status: 'Confirmed',
+          lineage: [],
+        })),
+        directions: [],
+        unresolvedItems: [],
+        contradictions: [],
+      },
+    });
+    if (!system.ok) throw new Error(system.error.message);
+    const draft = structuredClone(app.architecture) as any;
+    draft.rules[0].enforcedBy = ['loan.imagined'];
+    const composed = composeSystemArchitecture(
+      system.value,
+      draft as SystemArchitectureDraft,
+      app.id,
+    );
+    expect(composed.ok ? '' : composed.error.message).toContain(
+      'loan.imagined, which this data model does not have',
+    );
+  });
+});

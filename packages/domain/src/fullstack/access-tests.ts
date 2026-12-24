@@ -1,3 +1,4 @@
+import { changeTo, wayTo } from '../rule-support';
 import type { AcceptancePredicate, AcceptancePredicateKind } from '../implementation-spec';
 import {
   entityAccessFor,
@@ -353,24 +354,6 @@ const ownRowsTest = (access: SystemAccess, entity: SystemEntity, role: string): 
   ];
 };
 
-/** The values a row goes through from the start to the first guarded one it can reach. */
-const stepsTo = (entity: SystemEntity, guard: AccessGuard): readonly string[] | null => {
-  const flow = entity.invariants.find(
-    (invariant) => invariant.kind === 'transitions' && invariant.field === guard.field,
-  );
-  if (flow?.kind !== 'transitions') return [guard.values[0]!];
-  const queue: string[][] = [[flow.initial]];
-  const seen = new Set([flow.initial]);
-  for (const steps of queue)
-    for (const { from, to } of flow.allowed) {
-      if (from !== steps.at(-1) || seen.has(to)) continue;
-      if (guard.values.includes(to)) return [...steps.slice(1), to];
-      seen.add(to);
-      queue.push([...steps, to]);
-    }
-  return null;
-};
-
 const guardTest = (
   model: SystemDataModel,
   access: SystemAccess,
@@ -381,15 +364,15 @@ const guardTest = (
   const refusedRoles = access.roles.map(({ name }) => name).filter((r) => !guard.roles.includes(r));
   const role =
     refusedRoles.find((name) => rolesFor(rule, 'update').includes(name)) ?? refusedRoles[0];
-  const steps = stepsTo(entity, guard);
+  const steps = wayTo(entity, guard.field, guard.values);
+  const change = (value: string) => lit(changeTo(entity, guard.field, value));
   if (role === undefined)
     return ['expect(ROLES.length).toBeGreaterThan(0); // Every role may do this.'];
-  const field = lit(guard.field);
   const actor = `const actor = await addMember(ctx, 'outsider', ${lit(role)});`;
   if (!entity.operations.includes('update') || steps === null)
     return [
       actor,
-      `const body = { ...(await buildBody(ctx, ${lit(entity.name)})), [${field}]: ${lit(guard.values[0])} };`,
+      `const body = { ...(await buildBody(ctx, ${lit(entity.name)})), ...${change(guard.values[0]!)} };`,
       `expect((await call(actor, 'POST', ${path(entity)}, body)).status).toBe(403);`,
     ];
   const patch = patchFor(entity);
@@ -406,10 +389,10 @@ const guardTest = (
       .slice(0, -1)
       .map(
         (value) =>
-          `expect((await call(ctx, 'PATCH', ${one(entity, 'row')}, { ${field}: ${lit(value)} })).status).toBe(200);`,
+          `expect((await call(ctx, 'PATCH', ${one(entity, 'row')}, ${change(value)})).status).toBe(200);`,
       ),
-    `expect((await call(actor, 'PATCH', ${one(entity, 'row')}, { ${field}: ${lit(last)} })).status)${refused};`,
-    `expect((await call(ctx, 'PATCH', ${one(entity, 'row')}, { ${field}: ${lit(last)} })).status).toBe(200);`,
+    `expect((await call(actor, 'PATCH', ${one(entity, 'row')}, ${change(last)})).status)${refused};`,
+    `expect((await call(ctx, 'PATCH', ${one(entity, 'row')}, ${change(last)})).status).toBe(200);`,
     ...(patch === null
       ? []
       : [
@@ -420,7 +403,7 @@ const guardTest = (
       : []),
     ...(entity.operations.includes('read')
       ? [
-          `expect((await call(ctx, 'GET', ${one(entity, 'row')})).body[${field}]).toBe(${lit(last)});`,
+          `expect((await call(ctx, 'GET', ${one(entity, 'row')})).body[${lit(guard.field)}]).toBe(${lit(last)});`,
         ]
       : []),
   ];

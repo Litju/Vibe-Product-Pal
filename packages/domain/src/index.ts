@@ -21,3 +21,4 @@ export * from './system-access';
 export * from './implementation-spec';
 export * from './verification';
 export * from './fullstack';
+export * from './rule-support';

@@ -101,19 +101,22 @@ const exported = (name: string) => {
 };
 
 describe('the lifecycle applications', () => {
-  it.each(['roomly', 'moveplan', 'claimwell'])('exports %s as a complete repository', (name) => {
-    const { spec, files } = exported(name);
-    const paths = files.map(({ path }) => path);
-    expect(paths).toEqual(expect.arrayContaining(['server/index.ts', '.vpp/SHA256SUMS.txt']));
-    // Only an application whose plan asks for accounts gets them.
-    expect(paths.some((path) => path.startsWith('src/auth/'))).toBe(name === 'claimwell');
-    expect(spec.gaps.filter(({ id }) => id.endsWith('-access-control'))).toEqual([]);
-    if (target === undefined) return;
-    for (const { path, content } of files) {
-      const file = join(target, name, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, content, 'utf8');
-    }
-    writeFileSync(join(target, `${name}-spec.json`), JSON.stringify(spec), 'utf8');
-  });
+  it.each(['roomly', 'moveplan', 'claimwell', 'lendwell'])(
+    'exports %s as a complete repository',
+    (name) => {
+      const { spec, files } = exported(name);
+      const paths = files.map(({ path }) => path);
+      expect(paths).toEqual(expect.arrayContaining(['server/index.ts', '.vpp/SHA256SUMS.txt']));
+      // Only an application whose plan asks for accounts gets them.
+      expect(paths.some((path) => path.startsWith('src/auth/'))).toBe(name === 'claimwell');
+      expect(spec.gaps.filter(({ id }) => id.endsWith('-access-control'))).toEqual([]);
+      if (target === undefined) return;
+      for (const { path, content } of files) {
+        const file = join(target, name, path);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, content, 'utf8');
+      }
+      writeFileSync(join(target, `${name}-spec.json`), JSON.stringify(spec), 'utf8');
+    },
+  );
 });
