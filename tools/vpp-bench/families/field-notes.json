@@ -16,8 +16,8 @@
   "rules": {
     "keep": { "say": "A note has a title, a text and a place.", "type": "keep", "in": "note" },
     "title": { "say": "A note without a title is refused, and a title has at most 80 characters.", "type": "length", "in": "note", "field": "title", "max": 80 },
-    "stale": { "say": "Every note carries a revision number that starts at 1 and goes up by one with each change. A change sends the revision it was made from, and when the note has moved on since then it is refused and nothing is overwritten.", "type": "stale", "in": "note", "field": "revision", "change": "body" },
-    "search": { "say": "The list of notes can be searched with `?q=`: it returns the notes whose title or text contains exactly those characters, in upper or lower case.", "type": "search", "in": "note", "field": "title" },
+    "stale": { "say": "Every note carries a revision number that starts at 1 and goes up by one with each change. A change sends the revision it was made from. When the note has moved on since then, or when no revision is sent, the change is refused and nothing is overwritten.", "type": "stale", "in": "note", "field": "revision", "change": "body", "missing": "refused" },
+    "search": { "say": "The list of notes can be searched with `?q=`: it returns the notes whose title or text contains exactly those characters, in upper or lower case.", "type": "search", "in": "note", "field": "title", "fields": ["title", "body"] },
     "remove": { "say": "A note can be deleted, and then it is gone.", "type": "remove", "in": "note" },
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "note" }
   },
