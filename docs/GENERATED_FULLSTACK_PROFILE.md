@@ -96,6 +96,16 @@ generated suite and checked from outside. These kinds exist:
 | `locked-when`     | While an enum holds one of these values, nothing else changes, and no one deletes | 409          |
 | `limit`           | At most `max` rows with the same scope, counted under a table lock                | 409          |
 
+Fields left empty count as one value. Three open loans without a branch are three loans of the same
+group, and two rows that both leave the same `unique-together` field empty share it. Blank text says
+no more than nothing: the server stores it as `null` in an optional text field that a
+`unique-together` rule or the scope of a `limit` or `no-overlap` rule names, so `""`, `" "`, `null` and
+a field left out are the same there. The database does its part with `UNIQUE NULLS NOT DISTINCT`,
+which needs PostgreSQL 15 or newer. Any other optional text is stored as it was sent.
+
+A `no-overlap` range has to end after it starts. When no `ordered` rule says so, the rule itself
+answers `422` and names the end field.
+
 System rules, constraints and failure modes are prose. Each may name what enforces it in
 `enforcedBy`: rules of the data model as `entity.rule_id`, or `access`. A name the model does not
 have is refused. Prose that names nothing stays an `ImplementationGap`, so a person sees that it is

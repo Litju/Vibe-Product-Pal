@@ -1,4 +1,6 @@
-import type { SystemDataModel } from '../system-data-model';
+import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { unorderedRange } from '../rule-support';
+import { swap } from './access-server';
 import { accessHelpers, ownReadRoles } from './access-tests';
 
 /**
@@ -224,6 +226,83 @@ export const expectRowMatches = (
 };
 `;
 
+const VARIES: readonly EntityField['type'][] = ['text', 'date', 'datetime', 'reference'];
+
+/**
+ * Optional fields a sample row needs all the same. Empty is one value to a unique-together rule, so
+ * when no required field of the rule differs from row to row, an optional one has to.
+ */
+export const filledFields = (entity: SystemEntity): readonly string[] =>
+  entity.invariants.flatMap((rule) => {
+    if (rule.kind !== 'unique-together') return [];
+    const varying = entity.fields.filter(
+      ({ name, type }) => rule.fields.includes(name) && VARIES.includes(type),
+    );
+    const [first] = VARIES.flatMap((type) => varying.filter((field) => field.type === type));
+    return first === undefined || varying.some(({ required }) => required) ? [] : [first.name];
+  });
+
+/** Adds what sample rows need for rules that few models have. Other models keep the plain helpers. */
+const withSpecialSamples = (source: string, model: SystemDataModel): string => {
+  const filled = model.entities.flatMap((entity) =>
+    filledFields(entity).map((name) => entity.name + '.' + name),
+  );
+  const ranges = model.entities.flatMap((entity) =>
+    entity.invariants.flatMap((rule) => {
+      if (rule.kind !== 'no-overlap' || !unorderedRange(entity, rule)) return [];
+      const [start, end] = [rule.start, rule.end].map((name) => {
+        const index = entity.fields.findIndex((field) => field.name === name);
+        return { index, field: entity.fields[index]! };
+      }) as [{ index: number; field: EntityField }, { index: number; field: EntityField }];
+      const numeric = start.field.type === 'integer' || start.field.type === 'number';
+      if (!numeric && start.index < end.index) return [];
+      const low = Math.ceil(Math.max(start.field.min ?? 0, end.field.min ?? 0));
+      return [
+        {
+          entity: entity.name,
+          start: rule.start,
+          end: rule.end,
+          ...(numeric ? { low } : {}),
+        },
+      ];
+    }),
+  );
+  const steps: (readonly [string, string])[] = [];
+  if (filled.length > 0)
+    steps.push(
+      [
+        'export const buildBody = async (',
+        `/** Optional fields that keep sample rows apart where empty counts as one value. */\nconst FILLED: readonly string[] = ${JSON.stringify(filled)};\n\nexport const buildBody = async (`,
+      ],
+      [
+        'if (field.name in overrides || !field.required) continue;',
+        "if (field.name in overrides || (!field.required && !FILLED.includes(entityName + '.' + field.name))) continue;",
+      ],
+    );
+  if (ranges.length > 0)
+    steps.push(
+      [
+        'export const buildBody = async (',
+        `/** Ranges whose plain sample values would not put the start before the end. */\nconst RANGES: readonly { entity: string; start: string; end: string; low?: number }[] = ${JSON.stringify(ranges)};\n\nexport const buildBody = async (`,
+      ],
+      [
+        '  for (const [key, value] of Object.entries(overrides)) body[key] = value;\n',
+        [
+          '  for (const range of RANGES) {',
+          '    if (range.entity !== entityName) continue;',
+          '    const [start, end] = [body[range.start], body[range.end]];',
+          '    if (start === undefined || end === undefined) continue;',
+          '    body[range.start] = range.low === undefined ? end : range.low + slot * 2;',
+          '    body[range.end] = range.low === undefined ? start : range.low + slot * 2 + 1;',
+          '  }',
+          '  for (const [key, value] of Object.entries(overrides)) body[key] = value;',
+          '',
+        ].join('\n'),
+      ],
+    );
+  return steps.reduce((text, [from, to]) => swap(text, from, to), source);
+};
+
 export const helpersSource = (model: SystemDataModel): string => {
   const slim = model.entities.map((entity) => ({
     name: entity.name,
@@ -237,6 +316,6 @@ export const helpersSource = (model: SystemDataModel): string => {
       : { ownReadRoles: ownReadRoles(model.access, entity.name) }),
   }));
   const json = JSON.stringify(slim, null, 2);
-  const source = HELPERS.replace('__ENTITIES__', () => json) + '\n';
+  const source = withSpecialSamples(HELPERS.replace('__ENTITIES__', () => json) + '\n', model);
   return model.access === undefined ? source : accessHelpers(source, model.access);
 };

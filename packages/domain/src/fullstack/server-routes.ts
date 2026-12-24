@@ -4,6 +4,7 @@ import type {
   SystemDataModel,
   SystemEntity,
 } from '../system-data-model';
+import { blankAsNull, unorderedRange } from '../rule-support';
 import { entityAccessFor, type EntityAccess } from '../system-access';
 import { jsLiteral, jsString, pascalCase } from './naming';
 
@@ -183,6 +184,9 @@ const ruleBlock = (
           name +
           '),',
       );
+      const label = (name: string) =>
+        entity.fields.find((field) => field.name === name)?.label ?? name;
+      const inverted = jsString(`${label(end)} must be after ${label(start)}.`);
       const ignore = invariant.ignoreWhen;
       const ignoreLine =
         ignore === undefined
@@ -201,6 +205,13 @@ const ruleBlock = (
                 '))),',
             ];
       return [
+        // An empty or inverted range overlaps nothing, so it would pass the check below.
+        ...(unorderedRange(entity, invariant)
+          ? [
+              `  if (merged.${start} !== null && merged.${end} !== null && !before(merged.${start}, merged.${end}))`,
+              `    throw new ApiError(422, "VALIDATION_FAILED", ${inverted}, { ${end}: ${inverted} });`,
+            ]
+          : []),
         // A row that is itself ignored, such as a cancelled booking, takes no slot.
         '  if (merged.' +
           start +
@@ -373,6 +384,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   const createFields = fields.map((field) => '  ' + field.name + ': ' + bodyField(field) + ',');
   const filters = filterable(entity);
   const datetimes = datetimeFields(entity);
+  const blanks = blankAsNull(entity);
   const defaultValues = new Map<string, string>();
   for (const field of fields)
     if (field.defaultValue !== undefined)
@@ -380,6 +392,9 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   for (const invariant of entity.invariants)
     if (invariant.kind === 'transitions')
       defaultValues.set(invariant.field, jsString(invariant.initial));
+  for (const { name, defaultValue } of blanks)
+    if (typeof defaultValue === 'string' && defaultValue.trim() === '')
+      defaultValues.set(name, 'null');
   // An optional field left out of a new row is null, not undefined, so every rule sees it.
   const leftOut = fields.filter(
     ({ name, required }) =>
@@ -506,6 +521,10 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
         ' = new Date(body.' +
         field.name +
         ');',
+    );
+  for (const { name } of blanks)
+    lines.push(
+      `  if (typeof body.${name} === 'string' && body.${name}.trim() === '') input.${name} = null;`,
     );
   lines.push('  return input as Partial<Insert>;');
   lines.push('};');

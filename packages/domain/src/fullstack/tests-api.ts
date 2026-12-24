@@ -6,8 +6,9 @@ import type {
   SystemEntity,
 } from '../system-data-model';
 
-import { changeTo, wayTo } from '../rule-support';
+import { blankAsNull, changeTo, unorderedRange, wayTo } from '../rule-support';
 import { authTestLines, isAuthKind } from './access-tests';
+import { filledFields } from './tests-runtime';
 
 const lit = (value: unknown): string => JSON.stringify(value);
 
@@ -76,6 +77,12 @@ const invariantFieldNames = (entity: SystemEntity): Set<string> => {
 
 const UPDATABLE = ['text', 'integer', 'number', 'boolean', 'date', 'datetime'];
 
+/** Whether a field ends a range that only its no-overlap rule keeps in order. */
+const endsLooseRange = (entity: SystemEntity, field: EntityField): boolean =>
+  entity.invariants.some(
+    (rule) => rule.kind === 'no-overlap' && rule.end === field.name && unorderedRange(entity, rule),
+  );
+
 /** A field an update test may change without tripping an invariant. */
 export const mutableFieldOf = (entity: SystemEntity): EntityField | undefined => {
   const reserved = invariantFieldNames(entity);
@@ -86,6 +93,8 @@ export const mutableFieldOf = (entity: SystemEntity): EntityField | undefined =>
     typed.find((field) => field.type === 'text' && !field.unique && free(field)) ??
     typed.find((field) => !field.unique && free(field)) ??
     typed.find((field) => field.type === 'text' && !field.unique) ??
+    // The end of a range may move further away; its start may not pass the end.
+    typed.find((field) => endsLooseRange(entity, field)) ??
     typed[0]
   );
 };
@@ -167,9 +176,13 @@ const update = (entity: SystemEntity): string[] => {
   const field = mutableFieldOf(entity);
   if (!field) return ['throw new Error(' + lit('no updatable field on ' + entity.name) + ');'];
   const patch = { [field.name]: updateValue(field) };
+  const further =
+    endsLooseRange(entity, field) && (field.type === 'integer' || field.type === 'number');
   return [
     'const row = await makeRow(ctx, ' + lit(entity.name) + ');',
-    'const patch = ' + lit(patch) + ';',
+    'const patch = ' +
+      (further ? `{ ${lit(field.name)}: row[${lit(field.name)}] + 1 }` : lit(patch)) +
+      ';',
     "const reply = await call(ctx, 'PATCH', " + base(entity) + " + '/' + row.id, patch);",
     'expect(reply.status).toBe(200);',
     'expectRowMatches(reply.body, patch, ' + lit(entity.name) + ');',
@@ -323,6 +336,55 @@ const lockedAt = (entity: SystemEntity, field: string, value: string): boolean =
       rule.kind === 'locked-when' && rule.when.field === field && rule.when.values.includes(value),
   );
 
+/** Blank text in a field that groups rows is the same as nothing, so it finds the same group. */
+const blankLines = (entity: SystemEntity, fields: readonly string[], same: string): string[] => {
+  const texts = blankAsNull(entity).filter(({ name }) => fields.includes(name));
+  return texts.length === 0
+    ? []
+    : [
+        "for (const blank of ['', '  ']) {",
+        `  const body = await buildBody(ctx, ${lit(entity.name)}, ${same});`,
+        ...texts.map(({ name }) => `  body[${lit(name)}] = ${same}[${lit(name)}] ?? blank;`),
+        `  expect((await call(ctx, 'POST', ${base(entity)}, body)).status).toBe(409);`,
+        '}',
+      ];
+};
+
+/** Fields of a unique-together rule that may be empty: empty is one value, however it is sent. */
+const emptyLines = (entity: SystemEntity, fields: readonly string[]): string[] => {
+  const optional = entity.fields
+    .filter(({ name, required }) => !required && fields.includes(name))
+    .map(({ name }) => name);
+  if (optional.length === 0) return [];
+  const nothing = lit(Object.fromEntries(optional.map((name) => [name, null])));
+  return [
+    ...(filledFields(entity).length === 0
+      ? ['const empty = first;']
+      : [`const empty = await makeRow(ctx, ${lit(entity.name)}, ${nothing});`]),
+    'const again: Record<string, any> = {};',
+    `for (const key of ${lit(fields)}) again[key] = empty[key];`,
+    `const leftOut = await buildBody(ctx, ${lit(entity.name)}, again);`,
+    `expect((await call(ctx, 'POST', ${base(entity)}, leftOut)).status).toBe(409);`,
+    `for (const key of ${lit(optional)}) if (leftOut[key] === null) delete leftOut[key];`,
+    `expect((await call(ctx, 'POST', ${base(entity)}, leftOut)).status).toBe(409);`,
+    ...blankLines(entity, fields, 'again'),
+  ];
+};
+
+const rangeLines = (
+  entity: SystemEntity,
+  { start, end }: Extract<EntityInvariant, { readonly kind: 'no-overlap' }>,
+): string[] => [
+  '// A range that is empty or ends before it starts is no range.',
+  `const sound = await buildBody(ctx, ${lit(entity.name)});`,
+  `for (const [from, to] of [[sound[${lit(end)}], sound[${lit(start)}]], [sound[${lit(start)}], sound[${lit(start)}]]]) {`,
+  `  const refused = await call(ctx, 'POST', ${base(entity)}, { ...sound, ${lit(start)}: from, ${lit(end)}: to });`,
+  '  expect(refused.status).toBe(422);',
+  "  expect(refused.body.error.code).toBe('VALIDATION_FAILED');",
+  '}',
+  `expect((await call(ctx, 'PATCH', ${base(entity)} + '/' + apart.body.id, { ${lit(end)}: apart.body[${lit(start)}] })).status).toBe(422);`,
+];
+
 const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): string[] => {
   const name = lit(entity.name);
   switch (invariant.kind) {
@@ -399,6 +461,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         // An optional field of the scope that was left out counts as empty, the same as null.
         `const leftOut = Object.fromEntries(Object.entries(same).filter(([, value]) => value !== null));`,
         `expect((await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, leftOut))).status).toBe(409);`,
+        ...blankLines(entity, scope, 'same'),
         `const over = await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, same));`,
         'expect(over.status).toBe(409);',
         `expect(over.body.error.message).toBe(${lit(invariant.message)});`,
@@ -452,6 +515,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         'expect(reply.status).toBe(409);',
         "expect(reply.body.error.code).toBe('CONFLICT');",
         'expect(reply.body.error.message).toBe(' + lit(invariant.message) + ');',
+        ...emptyLines(entity, invariant.fields),
       ];
     case 'no-overlap': {
       const lines = [
@@ -470,6 +534,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         "const reply = await call(ctx, 'POST', " + base(entity) + ', clash);',
         'expect(reply.status).toBe(409);',
         "expect(reply.body.error.code).toBe('CONFLICT');",
+        ...blankLines(entity, invariant.scope, 'overrides'),
         // An update must be refused too: move a separate row in the same scope onto the occupied range.
         'const scopeOnly: Record<string, unknown> = {};',
         'for (const key of ' + lit(invariant.scope) + ') scopeOnly[key] = first[key];',
@@ -492,6 +557,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
           '] });',
         'expect(onto.status).toBe(409);',
         "expect(onto.body.error.code).toBe('CONFLICT');",
+        ...(unorderedRange(entity, invariant) ? rangeLines(entity, invariant) : []),
       ];
       if (invariant.ignoreWhen) {
         const transition = entity.invariants.find(
