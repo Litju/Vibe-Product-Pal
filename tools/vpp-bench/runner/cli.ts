@@ -1,8 +1,8 @@
 /** The commands of VPPBench. Each ends with 0 only when what it says it checks is true. */
 import { execFileSync } from 'node:child_process';
+import { createPublicKey } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { controlsOf } from '../controls/index.ts';
 import { parseArgs } from 'node:util';
 import { judge } from '../oracles/index.ts';
@@ -224,14 +224,26 @@ const readRecords = (folder: string): TrialRecord[] =>
     return JSON.parse(readFileSync(join(path, 'record.json'), 'utf8')) as TrialRecord;
   });
 
-/** Asked for on the terminal, so that it stands in no history and no list of processes. */
+/** Typed at the terminal and not shown, so that it stands in no history and no list of processes. */
 const secret = async (question: string): Promise<string> => {
-  if (!process.stdin.isTTY) throw new Error('this has to be typed by a person at a terminal');
-  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  const { stdin, stderr } = process;
+  if (!stdin.isTTY) throw new Error('this has to be typed by a person at a terminal');
+  stdin.setRawMode(true);
+  stderr.write(question);
+  stdin.setEncoding('utf8');
+  let typed = '';
   try {
-    return await lines.question(question);
+    for await (const part of stdin.iterator({ destroyOnReturn: false }) as AsyncIterable<string>)
+      for (const key of part) {
+        if (key === '\r' || key === '\n') return typed;
+        if (key === '\u0003') throw new Error('stopped');
+        typed = key === '\u007f' || key === '\b' ? typed.slice(0, -1) : typed + key;
+      }
+    return typed;
   } finally {
-    lines.close();
+    stdin.setRawMode(false);
+    stdin.pause();
+    stderr.write('\n');
   }
 };
 const standInFor = async (corpus: Corpus, task: Task, kind: string): Promise<Script> => {
@@ -270,6 +282,7 @@ const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
   list                           the tasks, by suite and split
   give <task> <folder>           write what an agent may see, and nothing else
   judge <task> <folder>          judge what an agent handed over
+                                 --project <folder it worked in>, when nothing was to change
   export-check <folder>          judge the sample app the product exports without a model
   owner-key <file>               make the owner's key: the private half goes to <file>
   statement <plan>               what an approval of this plan covers, as it stands now
@@ -372,9 +385,10 @@ const main = async (): Promise<boolean> => {
       return result.outcome === 'PASS';
     }
     case 'owner-key': {
-      const { makeOwnerKey, OWNER_KEY } = await import('./approval.ts');
+      const { keyPrint, makeOwnerKey, OWNER_KEY } = await import('./approval.ts');
       const publicKey = makeOwnerKey(args[0] ?? '', await secret('A passphrase for the new key: '));
       writeFileSync(join(BENCH, OWNER_KEY), publicKey, { flag: 'wx' });
+      say(`Fingerprint: ${keyPrint(createPublicKey(publicKey))}`);
       say(`The public half is in ${OWNER_KEY}. Commit it. Nobody but you needs ${args[0]}.`);
       return true;
     }

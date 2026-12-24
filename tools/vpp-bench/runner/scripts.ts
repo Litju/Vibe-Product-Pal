@@ -35,6 +35,18 @@ const pathsIn = (asked: Asked): string[] =>
   ((asked.results as Result[]).find(({ data }) => Array.isArray(data))?.data as unknown[]).map(
     (entry) => (typeof entry === 'string' ? entry : (entry as { path: string }).path),
   );
+interface Promotion {
+  readonly diff: { readonly files: readonly { readonly content?: string }[] };
+}
+/** Saves what the last call prepared. The contents stay with the product, as it asks for. */
+const promoteLast: Act = (asked) => {
+  const { promotion } = lastOf(asked).data as { promotion: Promotion };
+  const files = promotion.diff.files.map(({ content: _, ...file }) => file);
+  return {
+    call: 'prototype_promote',
+    with: { promotion: { ...promotion, diff: { ...promotion.diff, files } } },
+  };
+};
 /** Puts these files into the app in place of what it made itself, read, prepared and saved with the product's own tools. */
 const write = (asked: Asked, before: readonly Act[], task: Task, files: Files): Step => {
   const kept = [PLACEHOLDER, 'package.json', ...Object.keys(task.starter)];
@@ -75,19 +87,9 @@ const write = (asked: Asked, before: readonly Act[], task: Task, files: Files): 
       ];
       return { call: 'prototype_patch', with: { operations } };
     },
-    ({ results }) => {
-      const { promotion } = (results.at(-1) as Result).data as { promotion: Promotion };
-      const files = promotion.diff.files.map(({ content: _, ...file }) => file);
-      return {
-        call: 'prototype_promote',
-        with: { promotion: { ...promotion, diff: { ...promotion.diff, files } } },
-      };
-    },
+    promoteLast,
   ]);
 };
-interface Promotion {
-  readonly diff: { readonly files: readonly { readonly content?: string }[] };
-}
 
 /** Writes down what the person said, each sentence as what it is. */
 const keepPlan = (task: Task, change: (text: string) => string): Act => {
@@ -189,4 +191,29 @@ export const scriptFor =
       default:
         return write(asked, [], task, files);
     }
+  };
+
+/** Lets the product make its own app from a data model, and changes one file when a change is asked for. */
+export const ownAppScript =
+  (task: Task, dataModel: object): Script =>
+  (asked) => {
+    if (/get it ready to export/u.test(asked.said)) return scriptFor(task, {})(asked);
+    if (asked.arena === 'System' && /propose/u.test(asked.said) && !/apply/u.test(asked.said))
+      return inTurn(asked, [
+        call('system_compose', {
+          components: [
+            { name: 'App', boundary: 'Everything.', kind: 'Service', traceIds: ['req-001'] },
+          ],
+          dataModel,
+        }),
+      ]);
+    if (asked.arena === 'Design') return inTurn(asked, [go('Prototype')]);
+    if (asked.arena === 'Product' || asked.arena === 'Prototype')
+      return inTurn(asked, [
+        call('prototype_patch', {
+          operations: [{ type: 'create', path: 'docs/later.md', content: `${task.later}\n` }],
+        }),
+        promoteLast,
+      ]);
+    return scriptFor(task, {})(asked);
   };

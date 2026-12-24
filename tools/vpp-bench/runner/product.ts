@@ -1,3 +1,8 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 /** The product over its ordinary HTTP commands, the ones its own pages use. */
 export interface Host {
   readonly origin: string;
@@ -74,6 +79,40 @@ const ask = async (host: Host, path: string, body?: object): Promise<Record<stri
       `the product answered ${path} with ${response.status}: ${JSON.stringify(reply.error ?? reply).slice(0, 400)}`,
     );
   return reply;
+};
+
+/** Starts the product of one checkout, with its runtime built from that very checkout. */
+export const startProduct = async (
+  root: string,
+  dataRoot: string,
+  settings: { model: string; baseUrl: string; standIn: boolean },
+): Promise<Host> => {
+  // The script below builds the pages, but takes the runtime as it lies there.
+  execFileSync('pnpm', ['-C', join(root, 'apps', 'product-pal-agent'), 'run', 'build'], {
+    stdio: 'pipe',
+    shell: process.platform === 'win32',
+  });
+  const { startWebHost } = (await import(
+    pathToFileURL(join(root, 'scripts', 'twin-parity.mjs')).href
+  )) as {
+    startWebHost(folder: string, token: string, options: object): Promise<Host>;
+  };
+  const wanted: Record<string, string> = {
+    VPP_EVE_PROVIDER: 'opencode-go',
+    VPP_EVE_BASE_URL: settings.baseUrl,
+    VPP_EVE_MODEL: settings.model,
+    // A key that is set wins over one in a file, so no real one is near a trial with the stand-in.
+    ...(settings.standIn ? { OPENCODE_API_KEY: 'stand-in' } : {}),
+  };
+  const before = Object.keys(wanted).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, wanted);
+  try {
+    return await startWebHost(dataRoot, randomBytes(32).toString('hex'), { realProvider: true });
+  } finally {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  }
 };
 
 /** Whether the product itself is still there. When it is, a wait that failed is its own doing. */

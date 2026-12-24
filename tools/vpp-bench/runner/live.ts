@@ -8,7 +8,6 @@
  * the same path runs without a model, which tests this driver and says nothing about the product.
  */
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -31,7 +30,7 @@ import { readTree, sha256, stable, treeHash, writeTree } from './files.ts';
 import { startProviderGateway } from './gateway.mjs';
 import { Seat } from './page.ts';
 import { Person } from './person.ts';
-import { type Host, isUp, Product, type Project } from './product.ts';
+import { type Host, isUp, Product, type Project, startProduct } from './product.ts';
 import {
   type Ending,
   endingOf,
@@ -127,33 +126,6 @@ export const productVersion = (root: string): { commit: string; state: string; d
   };
 };
 
-const KEYS = ['OPENCODE_API_KEY', 'VPP_EVE_PROVIDER', 'VPP_EVE_BASE_URL', 'VPP_EVE_MODEL'];
-/** Starts the product of one checkout, with its runtime built from that very checkout. */
-const startProduct = async (
-  root: string,
-  dataRoot: string,
-  model: string,
-  baseUrl: string,
-  standIn: boolean,
-): Promise<Host> => {
-  execFileSync('pnpm', ['-C', join(root, 'apps', 'product-pal-agent'), 'run', 'build'], {
-    stdio: 'pipe',
-    shell: process.platform === 'win32',
-  });
-  const { startWebHost } = (await import(
-    pathToFileURL(join(root, 'scripts', 'twin-parity.mjs')).href
-  )) as {
-    startWebHost(folder: string, token: string, options: object): Promise<Host>;
-  };
-  Object.assign(process.env, {
-    VPP_EVE_PROVIDER: 'opencode-go',
-    VPP_EVE_BASE_URL: baseUrl,
-    VPP_EVE_MODEL: model,
-    ...(standIn ? { OPENCODE_API_KEY: 'stand-in' } : {}),
-  });
-  return await startWebHost(dataRoot, randomBytes(32).toString('hex'), { realProvider: true });
-};
-
 export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRecord> => {
   const protocol = requireFrozen();
   const images = await checkDocker();
@@ -183,7 +155,6 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
   let timedOut = false;
   let handedOver = false;
 
-  const environment = Object.fromEntries(KEYS.map((name) => [name, process.env[name]]));
   const standIn = options.standIn === undefined ? undefined : await startStandIn(options.standIn);
   const gateway = await startProviderGateway({
     directory: join(folder, 'requests'),
@@ -411,7 +382,11 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
 
   try {
     host = await (options.start?.(gateway.baseUrl) ??
-      startProduct(root, dataRoot, options.model, gateway.baseUrl, standIn !== undefined));
+      startProduct(root, dataRoot, {
+        model: options.model,
+        baseUrl: gateway.baseUrl,
+        standIn: standIn !== undefined,
+      }));
     if (host.toolDispatchLog !== undefined && existsSync(host.toolDispatchLog))
       logFrom = statSync(host.toolDispatchLog).size;
     const chrome = (
@@ -475,9 +450,6 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
     await gateway.stop();
     await standIn?.stop();
     rmSync(dataRoot, { recursive: true, force: true });
-    for (const [name, value] of Object.entries(environment))
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
   }
   const ledger = gateway.ledger();
   if (ending !== 'harness-fault') {

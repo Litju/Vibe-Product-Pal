@@ -142,6 +142,7 @@ export const liveTrial = async (
         throw new Error(`${task.id} is not in the plan. Nothing was sent.`);
       if (options.trial > plan.trials)
         throw new Error(`the plan has ${plan.trials} trials. Nothing was sent.`);
+      say(`Approved with the key ${approvedBy}`);
       release = holdRun(plan.run);
       checkTotals(plan, task.id, options.trial, options.attempt);
       record = await runLive(task, {

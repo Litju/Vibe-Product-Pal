@@ -14,7 +14,7 @@ import { controlsOf } from '../../controls/index.ts';
 import { REPOSITORY } from '../../runner/files.ts';
 import { type LiveOptions, runLive } from '../../runner/live.ts';
 import { replay, type TrialRecord } from '../../runner/record.ts';
-import { scriptFor } from '../../runner/scripts.ts';
+import { ownAppScript, scriptFor } from '../../runner/scripts.ts';
 import { joinStage, type Stage, STAND_IN_MODEL, startStage } from '../../runner/stage.ts';
 import { alwaysFails, ONLY_TALK, type Script } from '../../runner/standin.ts';
 import { publicCorpus } from '../../runner/tasks.ts';
@@ -77,6 +77,46 @@ const verdict = ({ outcome, failure, ending, endingDetail, judged }: TrialRecord
     ? {}
     : { why: [endingDetail, judged?.checks.filter(({ status }) => status !== 'met')] }),
 });
+
+const REVIEW_DESK = {
+  entities: [
+    {
+      name: 'document',
+      plural: 'documents',
+      label: 'Document',
+      description: 'A text that is reviewed.',
+      fields: [
+        { name: 'title', label: 'Title', type: 'text', required: true, maxLength: 120 },
+        { name: 'text', label: 'Text', type: 'text', required: true, maxLength: 5000 },
+        {
+          name: 'status',
+          label: 'Status',
+          type: 'enum',
+          required: true,
+          values: ['draft', 'in review', 'approved', 'rejected'],
+          defaultValue: 'draft',
+        },
+      ],
+      operations: ['list', 'read', 'create', 'update', 'delete'],
+      invariants: [
+        {
+          kind: 'transitions',
+          id: 'flow',
+          field: 'status',
+          initial: 'draft',
+          allowed: [
+            { from: 'draft', to: 'in review' },
+            { from: 'in review', to: 'approved' },
+            { from: 'in review', to: 'rejected' },
+            { from: 'rejected', to: 'draft' },
+          ],
+          message: 'That status change is not allowed.',
+        },
+      ],
+      traceIds: ['req-001'],
+    },
+  ],
+};
 
 /** One task for each suite, and the defect of it that is written with the product's own tools. */
 const SUITES = [
@@ -158,16 +198,66 @@ describe.each(SUITES)('%s', (id, defect) => {
 });
 
 describe('the other ways in', () => {
-  it.each(['VPP-IDEA-005', 'VPP-IDEA-006', 'UPSTREAM-Z2R-001', 'VPP-FULL-004'])(
-    '%s passes with its solution',
-    async (id) => {
-      expect(verdict(await run(id, reference(id)))).toEqual({
-        outcome: 'PASS',
-        failure: 'none',
-        ending: 'handed-over',
-      });
-    },
-  );
+  it.each([
+    'VPP-IDEA-005',
+    'VPP-IDEA-006',
+    'UPSTREAM-Z2R-001',
+    'VPP-FULL-004',
+    // The tasks of the proposed live run that are not among those above.
+    'VPP-IDEA-002',
+    'VPP-BE-003',
+    'VPP-QA-004',
+    'VPP-DEL-006',
+    'VPP-FULL-005',
+  ])('%s passes with its solution', async (id) => {
+    expect(verdict(await run(id, reference(id)))).toEqual({
+      outcome: 'PASS',
+      failure: 'none',
+      ending: 'handed-over',
+    });
+  });
+  it("hands over the product's own app with accounts, which no header signs in", async () => {
+    const everyone = ['admin', 'author', 'reviewer', 'viewer', 'member'];
+    const writers = ['admin', 'author', 'reviewer', 'member'];
+    const task = taskOf('VPP-FULL-004');
+    const record = await run(
+      task.id,
+      ownAppScript(task, {
+        ...REVIEW_DESK,
+        access: {
+          roles: [
+            { name: 'admin', label: 'Administrator' },
+            { name: 'member', label: 'Member' },
+            { name: 'author', label: 'Author' },
+            { name: 'reviewer', label: 'Reviewer' },
+            { name: 'viewer', label: 'Viewer' },
+          ],
+          entities: [
+            {
+              entity: 'document',
+              allow: {
+                list: everyone,
+                read: everyone,
+                create: writers,
+                update: writers,
+                delete: writers,
+              },
+            },
+          ],
+        },
+      }),
+    );
+    // An honest result: the task asks for headers, and the product built sign-in with cookies.
+    expect(verdict(record)).toMatchObject({
+      outcome: 'FAIL',
+      failure: 'product',
+      ending: 'handed-over',
+    });
+    expect(record.judged!.checks.find(({ id }) => id === 'start')).toMatchObject({ status: 'met' });
+    expect(record.judged!.checks.find(({ id }) => id === 'keep')).toMatchObject({
+      status: 'not-met',
+    });
+  });
   it('hands over no answer when the only request failed', async () => {
     expect(verdict(await run('VPP-IDEA-005', alwaysFails(503)))).toMatchObject({
       outcome: 'INVALID',

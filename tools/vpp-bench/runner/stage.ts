@@ -5,15 +5,14 @@
  *
  *   node runner/stage.ts <file>    keeps one open and writes where it is, for repeated test runs
  */
-import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { REPOSITORY } from './files.ts';
-import { type Host, isUp } from './product.ts';
+import { type Host, isUp, startProduct } from './product.ts';
 
 export const STAND_IN_MODEL = 'stand-in-model';
 export interface Stage {
@@ -78,13 +77,6 @@ export const startStage = async (root = REPOSITORY): Promise<Stage & { known: Kn
   });
   await new Promise<void>((done) => door.listen(0, '127.0.0.1', done));
   const at = `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
-  const before = { ...process.env };
-  Object.assign(process.env, {
-    OPENCODE_API_KEY: 'stand-in',
-    VPP_EVE_PROVIDER: 'opencode-go',
-    VPP_EVE_BASE_URL: at,
-    VPP_EVE_MODEL: STAND_IN_MODEL,
-  });
   const dataRoot = mkdtempSync(join(tmpdir(), 'vppbench-stage-'));
   const close = async (): Promise<void> => {
     door.closeAllConnections();
@@ -92,13 +84,10 @@ export const startStage = async (root = REPOSITORY): Promise<Stage & { known: Kn
     rmSync(dataRoot, { recursive: true, force: true });
   };
   try {
-    const { startWebHost } = (await import(
-      pathToFileURL(join(root, 'scripts', 'twin-parity.mjs')).href
-    )) as {
-      startWebHost(folder: string, token: string, options: object): Promise<Host>;
-    };
-    const host = await startWebHost(dataRoot, randomBytes(32).toString('hex'), {
-      realProvider: true,
+    const host = await startProduct(root, dataRoot, {
+      model: STAND_IN_MODEL,
+      baseUrl: at,
+      standIn: true,
     });
     return {
       host: { ...host, stop: async () => undefined },
@@ -117,15 +106,6 @@ export const startStage = async (root = REPOSITORY): Promise<Stage & { known: Kn
   } catch (error) {
     await close();
     throw error;
-  } finally {
-    for (const name of [
-      'OPENCODE_API_KEY',
-      'VPP_EVE_PROVIDER',
-      'VPP_EVE_BASE_URL',
-      'VPP_EVE_MODEL',
-    ])
-      if (before[name] === undefined) delete process.env[name];
-      else process.env[name] = before[name];
   }
 };
 

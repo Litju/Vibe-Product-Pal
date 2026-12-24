@@ -41,11 +41,20 @@ pnpm -C tools/vpp-bench run bench help         # every other command
 check it is about, and nothing is left running. It starts several thousand containers and takes from
 half an hour to several hours, depending on the computer.
 
+To see that the product can be driven through every suite, without a model:
+
+```sh
+pnpm -C tools/vpp-bench run test:live          # Docker, Chrome, about half an hour
+```
+
 To try another agent on a task:
 
 ```sh
-pnpm -C tools/vpp-bench run bench give VPP-BE-003 ../somewhere/new   # what the agent may see
-pnpm -C tools/vpp-bench run bench judge VPP-BE-003 ../somewhere/result
+pnpm -C tools/vpp-bench run bench give VPP-IDEA-002 ../somewhere/new   # what the agent may see
+pnpm -C tools/vpp-bench run bench ask VPP-IDEA-002 ../talk.json "Who will use it?"
+pnpm -C tools/vpp-bench run bench judge VPP-IDEA-002 ../somewhere/result
+pnpm -C tools/vpp-bench run bench record VPP-IDEA-002 ../somewhere/result --run mine \
+  --agent some-agent --agent-version 1.2 --model some-model --conversation ../talk.json
 ```
 
 ## How a submission is judged
@@ -72,6 +81,7 @@ pnpm -C tools/vpp-bench run bench judge VPP-BE-003 ../somewhere/result
 | `runner/`   | Containers, request limits, records, scoring, the live driver, commands                                                         |
 | `registry/` | Task list, results of the controls, sources, protected ids, earlier results                                                     |
 | `spec/`     | Types and the frozen scoring protocol                                                                                           |
+| `live/`     | The proposed live run, and the public half of the owner's key once there is one                                                 |
 | `docs/`     | [Audit](docs/AUDIT_V1.md), [method](docs/METHOD.md), [protected tasks](docs/HOLDOUT.md), [live proposal](docs/LIVE_PROPOSAL.md) |
 
 Earlier results are in `registry/historical-ledger.json`, as they were recorded and with hashes only.
