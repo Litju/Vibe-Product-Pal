@@ -79,5 +79,13 @@
     "replacement": "",
     "note": "two tools from one branch use up every branch",
     "breaks": "invariant:loan.two_at_most"
+  },
+  {
+    "name": "blank-branch-is-another-one",
+    "file": "server/routes/loans.ts",
+    "from": "  if (typeof body.branch === 'string' && body.branch.trim() === '') input.branch = null;\n",
+    "replacement": "",
+    "note": "a branch of only spaces avoids the limit",
+    "breaks": "invariant:loan.two_at_most"
   }
 ]
