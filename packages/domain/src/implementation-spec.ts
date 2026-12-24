@@ -13,6 +13,7 @@ import type {
   AcceptedRequirementDetail,
   EnforceableElement,
   SystemPayloadV1,
+  SystemStateModel,
 } from './system';
 import { entityAccessFor, type SystemAccess } from './system-access';
 import { ACCESS_PATHS, endpointPath, entityPaths, screenFile } from './fullstack/naming';
@@ -428,6 +429,40 @@ const accessPredicates = (
 };
 
 /**
+ * The entity whose status moves exactly as a state model says: the same states, the same start
+ * and the same changes, no more and no fewer. Then the server enforces the whole of it.
+ */
+const transitionsOf = (
+  { states, initialStateId, transitions }: SystemStateModel,
+  model: SystemDataModel,
+): SystemEntity | undefined => {
+  const word = (text: string) =>
+    text
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '_');
+  const names = new Map(states.map(({ id, name }) => [id, word(name)]));
+  const same = (left: readonly string[], right: readonly string[]) =>
+    [...new Set(left)].sort().join() === [...new Set(right)].sort().join();
+  return model.entities.find((entity) =>
+    entity.invariants.some(
+      (rule) =>
+        rule.kind === 'transitions' &&
+        word(rule.initial) === names.get(initialStateId) &&
+        same(entity.fields.find(({ name }) => name === rule.field)?.values?.map(word) ?? [], [
+          ...names.values(),
+        ]) &&
+        same(
+          rule.allowed.map(({ from, to }) => `${word(from)}>${word(to)}`),
+          transitions.map(
+            ({ fromStateId, toStateId }) => `${names.get(fromStateId)}>${names.get(toStateId)}`,
+          ),
+        ),
+    ),
+  );
+};
+
+/**
  * Derives the implementation contract from exact accepted snapshots.
  *
  * Pure and deterministic: the same snapshots always produce the same spec and the same
@@ -606,6 +641,15 @@ export const deriveImplementationSpec = (
       });
   }
 
+  const kept = new Map(system.stateModels.map((item) => [item.id, transitionsOf(item, model)]));
+  for (const [sourceId, entity] of kept)
+    if (hasServer && entity !== undefined)
+      traces.push({
+        sourceId,
+        sourceKind: 'rule',
+        paths: entityPaths(entity).filter((path) => path.startsWith('server/routes/')),
+      });
+
   const gaps: ImplementationGap[] = [];
   const gap = (source: ImplementationGap['source'], sourceId: string, reason: string) =>
     gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
@@ -698,11 +742,11 @@ export const deriveImplementationSpec = (
       failure.id,
       `Failure mode "${failure.name}" has no generated detection or mitigation.`,
     );
-  for (const stateModel of system.stateModels)
+  for (const stateModel of system.stateModels.filter(({ id }) => kept.get(id) === undefined))
     gap(
       'system',
       stateModel.id,
-      `State model "${stateModel.name}" is only partly generated: its transitions are enforced only where a data model invariant declares them.`,
+      `State model "${stateModel.name}" is not what the generated code enforces: no "transitions" invariant has the same states, start and changes.`,
     );
   for (const flow of system.flows)
     if (flow.flowType === 'control')

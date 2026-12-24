@@ -148,6 +148,38 @@ describe('prose rules and what enforces them', () => {
     expect(unguarded.some(({ id }) => id.endsWith('-access-control'))).toBe(true);
   });
 
+  it('counts a state model as built only when the server moves exactly that way', () => {
+    const drawn = (change: (stateModel: any) => void = () => undefined) => {
+      const stateModel = {
+        name: 'Loan states',
+        subject: { kind: 'component', name: app.architecture.components![0]!.name },
+        states: [
+          { name: 'Out', description: 'With a member.' },
+          { name: 'Returned', description: 'Back on the shelf.' },
+        ],
+        initialState: 'Out',
+        transitions: [{ from: 'Out', to: 'Returned', trigger: 'The tool comes back.' }],
+        traceIds: ['core-use-cases'],
+      };
+      change(stateModel);
+      return gapsOf((draft) => (draft.stateModels = [stateModel]));
+    };
+    const { gaps, derived } = drawn();
+    expect(gaps).toEqual([]);
+    expect(derived.traces.find(({ sourceId }) => sourceId === 'state-model-001')?.paths).toEqual([
+      'server/routes/loans.ts',
+    ]);
+    const differs = (change: (stateModel: any) => void) =>
+      drawn(change).gaps.map(({ sourceId }) => sourceId);
+    expect(differs((it) => it.states.push({ name: 'Lost', description: 'Gone.' }))).toEqual([
+      'state-model-001',
+    ]);
+    expect(
+      differs((it) => it.transitions.push({ from: 'Returned', to: 'Out', trigger: 'Again.' })),
+    ).toEqual(['state-model-001']);
+    expect(differs((it) => (it.initialState = 'Returned'))).toEqual(['state-model-001']);
+  });
+
   it('stays a gap when nothing is named', () => {
     const { gaps } = gapsOf((draft) => delete draft.rules[0].enforcedBy);
     expect(gaps.map(({ sourceId }) => sourceId)).toEqual(['rule-001']);

@@ -369,7 +369,10 @@ export default defineTool({
         }),
       )
       .max(16)
-      .optional(),
+      .optional()
+      .describe(
+        'How something moves between states. It counts as built only when an entity has a "transitions" invariant with the same state names, start and changes; otherwise it is reported as not enforced.',
+      ),
     constraints: z
       .array(
         z.object({
