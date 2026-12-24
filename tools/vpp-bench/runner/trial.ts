@@ -1,16 +1,20 @@
-/** Starts one live trial, and only when it belongs to a plan the owner approved. */
+/** Starts one live trial, and only when it belongs to a run the owner approved. */
 import { readFileSync } from 'node:fs';
 import type { Task } from '../spec/types.ts';
+import { type Approval, checkApproval, type Statement } from './approval.ts';
 import { sha256, stable } from './files.ts';
-import { canDrive, runLive } from './live.ts';
-import type { Limits } from './record.ts';
+import { canDrive, productVersion, runLive } from './live.ts';
+import { type Limits, runnerVersion } from './record.ts';
 import { type Planned, requireFrozen } from './score.ts';
+import type { Script } from './standin.ts';
 import { evaluatorVersion, fingerprint, publicCorpus } from './tasks.ts';
+import { checkAttempt, checkTotals, holdRun } from './totals.ts';
 
 export interface Plan {
   readonly schema: 'vppbench.plan.v1';
   readonly run: string;
   readonly model: string;
+  readonly upstream: string;
   readonly trials: number;
   readonly limits: Readonly<Record<string, Limits>>;
   /** The most the whole run may use, repeats included. */
@@ -31,85 +35,128 @@ export const readPlan = (path: string): { plan: Plan; hash: string; planned: Pla
       mode: task.mode,
       split: task.split,
       track: task.track,
+      ...(plan.limits[id] === undefined ? {} : { limits: plan.limits[id] }),
     }));
   });
   return { plan, hash: sha256(stable(plan)), planned };
 };
-/** What approving a plan covers: the plan itself, these very tasks, this evaluator and protocol. */
-export const approvalHash = (path: string): string => {
+/** What the owner approves, worked out from what is here now. */
+export const statementOf = (path: string, productRoot: string): Statement => {
   const { plan, hash } = readPlan(path);
-  const tasks = publicCorpus()
-    .tasks.filter(({ id }) => plan.tasks.includes(id))
-    .map((task) => [task.id, fingerprint(task)]);
-  return sha256(stable([hash, tasks, evaluatorVersion(), requireFrozen()]));
+  const { commit, dirty } = productVersion(productRoot);
+  if (dirty) throw new Error('The product is not a clean checkout of one commit.');
+  if (stable(plan.total) !== stable(planTotals(plan)))
+    throw new Error('the totals of the plan do not add up');
+  return {
+    schema: 'vppbench.approval.v1',
+    run: plan.run,
+    plan: hash,
+    tasks: Object.fromEntries(
+      publicCorpus()
+        .tasks.filter(({ id }) => plan.tasks.includes(id))
+        .map((task) => [task.id, fingerprint(task)]),
+    ),
+    evaluator: evaluatorVersion(),
+    runner: runnerVersion(),
+    protocol: requireFrozen(),
+    product: commit,
+    upstream: plan.upstream,
+    model: plan.model,
+    total: plan.total,
+  };
 };
 export const planTotals = (plan: Plan): Limits => {
   const tries = plan.tasks.map((id) => plan.limits[id]);
   if (tries.some((limits) => limits === undefined))
     throw new Error('a task of the plan has no limits');
   const all = tries as Limits[];
-  const worst = [...all].sort((a, b) => b.requests - a.requests).slice(0, plan.repeats);
+  // Any trial may be the one that is repeated, so the largest of each count.
   const sum = (pick: (limits: Limits) => number): number =>
     all.reduce((total, limits) => total + pick(limits), 0) * plan.trials +
-    worst.reduce((total, limits) => total + pick(limits), 0);
+    all
+      .flatMap((limits) => Array.from({ length: plan.trials }, () => pick(limits)))
+      .sort((a, b) => b - a)
+      .slice(0, plan.repeats)
+      .reduce((total, amount) => total + amount, 0);
   return {
-    requests: sum((limits) => limits.requests),
-    tokens: sum((limits) => limits.tokens),
-    minutes: sum((limits) => limits.minutes),
+    requests: sum(({ requests }) => requests),
+    tokens: sum(({ tokens }) => tokens),
+    minutes: sum(({ minutes }) => minutes),
   };
 };
 
-const STAND_IN: Limits = { requests: 6, tokens: 50_000, minutes: 20 };
+/** Enough for a script, which never looks around. */
+const STAND_IN: Limits = { requests: 60, tokens: 9_000_000, minutes: 30 };
 
 export const liveTrial = async (
   task: Task,
   options: {
-    standIn: boolean;
+    standIn?: Script;
     trial: number;
     attempt: number;
     productRoot: string;
     plan?: string;
-    approve?: string;
+    approval?: string;
     run?: string;
     requests?: number;
   },
   say: (text: string) => void,
 ): Promise<boolean> => {
+  checkAttempt(options.attempt);
+  if (!Number.isInteger(options.trial) || options.trial < 1)
+    throw new Error('trials are counted from 1. Nothing was sent.');
   const why = canDrive(task);
   if (why !== null) {
     say(`UNSUPPORTED ${task.id}: ${why}`);
     return false;
   }
-  let limits: Limits = {
-    ...STAND_IN,
-    ...(options.requests === undefined ? {} : { requests: options.requests }),
-  };
-  let model = 'deepseek-v4.1-flash';
-  let run = options.run ?? `stand-in-${new Date().toISOString().replace(/[:.]/gu, '-')}`;
-  if (!options.standIn) {
-    if (options.plan === undefined)
-      throw new Error('A live trial needs --plan and --approve. Nothing was sent.');
-    const { plan } = readPlan(options.plan);
-    if (options.approve !== approvalHash(options.plan))
-      throw new Error('This plan was not approved as it stands now. Nothing was sent.');
-    const own = plan.limits[task.id];
-    if (!plan.tasks.includes(task.id) || own === undefined)
-      throw new Error(`${task.id} is not in the plan. Nothing was sent.`);
-    if (options.trial < 1 || options.trial > plan.trials)
-      throw new Error(`the plan has ${plan.trials} trials. Nothing was sent.`);
-    const { checkTotals } = await import('./totals.ts');
-    checkTotals(plan, task.id, options.trial, options.attempt);
-    [limits, model, run] = [own, plan.model, plan.run];
-  }
-  const record = await runLive(task, {
-    run,
+  const base = {
     trial: options.trial,
     attempt: options.attempt,
-    limits,
-    model,
     productRoot: options.productRoot,
-    standIn: options.standIn,
-  });
+  };
+  let release = (): void => undefined;
+  let record;
+  try {
+    if (options.standIn !== undefined)
+      record = await runLive(task, {
+        ...base,
+        run: options.run ?? `stand-in-${new Date().toISOString().replace(/[:.]/gu, '-')}`,
+        limits: {
+          ...STAND_IN,
+          ...(options.requests === undefined ? {} : { requests: options.requests }),
+        },
+        model: 'stand-in-model',
+        standIn: options.standIn,
+      });
+    else {
+      if (options.plan === undefined || options.approval === undefined)
+        throw new Error("A live trial needs --plan and the owner's --approval. Nothing was sent.");
+      const { plan } = readPlan(options.plan);
+      const approvedBy = checkApproval(
+        JSON.parse(readFileSync(options.approval, 'utf8')) as Approval,
+        statementOf(options.plan, options.productRoot),
+      );
+      const limits = plan.limits[task.id];
+      if (!plan.tasks.includes(task.id) || limits === undefined)
+        throw new Error(`${task.id} is not in the plan. Nothing was sent.`);
+      if (options.trial > plan.trials)
+        throw new Error(`the plan has ${plan.trials} trials. Nothing was sent.`);
+      say(`Approved with the key ${approvedBy}`);
+      release = holdRun(plan.run);
+      checkTotals(plan, task.id, options.trial, options.attempt);
+      record = await runLive(task, {
+        ...base,
+        run: plan.run,
+        limits,
+        model: plan.model,
+        upstream: plan.upstream,
+        approvedBy,
+      });
+    }
+  } finally {
+    release();
+  }
   say(
     `${record.outcome} (${record.failure}) ${task.id}: ended ${record.ending}${record.endingDetail === undefined ? '' : `, ${record.endingDetail}`}`,
   );

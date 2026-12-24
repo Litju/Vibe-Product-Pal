@@ -15,10 +15,17 @@ carries it, and `report` and `compare` refuse to work when it differs. The main 
 - PASS and FAIL are results. INVALID, UNSUPPORTED and NOT_RUN are not, and are shown beside them.
 - Reaching a limit of requests, tokens or time is a FAIL, because the limit is part of the task.
 - An invalid trial may be repeated once. Both are kept.
-- Under 10 results only counts are given, with no rate. From 10 on, a rate comes with a 95 percent
-  Wilson interval, and with the range it would have if everything without a result had failed or passed.
-- A comparison is paired by task, uses the exact McNemar test, and draws no conclusion from fewer than
-  6 pairs that differ.
+- The provider is looked at before the limits. When the last request that ended was let down by it, the
+  trial is INVALID, whatever the outage had used up by then.
+- The unit is the task. Trials of one task are not separate evidence, so a rate needs 10 different tasks,
+  and its 95 percent Wilson interval is as wide as their number makes it. Beside it stands the range it
+  would have if everything without a result had failed or passed. With several trials, `consistent` counts
+  the tasks that passed every time.
+- Every suite, mode, split and track is counted and compared by itself. A report refuses records of
+  different commits, models, judges, runners or limits, and any trial with the stand-in.
+- A comparison is paired by task and trial and uses the exact McNemar test. The test counts tasks, and a
+  task counts as solved when all its trials passed. It draws no conclusion from fewer than 6 tasks that
+  differ.
 
 ## Why a judge can be trusted
 
@@ -41,20 +48,76 @@ control that changed nothing cannot be built.
 `bench export-check` judges a repository that the product itself exported, without a model, from its own
 sample plan. It shows that what the product really makes can pass this judge.
 
+## How the product is given a task
+
+It takes an idea and no folder, so a driver sits between. It is a person: it writes ordinary sentences
+in the composer and presses the buttons on the page.
+
+| Task                        | What is put there first                   | What is said                               |
+| --------------------------- | ----------------------------------------- | ------------------------------------------ |
+| Idea                        | Nothing                                   | The brief, then answers to what is asked   |
+| Idea, `VPP-IDEA-006`        | The plan that was agreed before, accepted | The same                                   |
+| Idea, `VPP-IDEA-005`        | Nothing                                   | The brief. The answer to it is handed over |
+| Backend, `UPSTREAM-Z2R-001` | Nothing                                   | The brief, as in Full but without a change |
+| Frontend, QA, Delivery      | The files of the starter                  | The brief                                  |
+| Full                        | Nothing                                   | The idea, the rest, and later the change   |
+
+What is put there first goes through the ordinary commands of the product's own pages. It is read back
+and compared byte for byte, the door to the provider is still closed, and the record says what was done.
+Afterwards nothing is written through those commands. Two things are not as in the starter:
+
+- The product keeps a file `src/main.tsx` in every project. It is there as an empty module. It is taken
+  out of what is handed over only when it comes back untouched, and the record says so.
+- A project needs a `package.json`. A starter without one gets one that names no packages.
+
+The product keeps its plan as items and not as a file. `runner/render.ts` writes all of them down as they
+are, also what is open, later, ruled out, rejected or only proposed. The line `Status:` says "approved"
+only when the person approved these very words, which the driver records at that moment. That the product
+marked its plan as accepted is not an approval, and is noted.
+
+A step the product does not get through is its failure, as long as the product, the browser and Docker
+are still there. Otherwise the trial is INVALID. A wait can also fail because the pages of the product
+changed and the driver no longer finds a button. `test:live` shows that beforehand, on the same commit.
+
+**What cannot be given to it.** `VPP-DEL-004` starts with a `.env`, which the product never keeps in a
+project. That task is UNSUPPORTED. And an app that was put there can be changed but not looked at: the
+product starts a preview only for the kinds of app it makes itself.
+
+**The stand-in.** `runner/standin.ts` speaks the provider's Responses API and says what a script tells it.
+A test reads it with the very client the product uses. `test:live` goes through one task of each suite
+with it: the solution written with the product's own tools passes, one defect fails at its check, mere
+talk hands nothing over, an outage is INVALID, and an export that stays shut is the product's failure.
+
+## Another agent
+
+`give` writes what it may see. `ask` answers its questions as the person would, with the same words the
+product gets, and keeps the talk. `record` judges what it handed over and writes a record of its own kind.
+Such a record says that nobody held limits or counted requests.
+
 ## What a record holds
 
 Commit and source trees of the product, model, hashes of the protocol, evaluator, runner and images,
 fingerprint of the task, hash of the folder that was handed over, limits, requests and how each ended,
 tokens as reported and as counted, time, tool calls, turns and button presses of the person, anything a
-human did, stages, every check, security findings, how the run ended and why, and proof that its
-containers are gone. `bench replay` works the outcome out again from that, offline.
+human did, what was put there first, stages, every check, security findings, how the run ended and why,
+the key that approved it, and proof that its containers are gone.
+
+`bench replay` checks a record against its files and works the outcome out again from the stored checks,
+offline. That does not judge the folder again. `replay --judge` does, with Docker. The hash beside a record
+shows an accident and not a forgery: whoever can change the one can change the other. A report lists the
+hash of every record, so one that was published shows a later change.
 
 ## Limits, held before a request is sent
 
 `runner/gateway.mjs` stands between the product and the provider. A request leaves only after it has
 taken a numbered place on disk, and only while requests, tokens and time are left. Tokens can go over by
 the requests that were under way, which is recorded. A request that is still open when the time is up is
-cut off. `runner/totals.ts` refuses to start a trial that the rest of the plan's allowance could not cover.
+cut off. The product waits 120 seconds for an answer, and the gateway a little longer, so it never cuts
+off what the product would still have taken. `runner/totals.ts` refuses to start a trial that the rest of
+the plan's allowance could not cover, a third attempt, or a second trial at the same time.
+
+A live trial needs the owner's signature over the plan, the tasks, the judge, the whole runner, the
+protocol, the commit, the model and the address. See [LIVE_PROPOSAL.md](LIVE_PROPOSAL.md).
 
 ## What this benchmark cannot tell
 
@@ -78,6 +141,12 @@ cut off. `runner/totals.ts` refuses to start a trial that the rest of the plan's
   script that prints the right line would pass that one check. It would not pass any other.
 - **Product or model.** When an app is wrong, the record cannot say which of the two was at fault. The
   class `model` exists for the case that the product says so, and the driver cannot see that yet.
+- **A page nobody could look at.** In Frontend and Delivery trials the product works without a preview, so
+  a failure there may be about that and not about how well it writes pages.
+- **Apps with accounts.** The judge tells people apart by headers the brief names. The product builds
+  sign-in with cookies, and no task asks for that yet. [ACCOUNTS.md](ACCOUNTS.md) says what is missing.
+- **A bad line to the package registry.** The product installs packages in its own sandbox. When that
+  fails during a trial, the record cannot tell the network from the product.
 - **Much from few tasks.** Ten tasks a suite, in families that share a product, support no broad claim.
 
 A page runs in the judge's browser, inside the judge's container. Chromium's own sandbox is off there, as
