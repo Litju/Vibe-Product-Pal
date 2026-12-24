@@ -10,7 +10,7 @@ import {
   productPrototypeArtifactAsJson,
   type SystemDataModel,
 } from '@vibeproductpal/domain';
-import type { AcceptanceTarget, PrototypeChecksResult } from '../src';
+import type { AcceptanceTarget, PrototypeChecksResult, RunningAppBrowserPort } from '../src';
 import { context, createFixture, projectId } from './running-app-fixture';
 
 const dataModel: SystemDataModel = {
@@ -144,8 +144,8 @@ const shelfApp = (options: { readonly acceptsDuplicates?: boolean } = {}) => {
   return { listener, rows };
 };
 
-const setup = async (target?: AcceptanceTarget) => {
-  const fixture = await createFixture();
+const setup = async (target?: AcceptanceTarget, browser?: RunningAppBrowserPort) => {
+  const fixture = await createFixture(browser);
   const record = fixture.repository.record!;
   const edited = editArenaWorking(
     record.project,
@@ -243,5 +243,82 @@ describe('what proves a requirement', () => {
     const result = await (await setup()).checks();
     expect(result.ok).toBe(true);
     expect(result.checks.at(-1)!.requirements).toMatchObject({ basis: 'evaluator', passed: 0 });
+  });
+
+  /** A browser that sees the pages it is told of, and follows links between them. */
+  const browserFor = (
+    pages: Readonly<Record<string, { title: string; outline: string }>>,
+    links: Readonly<Record<string, string>>,
+  ): RunningAppBrowserPort => ({
+    availability: async () => ({ available: true, browser: 'test' }),
+    visit: async ({ path, steps }) => {
+      const click = steps[0];
+      const name = click?.action === 'click' && 'name' in click.target ? click.target.name : null;
+      const to = name === null ? path : links[name];
+      const at = to ?? path;
+      return {
+        steps:
+          click === undefined
+            ? []
+            : [{ action: 'click', ok: to !== undefined, detail: to ?? 'There is no such link.' }],
+        page: {
+          path: at,
+          httpStatus: 200,
+          title: '',
+          outline: '',
+          ...pages[at],
+          outlineTruncated: false,
+          pageHeight: 800,
+          consoleErrors: [],
+          failedRequests: [],
+          refusedRequests: [],
+          dialogs: [],
+          horizontalOverflow: {
+            overflowing: false,
+            pageWidth: 1280,
+            viewportWidth: 1280,
+            widest: [],
+          },
+          accessibility: null,
+        },
+      };
+    },
+  });
+  const screens = fullstackApp()
+    .implementation!.predicates.filter(({ kind }) => kind === 'ui-screen')
+    .map(({ statement }) => ({
+      name: /"(.+)"/u.exec(statement)![1]!,
+      route: / at (\S+)\.$/u.exec(statement)![1]!,
+    }));
+  const pages = Object.fromEntries(
+    screens.map(({ name, route }) => [route, { title: name, outline: `heading "${name}"` }]),
+  );
+  const links = Object.fromEntries(screens.map(({ name, route }) => [name, route]));
+  const outcome = async (browser: RunningAppBrowserPort) =>
+    (await (await setup(await targetFor(shelfApp()), browser)).checks()).checks.at(-1)!;
+
+  it('proves screens and links where the host has a browser', async () => {
+    const last = await outcome(browserFor(pages, links));
+    expect(last.ok, last.output).toBe(true);
+    // Everything but the form, which is not tried here.
+    expect(last.requirements!.total - last.requirements!.passed).toBe(1);
+  });
+
+  it('sees a link that leads elsewhere and a screen that shows another one', async () => {
+    const [first, second] = [screens[0]!, screens[1]!];
+    const misled = await outcome(browserFor(pages, { ...links, [second.name]: first.route }));
+    expect(misled.output).toContain(`FAILED ui-navigation:`);
+    expect(misled.ok).toBe(false);
+    const same = { title: `${first.name} ${second.name}`, outline: 'heading "Same"' };
+    const twins = await outcome(
+      browserFor({ ...pages, [first.route]: same, [second.route]: same }, links),
+    );
+    expect(twins.output).toContain('shows exactly what');
+  });
+
+  it('does not call a differently named link a failure, or a proof', async () => {
+    const last = await outcome(browserFor(pages, {}));
+    expect(last.ok, last.output).toBe(true);
+    expect(last.output).toContain('not observed ui-navigation:');
   });
 });

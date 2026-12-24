@@ -25,6 +25,7 @@ import {
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
 import { observeRequirements } from './acceptance/observe.mjs';
+import { observeScreens } from './acceptance/observe-screens';
 import { sha256FileContent } from './export-service';
 import {
   canonicalProjectFingerprint,
@@ -869,7 +870,20 @@ export class PrototypeApplicationService {
       };
     let run;
     try {
-      run = await observeRequirements({ spec, target });
+      const { browser } = this.options;
+      const screens =
+        browser !== undefined && (await browser.availability()).available
+          ? await observeScreens({ spec, url: target.url, browser })
+          : [];
+      const seen = new Set(screens.map(({ predicateId }) => predicateId));
+      const { complete, observations } = await observeRequirements({ spec, target });
+      run = {
+        complete,
+        observations: [
+          ...observations.filter(({ predicateId }) => !seen.has(predicateId)),
+          ...screens,
+        ],
+      };
     } finally {
       await target.close();
     }

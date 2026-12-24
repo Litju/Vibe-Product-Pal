@@ -59,7 +59,7 @@ export const observeRequirements = async ({ spec, target }) => {
           ? evidence.join(', ')
           : (failing?.detail ??
             (NEEDS_BROWSER.has(kind)
-              ? 'It needs a browser, which this check does not use.'
+              ? 'It needs a browser, which was not used here.'
               : 'No check here can show it.')),
     };
   });
