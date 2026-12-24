@@ -46,17 +46,8 @@ export const readTree = (root: string, skip: readonly string[] = []): Tree => {
   walk(root, '');
   return tree;
 };
-/** With the links it is given, so that adding or dropping one shows. Without any it is as it always was. */
-export const treeHash = (
-  files: ReadonlyMap<string, Buffer>,
-  links: readonly string[] = [],
-): string =>
-  sha256(
-    [
-      ...[...files].map(([path, bytes]) => `${sha256(bytes)}  ${path}\n`),
-      ...links.map((path) => `link  ${path}\n`),
-    ].join(''),
-  );
+export const treeHash = (files: ReadonlyMap<string, Buffer>): string =>
+  sha256([...files].map(([path, bytes]) => `${sha256(bytes)}  ${path}\n`).join(''));
 
 export const writeTree = (
   root: string,

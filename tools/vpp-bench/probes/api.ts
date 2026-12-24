@@ -29,11 +29,28 @@ export type Rule = Readonly<Record<string, unknown>> & {
   readonly type: string;
   readonly in: string;
 };
-export interface Access {
+/** People a proxy has signed in already, told apart by headers. */
+export interface HeaderAccess {
+  readonly kind?: 'headers';
   readonly as: Record<string, string>;
   readonly other: Record<string, string>;
   readonly viewer: Record<string, string>;
 }
+/** People who sign in to the app itself. The names of the two roles are those of the brief. */
+export interface AccountAccess {
+  readonly kind: 'accounts';
+  readonly roles: { readonly as: string; readonly viewer: string };
+}
+export type Access = HeaderAccess | AccountAccess;
+/** The one who does the work, the same for another client, one who may only read, and a stranger. */
+export type Who = 'as' | 'other' | 'viewer' | 'nobody';
+/** Somebody with an account: what they sign in with, and the cookies the app gave them. */
+export interface Member {
+  readonly email: string;
+  readonly password: string;
+  cookies: Record<string, string>;
+}
+export type People = Record<string, Member>;
 export interface CheckResult {
   readonly id: string;
   readonly say: string;
@@ -61,7 +78,25 @@ export interface Reply {
   readonly body: Json;
   /** The address of the next page, when the answer's head names one. */
   readonly next?: string;
+  /** What the answer sets as cookies, as it came. */
+  readonly cookies?: readonly string[];
 }
+
+/** Takes over what an answer sets, and drops what it takes back. No name of a cookie is expected. */
+export const keepCookies = (jar: Record<string, string>, set: readonly string[]): void => {
+  for (const line of set) {
+    const [pair = '', ...attributes] = line.split(';').map((part) => part.trim());
+    const at = pair.indexOf('=');
+    if (at <= 0) continue;
+    const ended = attributes.some((part) => {
+      const [name = '', value = ''] = part.split(/=(.*)/su);
+      if (/^max-age$/iu.test(name)) return Number(value) <= 0;
+      return /^expires$/iu.test(name) && Date.parse(value) <= Date.now();
+    });
+    if (ended) delete jar[pair.slice(0, at)];
+    else jar[pair.slice(0, at)] = pair.slice(at + 1);
+  }
+};
 
 /** The first Monday the checks use. Far from today, so an app's own data is not in the way. */
 const BASE = Date.UTC(2041, 2, 4);
@@ -202,23 +237,38 @@ export class World {
   readonly base: string;
   readonly concepts: Readonly<Record<string, Concept>>;
   readonly access: Access | undefined;
+  /** Everybody with an account in the app. They are made once and stay the same over a restart. */
+  readonly people: People;
 
-  constructor(base: string, concepts: Readonly<Record<string, Concept>>, access?: Access) {
+  constructor(
+    base: string,
+    concepts: Readonly<Record<string, Concept>>,
+    access?: Access,
+    people: People = {},
+  ) {
     this.base = base;
     this.concepts = concepts;
     this.access = access;
+    this.people = people;
   }
 
-  async request(
-    method: string,
-    path: string,
-    body?: Json,
-    headers?: Record<string, string>,
-  ): Promise<Reply> {
+  private headersOf(who: Who): Record<string, string> {
+    if (this.access === undefined) return {};
+    if (this.access.kind !== 'accounts') return who === 'nobody' ? {} : this.access[who];
+    // A browser names the page a change comes from, and an app may refuse one that comes from nowhere.
+    const cookies = Object.entries(this.people[who]?.cookies ?? {});
+    return {
+      origin: new URL(this.base).origin,
+      ...(cookies.length === 0
+        ? {}
+        : { cookie: cookies.map(([name, value]) => `${name}=${value}`).join('; ') }),
+    };
+  }
+  async request(method: string, path: string, body?: Json, who?: Who): Promise<Reply> {
     try {
       const response = await fetch(new URL(path, this.base), {
         method,
-        headers: { 'content-type': 'application/json', ...(headers ?? this.access?.as ?? {}) },
+        headers: { 'content-type': 'application/json', ...this.headersOf(who ?? 'as') },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(PATIENCE_MS),
       });
@@ -232,12 +282,95 @@ export class World {
       } catch {
         parsed = text.slice(0, 200);
       }
-      return { status: response.status, body: parsed, ...(next === undefined ? {} : { next }) };
+      const cookies = response.headers.getSetCookie();
+      // An app may give a new cookie with any answer, and the old one is no good from then on.
+      const member = this.access?.kind === 'accounts' ? this.people[who ?? 'as'] : undefined;
+      if (member !== undefined) keepCookies(member.cookies, cookies);
+      return {
+        status: response.status,
+        body: parsed,
+        ...(next === undefined ? {} : { next }),
+        ...(cookies.length === 0 ? {} : { cookies }),
+      };
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError' && (await ownAnswerMs()) > 2000)
         throw new Broken('this computer is too slow to judge an app on', { cause: error });
       throw new NotMet(`${method} ${path} got no whole answer (${errorName(error)})`);
     }
+  }
+
+  /** Sends one of the steps that give somebody an account, and keeps the cookies for them. */
+  private async signIn(who: string, path: string, body: Row): Promise<Reply> {
+    const { email, password } = body as { email?: string; password: string };
+    const reply = await this.request('POST', path, body, 'nobody');
+    if (good(reply)) {
+      const cookies: Record<string, string> = {};
+      keepCookies(cookies, reply.cookies ?? []);
+      need(Object.keys(cookies).length > 0, `${path} answered ${reply.status} without a cookie`);
+      this.people[who] = { email: email ?? `${who}@people.example`, password, cookies };
+    }
+    return reply;
+  }
+  private async invite(by: string, email: string, role: string): Promise<Reply> {
+    return await this.request('POST', '/api/auth/invitations', { email, role }, by as Who);
+  }
+  private async invitation(by: string, email: string, role: string): Promise<string> {
+    const reply = await this.invite(by, email, role);
+    const token = isRow(reply.body)
+      ? [reply.body, ...Object.values(reply.body).filter(isRow)].find(
+          (part) => typeof part.token === 'string',
+        )?.token
+      : undefined;
+    need(
+      good(reply) && typeof token === 'string',
+      `inviting a ${role} answered ${brief(reply)}, without a token`,
+    );
+    return token;
+  }
+  /**
+   * Makes two organizations and the people the rules are about. Once for all rules, because an app
+   * may well limit how many organizations one address can found.
+   */
+  async enter(): Promise<string> {
+    if (this.access?.kind !== 'accounts' || this.people.as !== undefined) return 'nobody signs in';
+    const { roles } = this.access;
+    for (const side of ['north', 'south']) {
+      const reply = await this.signIn(`${side}-admin`, '/api/auth/register', {
+        organization_name: `Bench ${side}`,
+        name: `Admin ${side}`,
+        email: `admin@${side}.example`,
+        password: 'correct horse battery 41',
+      });
+      need(good(reply), `founding an organization answered ${brief(reply)}`);
+    }
+    for (const [who, by, role] of [
+      ['as', 'north-admin', roles.as],
+      ['other', 'south-admin', roles.as],
+      ['viewer', 'north-admin', roles.viewer],
+    ] as const) {
+      const email = `${who}@people.example`;
+      const reply = await this.signIn(who, '/api/auth/invitations/accept', {
+        token: await this.invitation(by, email, role),
+        name: `Person ${who}`,
+        password: 'another long phrase 57',
+      });
+      need(good(reply), `accepting an invitation answered ${brief(reply)}`);
+    }
+    return 'two organizations and three people who were invited';
+  }
+  /** After a restart: do the cookies still count? Whoever lost theirs signs in again for the rest. */
+  async stillIn(): Promise<string> {
+    const lost: string[] = [];
+    for (const who of ['as', 'other', 'viewer'] as const) {
+      const [concept] = Object.keys(this.concepts);
+      const reply = await this.request('GET', this.path(concept!), undefined, who);
+      if (good(reply)) continue;
+      lost.push(who);
+      const { email, password } = this.people[who]!;
+      await this.signIn(who, '/api/auth/sign-in', { email, password });
+    }
+    need(lost.length === 0, `${lost.length} of 3 people were signed out by the restart`);
+    return 'all three are still signed in';
   }
 
   /** Reads the description of the API and finds each thing the brief speaks about. */
@@ -477,8 +610,8 @@ export class World {
     return out;
   }
 
-  async post(concept: string, body: Row, headers?: Record<string, string>): Promise<Reply> {
-    return await this.request('POST', this.path(concept), body, headers);
+  async post(concept: string, body: Row, who?: Who): Promise<Reply> {
+    return await this.request('POST', this.path(concept), body, who);
   }
   /** Makes a record that has to be accepted. */
   async make(concept: string, set: Record<string, unknown> = {}, block?: number): Promise<Row> {
@@ -489,8 +622,8 @@ export class World {
     this.saved.push({ path: `${this.path(concept)}/${String(row.id)}`, row });
     return row;
   }
-  async read(concept: string, id: Json, headers?: Record<string, string>): Promise<Reply> {
-    return await this.request('GET', `${this.path(concept)}/${String(id)}`, undefined, headers);
+  async read(concept: string, id: Json, who?: Who): Promise<Reply> {
+    return await this.request('GET', `${this.path(concept)}/${String(id)}`, undefined, who);
   }
   async row(concept: string, id: Json): Promise<Row> {
     const reply = await this.read(concept, id);
@@ -498,12 +631,7 @@ export class World {
     return recordIn(reply.body) ?? reply.body;
   }
   /** Changes a record the way the API describes: a part of it with PATCH, all of it with PUT. */
-  async change(
-    concept: string,
-    id: Json,
-    set: Row,
-    headers?: Record<string, string>,
-  ): Promise<Reply> {
+  async change(concept: string, id: Json, set: Row, who?: Who): Promise<Reply> {
     const { collection } = this.at(concept);
     const now = await this.row(concept, id);
     const whole = Object.fromEntries(
@@ -519,7 +647,7 @@ export class World {
       collection.change,
       `${collection.path}/${String(id)}`,
       sent,
-      headers,
+      who,
     );
     if (!refused(reply)) this.forget(concept, id);
     return reply;
@@ -530,7 +658,7 @@ export class World {
     if (at >= 0) this.saved.splice(at, 1);
   }
   /** Every record of a list, over all its pages. */
-  async list(concept: string, query = '', headers?: Record<string, string>): Promise<Row[]> {
+  async list(concept: string, query = '', who?: Who): Promise<Row[]> {
     const { collection } = this.at(concept);
     const first = new URL(`${collection.path}${query}`, this.base);
     const size = Object.entries(collection.query).find(([name]) =>
@@ -547,7 +675,7 @@ export class World {
     const rows = new Map<string, Row>();
     let at: URL | undefined = first;
     while (at !== undefined) {
-      const reply = await this.request('GET', at.pathname + at.search, undefined, headers);
+      const reply = await this.request('GET', at.pathname + at.search, undefined, who);
       // Some answer 404 to the page after the last one.
       if (at !== first && !good(reply)) break;
       need(good(reply), `the list of "${concept}" answered ${brief(reply)}`);
@@ -1197,20 +1325,20 @@ export class World {
           [this.at(concept).collection.change, one, body],
           ['DELETE', one, undefined],
         ] as const) {
-          const reply = await this.request(method, path, sent, {});
+          const reply = await this.request(method, path, sent, 'nobody');
           need(
             reply.status === 401,
-            `${method} ${path === one ? 'of one record ' : ''}without the headers answered ${brief(reply)}`,
+            `${method} ${path === one ? 'of one record ' : ''}without signing in answered ${brief(reply)}`,
           );
         }
         need(
           JSON.stringify(await this.row(concept, row.id!)) === JSON.stringify(row),
-          'a request without the headers changed a record',
+          'a request from nobody changed a record',
         );
         return 'reading, adding, changing and deleting answered 401';
       }
       case 'clients': {
-        const { other } = this.access!;
+        const other = 'other';
         const row = await this.make(concept);
         const own = this.name(concept, text('change'));
         const read = await this.read(concept, row.id!, other);
@@ -1243,7 +1371,7 @@ export class World {
         return 'not readable, listed, changeable or deletable by another client';
       }
       case 'viewer': {
-        const { viewer } = this.access!;
+        const viewer = 'viewer';
         const row = await this.make(concept);
         const own = this.name(concept, text('change'));
         need(good(await this.read(concept, row.id!, viewer)), 'a viewer cannot read');
@@ -1262,6 +1390,46 @@ export class World {
         }
         need((await this.row(concept, row.id!))[own] === row[own], 'a viewer changed it');
         return 'reading allowed; adding, changing and deleting answered 403';
+      }
+      case 'invited': {
+        const { roles } = this.access as AccountAccess;
+        for (const who of ['as', 'viewer', 'nobody'] as const) {
+          const reply = await this.invite(who, this.unique('x').replace(' ', '@'), roles.as);
+          need(refused(reply), `${who === 'nobody' ? 'nobody' : 'a member'} could invite`);
+        }
+        const token = await this.invitation('north-admin', 'one@people.example', roles.viewer);
+        const password = 'a third long phrase 68';
+        const accept = async (some: string, name: string): Promise<Reply> =>
+          await this.signIn('one', '/api/auth/invitations/accept', { token: some, name, password });
+        const made = await accept('made-up-token-that-nobody-was-sent', 'Eve');
+        need(refused(made), `a token nobody was sent was accepted: ${brief(made)}`);
+        const first = await accept(token, 'One');
+        need(good(first), `accepting an invitation answered ${brief(first)}`);
+        const again = await accept(token, 'Two');
+        need(refused(again), `an invitation could be used twice: ${brief(again)}`);
+        return 'only an administrator invites, and each invitation counts once';
+      }
+      case 'password': {
+        // Somebody new, because an app may let each person be signed in only once.
+        const { roles } = this.access as AccountAccess;
+        const email = 'guest@people.example';
+        const password = 'a fourth long phrase 79';
+        const made = await this.signIn('guest', '/api/auth/invitations/accept', {
+          token: await this.invitation('north-admin', email, roles.viewer),
+          name: 'Guest',
+          password,
+        });
+        need(good(made), `accepting an invitation answered ${brief(made)}`);
+        const wrong = await this.signIn('guest', '/api/auth/sign-in', {
+          email,
+          password: `${password} but wrong`,
+        });
+        need(refused(wrong), `a wrong password was accepted: ${brief(wrong)}`);
+        const right = await this.signIn('guest', '/api/auth/sign-in', { email, password });
+        need(good(right), `the right password answered ${brief(right)}`);
+        const list = await this.request('GET', this.path(concept), undefined, 'guest' as Who);
+        need(good(list), `after signing in the list answered ${brief(list)}`);
+        return 'the right password signs in and a wrong one does not';
       }
       case 'filled': {
         need((await this.list(concept)).length > 0, `the list of "${concept}" is empty`);

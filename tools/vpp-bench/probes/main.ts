@@ -13,6 +13,7 @@ import {
   runRules,
   type Access,
   type CheckResult,
+  type People,
   type Concept,
   type Row,
   type Rule,
@@ -30,6 +31,10 @@ interface Job {
   readonly durable?: [string, string];
   /** The records are looked for on another, empty folder, where none of them may be. */
   readonly elsewhere?: boolean;
+  /** The accounts made before the restart, with their cookies. */
+  readonly people?: People;
+  /** The id and sentence of the check that they are still signed in. */
+  readonly sessions?: [string, string];
 }
 
 const job = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Job;
@@ -58,9 +63,20 @@ const main = async (): Promise<void> => {
   const all = [...job.screens, ...job.rules];
   if (!(await awake()))
     return finish({ answered: false, checks: unreached(all, 'the app did not answer'), saved: [] });
-  const world = new World(job.base, job.concepts, job.access);
+  const world = new World(job.base, job.concepts, job.access, job.people);
   if (job.saved !== undefined && job.durable !== undefined) {
     const [id, say] = job.durable;
+    if (job.sessions !== undefined)
+      try {
+        await world.discover();
+        const [own, sentence] = job.sessions;
+        const detail = await world.stillIn();
+        checks.push({ id: own, say: sentence, status: 'met', detail });
+      } catch (error) {
+        if (!(error instanceof NotMet)) throw error;
+        const [own, sentence] = job.sessions;
+        checks.push({ id: own, say: sentence, status: 'not-met', detail: error.message });
+      }
     try {
       const compare = job.elsewhere === true ? compareAbsent : compareSaved;
       checks.push({ id, say, status: 'met', detail: await compare(world, job.saved) });
@@ -80,6 +96,17 @@ const main = async (): Promise<void> => {
       answered: true,
       problem,
       checks: unreached(all, 'the API was not found'),
+      saved: [],
+    });
+  }
+  try {
+    await world.enter();
+  } catch (error) {
+    if (!(error instanceof NotMet)) throw error;
+    return finish({
+      answered: true,
+      outside: error.message,
+      checks: unreached(all, 'nobody could sign in'),
       saved: [],
     });
   }
@@ -126,7 +153,7 @@ const main = async (): Promise<void> => {
         : entry,
     );
   }
-  finish({ answered: true, checks, saved });
+  finish({ answered: true, checks, saved, people: world.people });
 };
 
 await main();

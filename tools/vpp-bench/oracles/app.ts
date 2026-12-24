@@ -8,7 +8,7 @@
  */
 import { posix } from 'node:path';
 import { referenceApp } from '../controls/apps.ts';
-import type { Row, Rule } from '../probes/api.ts';
+import type { People, Row, Rule } from '../probes/api.ts';
 import { PAGE_TERMS } from '../probes/terms.ts';
 import { Box, inRoom } from '../runner/box.ts';
 import type { Tree } from '../runner/files.ts';
@@ -36,6 +36,8 @@ const SAYS = {
   tests: "Its own tests run and pass. (Known only from the repository's own output.)",
   start: 'It starts and answers at the address it is given.',
   described: 'It describes an API that has what the brief speaks about.',
+  accounts: 'People found an organization, are invited to it and sign in, at the given addresses.',
+  sessions: 'Whoever is signed in stays signed in when the app is stopped and started again.',
   folder: 'It keeps its data in the folder named by `DATA_DIR`, and nowhere else.',
 };
 interface Package {
@@ -53,6 +55,9 @@ interface Probed {
   readonly cut?: string;
   readonly checks: CheckResult[];
   readonly saved: { path: string; row: Row }[];
+  /** Why nobody could get an account, when nobody could. */
+  readonly outside?: string;
+  readonly people?: People;
 }
 
 /** Results in the order they were asked for. What could not be tried is said to be so. */
@@ -456,6 +461,7 @@ const judgeInRoom = async (
   ];
   const rules: Entry[] = app.rules.filter(([id]) => id !== durableId);
   if (options.backwards === true) rules.reverse();
+  const accounts = app.access?.kind === 'accounts';
   const expected: [string, string][] = [
     ['repository', SAYS.repository],
     ['install', SAYS.install],
@@ -464,11 +470,13 @@ const judgeInRoom = async (
     ...app.demands.map((demand): [string, string] => [demand, DEMANDS[demand]]),
     ['start', SAYS.start],
     ['described', SAYS.described],
+    ...(accounts ? [['accounts', SAYS.accounts] as [string, string]] : []),
     ...rules.map(([id, rule]): [string, string] => [id, rule.say]),
     ...screens.map(([id, screen]): [string, string] => [`page:${id}`, screen.say]),
     ...(screens.length > 0
       ? Object.entries(PAGE_TERMS).map(([id, say]): [string, string] => [`page:${id}`, say])
       : []),
+    ...(accounts ? [['sessions', SAYS.sessions] as [string, string]] : []),
     ...(durable === undefined ? [] : [[durableId, durable.say] as [string, string]]),
     ['folder', SAYS.folder],
   ];
@@ -618,6 +626,7 @@ const judgeInRoom = async (
     )
       return finish();
     if (!ledger.gate('described', SAYS.described, first.problem)) return finish();
+    if (accounts && !ledger.gate('accounts', SAYS.accounts, first.outside)) return finish();
     // The probe reports screens first, and a rule can have the same name as a screen.
     const pageCount = screens.length === 0 ? 0 : screens.length + Object.keys(PAGE_TERMS).length;
     for (const [index, check] of first.checks.entries())
@@ -659,12 +668,23 @@ const judgeInRoom = async (
           screens: [],
           saved: first.saved,
           durable: [durableId, durable.say],
+          ...(accounts ? { people: first.people, sessions: ['sessions', SAYS.sessions] } : {}),
         },
         4,
       );
       if (!after.answered || after.cut !== undefined) doubt();
       ledger.checks.push(
-        after.checks[0] ?? {
+        ...(accounts
+          ? [
+              after.checks[0] ?? {
+                id: 'sessions',
+                say: SAYS.sessions,
+                status: 'not-met' as const,
+                detail: 'it did not start again',
+              },
+            ]
+          : []),
+        after.checks[accounts ? 1 : 0] ?? {
           id: durableId,
           say: durable.say,
           status: 'not-met',
@@ -681,6 +701,7 @@ const judgeInRoom = async (
         rules: [],
         screens: [],
         saved: first.saved,
+        ...(accounts ? { people: first.people } : {}),
         durable: ['folder', SAYS.folder],
         elsewhere: true,
       },

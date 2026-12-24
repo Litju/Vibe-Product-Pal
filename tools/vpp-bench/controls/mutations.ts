@@ -15,7 +15,7 @@ interface LooseModel {
   })[];
 }
 
-const patch =
+export const patch =
   (file: string, find: string, replace: string): Mutation =>
   (files) => {
     const source = files[file];

@@ -4,10 +4,12 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { accountsControls, accountsTask } from '../controls/accounts.ts';
 import { foreignSource, registryTrouble, testsPassed } from '../oracles/app.ts';
-import { type Concept, NotMet, World } from '../probes/api.ts';
+import { type Concept, keepCookies, NotMet, World } from '../probes/api.ts';
 import { tellsRefusal } from '../probes/ui.ts';
-import { readTree, tar, treeHash } from '../runner/files.ts';
+import { readTree, tar } from '../runner/files.ts';
+import { publicCorpus } from '../runner/tasks.ts';
 
 const REGISTRY = 'https://registry.npmjs.org/a/-/a-1.0.0.tgz';
 
@@ -158,11 +160,6 @@ describe('the archive a box gets', () => {
       rmSync(folder, { recursive: true });
     }
   });
-  it('has a hash that a link changes, and that stays what it was without one', () => {
-    const files = new Map([['a', Buffer.from('x')]]);
-    expect(treeHash(files, [])).toBe(treeHash(files));
-    expect(treeHash(files, ['b'])).not.toBe(treeHash(files));
-  });
 });
 
 describe('what a page says when it refuses', () => {
@@ -309,5 +306,27 @@ describe('the checks over HTTP', () => {
       setTimeout(() => request.socket.destroy(), 20);
     });
     await expect(found.request('GET', '/visits')).rejects.toThrow(NotMet);
+  });
+});
+
+describe('an app with accounts', () => {
+  it('has its cookies kept as they are, and taken back when it says so', () => {
+    const jar: Record<string, string> = {};
+    keepCookies(jar, ['any-name=a=b; Path=/; HttpOnly', 'other=1; Max-Age=60']);
+    expect(jar).toEqual({ 'any-name': 'a=b', other: '1' });
+    keepCookies(jar, ['any-name=; Max-Age=0', 'other=2; Expires=Thu, 01 Jan 1970 00:00:00 GMT']);
+    expect(jar).toEqual({});
+  });
+  it('has a draft of a task that says all it grades and counts nowhere', () => {
+    for (const [, rule] of [...accountsTask.app!.rules, ...accountsTask.app!.screens])
+      expect(accountsTask.brief).toContain(rule.say);
+    for (const address of ['register', 'invitations', 'invitations/accept', 'sign-in'])
+      expect(accountsTask.brief).toContain(`\`POST /api/auth/${address}\``);
+    expect(publicCorpus().tasks.map(({ id }) => id)).not.toContain(accountsTask.id);
+  });
+  it('has controls that each change something', () => {
+    const [good, ...others] = accountsControls().map(({ files }) => JSON.stringify(files));
+    expect(new Set(others).size).toBe(others.length);
+    expect(others).not.toContain(good);
   });
 });

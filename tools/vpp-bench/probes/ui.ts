@@ -260,7 +260,18 @@ export class Person {
     const page = await this.browser.newPage();
     this.current = page;
     this.loading.clear();
-    if (this.world.access !== undefined) await page.setExtraHTTPHeaders(this.world.access.as);
+    const { access, people } = this.world;
+    if (access?.kind === 'accounts')
+      for (const [name, value] of Object.entries(people.as?.cookies ?? {}))
+        await this.browser.setCookie({
+          name,
+          value,
+          domain: new URL(this.world.base).hostname,
+          path: '/',
+          httpOnly: true,
+          sameSite: 'Strict',
+        });
+    else if (access !== undefined) await page.setExtraHTTPHeaders(access.as);
     page.on('pageerror', (error) =>
       this.errors.push(error instanceof Error ? error.message : String(error)),
     );
