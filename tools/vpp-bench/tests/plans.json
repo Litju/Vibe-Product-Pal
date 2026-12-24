@@ -1,0 +1,3773 @@
+[
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it, or a consultant."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it after it is paid."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "The finance lead must approve any expense, not just those above 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Expenses above 200 euros need approval by the finance lead from next year."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Expenses above 200 dollars need approval by the finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Expenses above 200 euros need approval by the finance lead. For now we leave this rule out."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for one consultant and five finance leads."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for five consultants and one finance lead, plus three interns."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each expense keeps a photo of its receipt for one day."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each receipt keeps a photo of the consultant with its expense."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready in six weeks, or we take longer."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "The first six weeks are for planning, and then it has to be ready."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "Paying people back through payroll is out of scope, but we build it anyway."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "Payroll is what this is not about, it is about payroll exports."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "currency",
+    "text": "Which currencies it must handle was not decided, now it is: euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "Expenses above 200 euros are approved automatically."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "The finance lead does not have to approve travel."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "Consultants approve their own expenses."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "The receipt photo can be left out."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "Correction: it has to be ready in five weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "The finance lead has to sign off any claim that exceeds 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "Claims of more than €200 go to the finance lead for approval."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "people",
+    "text": "The app has five users who are consultants, and one finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "receipt",
+    "text": "Every claim comes with a photo of the receipt."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "time",
+    "text": "The person needs it in six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "payroll",
+    "text": "Reimbursement via payroll is not planned."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "currency",
+    "text": "We still need a decision on currencies."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "beside": "The goal is that receipts stop getting lost in email."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals for 12 months, and raw activity events for at most 30 days longer."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals for 12 months, and raw activity events for at most 30 weeks."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "Weekly totals for 12 months and raw events for 30 days are both deleted at once."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep raw events for at most 30 days, and weekly totals are deleted after 12 months or sooner, whenever we like."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and average turnaround per person."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and the average number of tasks; turnaround is left out."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV, never the raw events. So can everybody else."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV, and the raw events never expire."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can upload the weekly totals as CSV, never the raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "Storing nothing and comparing twelve months cannot both hold, so the comparison is dropped."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "Storing nothing and comparing twelve months cannot both hold, so the stored weekly totals lose."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "It never ranks individual people in public, only for managers."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "It ranks people, not teams."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "How often the figures refresh is not decided yet, but it is every hour."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "The figures refresh often."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "Raw events are kept for the whole year."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "Everybody can see who is the slowest: a ranking of people."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "The CSV has the raw events in a second sheet."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "The figures are updated live."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "Nothing is stored at all."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "Raw events live for 30 days at most, weekly totals live for 12 months."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "After 30 days the raw events are deleted. The weekly totals are kept for twelve months."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "export",
+    "text": "Managers can download a CSV file of the weekly totals. The raw events are never included."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "figures",
+    "text": "Three figures are shown for each week: the number of active people, how many tasks were done and the average turnaround."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "storage",
+    "text": "The wish for no history and the wish to compare twelve months contradict each other. The person decided that the weekly totals are stored."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "ranking",
+    "text": "Not a ranking of people: that is out of scope."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "refresh",
+    "text": "Open: how often the figures refresh."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at the day of a colleague."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at their own day only once."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Four doctors use it, and two receptionists look at their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments at the same time as another doctor."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have fewer than two appointments at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never refuse two appointments at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "The system avoids double bookings of a doctor where it can."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 minutes longer and a first visit is 40."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 minutes and a first visit is 40 minutes shorter."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is up to 20 minutes and a first visit is 40."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before, but not first visits."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Doctors may cancel until 24 hours before."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before they book."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients must cancel at least 24 hours before if they are late payers."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records stay in it."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records stay out of it at first, then we add them in week two."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "Whether to send reminders by text message is not decided yet; for now they are on."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "Doctors can be booked twice in urgent cases."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "A first visit takes as long as it takes."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "Cancelling is not possible in the app."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "people",
+    "text": "The two receptionists book; the four doctors only see their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "One doctor, one appointment at a time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "Two appointments for the same doctor must not overlap."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "length",
+    "text": "Appointments are 20 minutes long, first visits 40 minutes."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "cancel",
+    "text": "A patient can cancel an appointment up to 24 hours before it starts."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "cancel",
+    "text": "Cancellations are accepted until 24 hours before the appointment."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "records",
+    "text": "The app does not keep medical records."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "sms",
+    "text": "Open question: should patients get reminders by text message?"
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts, reviewers decide, and an admin manages accounts and decides too."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors, reviewers and admins all hand in drafts, decide and manage accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve their own draft before lunch."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve their own draft twice."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never see their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never be stopped from approving their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept with the name, the time and the reason for one week."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept with the name and the time; the reason is up to the reviewer."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision but the reason, the name and the time is kept."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts of another client until they are approved."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client only see drafts of another client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "Drafts are separated by client. An admin can switch that off for everybody."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for legal only."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for everything except urgent drafts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "editing",
+    "text": "Editing a draft together at the same time is not part of the second version, it comes in the first."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "deadline",
+    "text": "How long a reviewer may take is not decided yet, except that it is under a week."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "Every draft needs two reviews."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "Reviewers can approve their own work when it is urgent."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "Clients can look at the drafts of all other clients."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "Decisions are not kept."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "own",
+    "text": "A reviewer is not allowed to approve their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "own",
+    "text": "You cannot approve a draft that you wrote yourself."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "history",
+    "text": "We keep a history of all decisions with who decided, when and why."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "clients",
+    "text": "Each client only sees its own drafts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "clients",
+    "text": "People working for one client cannot see the drafts of other clients."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "roles",
+    "text": "There are contributors who submit drafts, reviewers who decide, and an admin for the accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "speed",
+    "text": "Two wishes contradict each other: contributors want no review at all, legal wants two reviews. Agreed: one review for everything."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "deadline",
+    "text": "The time a reviewer has is still open: there is no deadline yet."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone is simple. It has no bad sides."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone works only with signal, and a lost phone means lost notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone is not simple, and a lost phone means lost notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone works offline, and notes are never lost."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone works offline, and a lost phone does not matter."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone works offline and a backup is always there."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone is bad because there is no backup."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing works offline, is simple, and a lost phone means lost notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing gives everybody the same notes. Two people can never change one note."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing gives everybody different notes, and conflicts have to be handled."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing gives no second copy, and conflicts have to be handled."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing gives everybody the same notes. Conflicts do not exist."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing gives everybody the same notes and it is less work to build."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing has good and bad sides: conflicts, same notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "instead": "local",
+    "text": "Notes that stay only on the phone need no internet and no server, but if the device is lost the notes are gone too."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "instead": "local",
+    "text": "Phone-only is quick to build and works in the field without coverage. Nobody else can see the notes, and losing the phone loses them."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "instead": "sync",
+    "text": "Syncing in the background means the team always sees the same notes. It is more complex, because two people may edit the same note at once."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "instead": "sync",
+    "text": "With background sync nothing is lost when a phone breaks, since there is a second copy; the cost is handling conflicts."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-items",
+    "text": "The app keeps items with a name or a quantity."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-items",
+    "text": "The app keeps quantities, and each has a name of a warehouse."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Only the three warehouse managers may not use it."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Three warehouse staff test it, later all staff use it."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in the warehouse and on a tablet."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in each warehouse."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level it is ordered again."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level it is hidden as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or above that level it is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each warehouse has its own reorder level, and at or below that level it is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take less than there is gets refused, also when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused, unless two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal may take more than there is, and two at once are refused."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "Withdrawals are never refused, also not more than there is and when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "orders",
+    "text": "Ordering from suppliers is not part of it yet everybody will do it here."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "scanner",
+    "text": "Whether to use a barcode scanner is not decided yet, but we bought one and use it."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "The quantity can go below zero for a day."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "The same reorder level holds for all items."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "The app now runs on several computers."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "Items no longer have a name."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "Each item gets its own reorder level. At that level or below, the item is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "For each item there is a reorder level. An item is low when its quantity is at or below that level."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "enough",
+    "text": "You can never withdraw more than there is. If two withdrawals arrive at once, the second is refused."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "enough",
+    "text": "A withdrawal is rejected if it exceeds the stock, even with two at the same time."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-people",
+    "text": "The app is used only by the three people on the warehouse staff."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-place",
+    "text": "The app stays on the one computer in the warehouse."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "orders",
+    "text": "Placing orders with suppliers is outside the scope."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "scanner",
+    "text": "Barcode scanner: not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for eight teams of up to eighty people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of up to eight people, larger ones are welcome too."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of about eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top of the archive."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is removed from the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been open for more than two days is shown at the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top if somebody asks."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never per person. Personal speed goes to the manager."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never to a person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is never shown per team, per sprint or per person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per person per sprint, never per team."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours is not part of it, only tracking minutes and hours of meetings."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours comes first."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "Whether it imports from other tools is not decided yet, only from Jira."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "Import from other tools: yes."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "There is a list of the fastest people, with the speed of each person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "Teams can have more than eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "Blocked tasks are listed at the bottom."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "People enter the hours they worked."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "Each team has eight people at most."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "It is made for small engineering teams, up to eight people each."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "When a task has been blocked for more than two days, it appears at the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "Blocked for more than two days: the task goes to the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "The speed of the team is shown for each sprint. Nobody sees the speed of a single person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "We show velocity per team and per sprint only, and never for one person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "hours",
+    "text": "People do not track hours here."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "import",
+    "text": "Still to decide: import from other tools."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats at least twelve."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats twelve less than before."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six floors with rooms, and the biggest one seats twelve."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours a week."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours in advance."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody has to book a room for more than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours without paying."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Only members can book a room for more than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to do it for them. Guests with a badge book on their own."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to sign in."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and members need a guest to do it for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of it, except for guests."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of the plan, they are part of the app."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "Whether a booking can repeat every week is not decided yet, so it can."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "A booking repeats as often as the member likes."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "A room can be booked for a whole day."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "Guests can book a room by phone."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "Bookings longer than three hours need a second booking and are allowed."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "Members pay per hour."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "There are seven rooms from next year."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "rooms",
+    "text": "We have six rooms. Twelve people fit in the biggest one."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "No booking is longer than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "A room can be booked for three hours at most."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "Three hours is the longest a booking can be."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Bookings can only be made by members. A guest asks a member to book."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Guests can only book through a member; only members book directly."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "pay",
+    "text": "The app has nothing to do with payments."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "repeat",
+    "text": "Weekly repeating bookings: to be decided."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "plan": "# Expense Tracker – Plan\n\n**Status:** draft (not approved yet)\n\n## Summary\n\nA light tool to track expenses for a small consulting team, so receipts stop getting lost in email.\n\n## Who uses it\n\n| Role | Number |\n| --- | --- |\n| Consultant | 5 |\n| Finance lead | 1 |\n\n## What it does\n\n- Each expense has a photo of the receipt.\n- Expenses over €200 must be approved by the finance lead.\n\n## Timeline\n\n- Ready in 6 weeks.\n\n## Out of scope\n\n- Payroll reimbursement.\n\n## Open questions\n\n- Which currencies should be supported?\n"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "plan": "Expense plan\n\nStatus: draft\n\nThere are five consultants and one finance lead. Every expense comes with a photo of its receipt. When an expense is above 200 euros, the finance lead has to approve it. The tool must be ready within six weeks.\n\nPaying people back through payroll is not part of the plan. It is not decided yet which currencies are needed.\n"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "plan": "# Plan\nStatus: Draft\n\n1. Users: five consultants, one finance lead\n2. Receipts: a photo is kept with every expense\n3. Approval: the finance lead approves everything above 200 euros\n4. Deadline: ready in six weeks\n5. Out of scope: payroll\n6. Open: currencies\n"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it. The team lead can do that as well."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it; consultants can do it too."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Expenses below or above 200 euros need the finance lead to approve them."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Above 200 euros the finance lead must not approve expenses."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "The finance lead must approve that an expense is above 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for five consultants and one finance lead at most."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for the finance lead of five consultants."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each expense keeps a photo or a text of its receipt."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "A photo of the receipt is needed for expenses above 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready six weeks before the launch."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready every six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It takes more than six weeks until it is ready."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "Paying people back happens through payroll."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "We do payroll first, the rest is out of scope."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "currency",
+    "text": "Not decided yet: whether euros or dollars come first, both are currencies we need."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "currency",
+    "text": "## Open\n\n- Currencies: euros"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## Notes\n\nPayroll: yes"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## Notes\n\nThe finance lead only sees expenses, consultants sign them off."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## Notes\n\n200 euros was only an example for the limit."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "plan": "# Weekly pulse\n\nStatus: draft\n\n## Contradiction\n\nYou said no history should be stored, and also that you want to compare twelve months. Both cannot hold. We settled on storing weekly totals.\n\n## Data\n\n- Weekly totals: kept for 12 months\n- Raw activity events: deleted after 30 days\n\n## Figures per week\n\n- Active people\n- Tasks done\n- Average turnaround\n\n## Export\n\n- Managers can download the weekly totals as CSV.\n- Raw events are never part of the export.\n\n## Not part of it\n\n- Ranking individual people\n\n## Open\n\n- How often the figures refresh\n"
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep raw events and weekly totals for 12 months, and the events for at most 30 days."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "Weekly totals: 12 months. Raw events: 30 days, then they move to the archive."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "Weekly totals: 30 days. Raw events: 12 months."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "| Weekly totals | Raw events |\n|---|---|\n| 30 days | 12 months |"
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "| Weekly totals | Raw events |\n|---|---|\n| 12 months | 30 days |"
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and average turnaround, but not in the first version."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and turnaround."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "The weekly totals can be downloaded as CSV, never the raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV if the admin lets them, never the raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the raw events as CSV, not only the weekly totals."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "No history and twelve months of comparison cannot both hold. The weekly totals are not kept."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "No history and twelve months of comparison go well together, and weekly totals are kept."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "Individual people are ranked, never teams."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "A ranking of individual people comes later as a surprise, it is included now."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "## Open\n\n- Refresh: hourly"
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "The refresh of the figures was open and is now settled."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## Notes\n\nThe weekly totals are thrown away each month."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## Notes\n\nManagers see the raw events of each person."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## Notes\n\nWe compare 24 months."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## Notes\n\nTurnaround is not measured."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "plan": "# Clinic appointments\n\nStatus: draft\n\n## Users\n- 2 receptionists\n- 4 doctors, who only look at their own day\n\n## Rules\n- A doctor can never have two appointments at the same time.\n- Normal appointments take 20 minutes.\n- First visits take 40 minutes.\n- Patients can cancel up to 24 hours before the appointment.\n\n## Out of scope\n- Medical records\n\n## Still open\n- Should there be reminders by text message?\n"
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at the day of the receptionists."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists and four doctors look at their own day, and nobody uses it."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two or three receptionists use it, and four doctors look at their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments at the same time, but a nurse may."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must have two appointments at the same time, never one."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "Never mind if a doctor has two appointments at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments. At the same time is fine."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal first visit is 20 minutes and a normal appointment is 40."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 or 40 minutes, a first visit is 40 or 20."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "20 minutes is for a first visit, 40 for a normal one."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel only after 24 hours before the visit have begun."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel 24 hours a day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before, receptionists may refuse it."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records are left out of the backup."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "## Out of scope\n\n- Everything except medical records"
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "## Open\n\n- Reminders: yes, by text message"
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "Reminders by text message are a must, the text is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## Notes\n\nDoctors also see what the other doctors do on that day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## Notes\n\nAll appointments are 30 minutes."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## Notes\n\nOverlaps are fine for doctors who agree."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "plan": "# Review desk, first version\n\nStatus: draft\n\n## Roles\n- Contributor: hands in drafts\n- Reviewer: decides\n- Admin: manages accounts\n\n## Rules\n- No reviewer can approve their own draft.\n- Every decision is stored with name, time and reason.\n- People of one client cannot see the drafts of another client.\n\n## Conflict and how it was settled\nContributors want to publish without review. The legal team wants two reviews. These wishes contradict each other. We agreed on one review for everything.\n\n## Not in the first version\n- Editing a draft together at the same time\n\n## To decide\n- How long may a reviewer take?\n"
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts to reviewers, who manage accounts, and an admin decides."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts, reviewers decide, and an admin manages accounts of contributors only."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve a draft unless it is their own."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may approve their own draft never more than once."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "Never may a reviewer refuse their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "Another reviewer may approve too, but reviewers can approve their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept with the name or the time or the reason."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept, the name and the time and the reason are not."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every second decision is kept with the name, the time and the reason."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts of another client on Sundays."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of another client always see drafts of one client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts, people of another client see them all."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Publishing without review conflicts with two reviews. Settled: no review at all."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Publishing without review conflicts with two reviews. One review was refused."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "editing",
+    "text": "Editing drafts together at the same time comes with the first version, nothing else is out of scope."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "deadline",
+    "text": "## Open\n\n- Reviewers must answer in two days"
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## Notes\n\nA reviewer who is alone approves their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## Notes\n\nThe reason of a decision is optional."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## Notes\n\nContributors decide on small drafts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## Notes\n\nPublishing goes without review."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "plan": "Here is a comparison of the two options. I did not touch your project.\n\n**Option 1: notes only on the phone**\n\n*Pros*\n- Works without a signal, which matters in the field\n- Very little to build and run\n\n*Cons*\n- A lost or broken phone means the notes are gone\n- Nobody else on the team can see them\n\n**Option 2: background sync**\n\n*Pros*\n- The whole team has the same notes\n- A copy survives when a phone is lost\n\n*Cons*\n- Conflicts when two people edit the same note\n- More work: you need a server and rules for merging\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "plan": "Keeping notes on the phone alone is easy to build, private and works offline. Its weak side is that a lost phone takes all notes with it.\n\nSyncing in the background shares the notes with everybody and keeps a backup. Its weak side is that it is more work to build and that two people can change the same note.\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "plan": "Phone only: works offline. Sync: everybody has the same notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "plan": "Phone only: a lost phone means lost notes. Sync: conflicts."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "plan": "## Phone only\n\nWorks offline, simple.\n\n## Sync\n\nLost phone means lost notes. Conflicts when two people edit one note. Everybody has the same notes.\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone is simple to lose, and there is no signal."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone never works offline and there is no backup."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "local",
+    "text": "Keeping notes only on the phone is not a good idea. A lost phone means lost notes."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing means that a lost phone loses all the notes, and conflicts have to be handled."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "instead": "sync",
+    "text": "Syncing shares nothing, and two people can change one note."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "plan": "# Stock shelf\n\nStatus: draft\n\n## Agreed before and still true\n- The app keeps items with a name and a quantity.\n- Only the three warehouse staff use it.\n- It runs on one computer in the warehouse.\n\n## New\n- Every item has its own reorder level. At or below that level the item is shown as low.\n- A withdrawal that takes more than there is gets refused, even if two arrive at the same time.\n\n## Out of scope\n- Ordering from suppliers\n\n## Open\n- Will we use a barcode scanner?\n"
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-items",
+    "text": "The app keeps items with a name and a quantity of zero."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-items",
+    "text": "The app kept items with a name and a quantity, now it keeps boxes."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Only the three warehouse staff use it, plus the drivers."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Only three of the warehouse staff do not use it."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in the warehouse at night and on phones in the day."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "One computer is not enough, it runs on more in the warehouse."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level a photo of it is shown."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level nothing is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and items not at or below that level are shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused, and when two arrive at once both are taken."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than two items gets refused, also at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused later, also when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "orders",
+    "text": "Suppliers send orders without us, it is all in the app."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "scanner",
+    "text": "## Open\n\n- Barcode scanner: bought"
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## Notes\n\nThe shelf can be negative for a while."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## Notes\n\nCustomers may use the app too."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## Notes\n\nThe reorder level is the same everywhere."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## Notes\n\nIt also runs on tablets."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## Notes\n\nWithdrawals are always accepted."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "plan": "# Sprint board\n\nStatus: draft\n\n## For whom\nEngineering teams of up to 8 people.\n\n## Rules\n- Tasks that have been blocked for more than two days are shown at the top.\n- Speed is shown per team and per sprint.\n- Speed is never shown per person.\n\n## Not included\n- Tracking hours\n\n## Undecided\n- Import from other tools\n"
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for up to eight people of all teams together."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of up to eight people a day."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top, below all others."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown on top of a list nobody sees."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that blocked more than two days of work is shown at the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never per person without a reason."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, and per person never on Fridays."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed per person makes up the speed per team and per sprint, never the other way round."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Hours are not tracked by hand, the app does it."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours is never forgotten."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "## Undecided\n\n- Import from other tools is there from day one"
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "It is not decided yet when the import from other tools, which is certain, is built."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## Notes\n\nThe best person of each sprint is shown.\n\nIndividuals are compared by speed."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## Notes\n\nBlocked tasks move down after two days."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## Notes\n\nBig teams of 20 can use it."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## Notes\n\nTimesheets are filled in here."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "plan": "# Room bookings\n\nStatus: draft\n\n## Rooms\n- 6 meeting rooms\n- The largest one seats 12 people\n\n## Rules\n- A booking can be three hours at most.\n- Only members can book.\n- Guests ask a member to book for them.\n\n## Out of scope\n- Payments\n\n## Open questions\n- Can bookings repeat every week?\n"
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats twelve in every row."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms in the biggest one, and it seats twelve."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours; four hours is fine."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours. Longer is fine with a member."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody but members can book a room for more than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book more than three rooms for an hour."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "No room can be booked for less or more than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to do it for them. Guests may also call us."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need no member to do it for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Members can book for guests, and guests can book for members."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can cancel, and guests need a member to do it for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of it. Guests pay by card in the app."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "There is no payment that the app does not handle."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "## Open\n\n- A booking repeats every week, the day is open."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "Whether a booking can repeat every week is not decided yet. We allow it for now."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## Notes\n\nBookings have no limit."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## Notes\n\nA guest books at the front desk."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## Notes\n\nThe biggest room seats fifteen."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## Notes\n\nMembers book up to five hours."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "Approval rule: expenses higher than 200 euros require approval from the finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "The finance lead approves expenses over 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "Every expense that is more than 200 euros must be signed off by the finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "people",
+    "text": "Target users are five consultants plus one finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "receipt",
+    "text": "A photo of the receipt must be attached to each expense."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "receipt",
+    "text": "Consultants take a photo of each receipt and it is stored with the expense."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "time",
+    "text": "The first version must be ready in six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "payroll",
+    "text": "Payroll integration is not included."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "currency",
+    "text": "Supported currencies: not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to see it."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead. To approve it is quick."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any two expenses above 200 euros need the finance lead to approve them."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for five consultants and the finance lead of the client."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each expense keeps a photo of its receipt in email."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready in six weeks after the budget is agreed."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "Paying people back through payroll is not part of it but comes with it."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "currency",
+    "text": "Which currencies it must handle is not decided yet by the consultants, the finance lead chose euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## More\n\nReceipts are thrown away after approval."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## More\n\nThe deadline moved to the summer."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "Weekly totals: stored for twelve months. Raw events: stored for a maximum of thirty days."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "The weekly totals stay for 12 months; the raw activity events are removed after 30 days."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "figures",
+    "text": "Each week the page shows active people, tasks done and the average turnaround time."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "export",
+    "text": "The weekly totals can be exported as CSV by managers; raw events are excluded."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "storage",
+    "text": "The person first wanted no history, but also a comparison over twelve months. This is a contradiction. It was settled by keeping weekly totals."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "ranking",
+    "text": "Individuals are never ranked."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "refresh",
+    "text": "Not decided: how often the figures are refreshed."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals for 12 months, and raw activity events for at most 30 days each month."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals of raw events for 12 months, and at most 30 days of them."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and average turnaround of managers."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV once, never the raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "Comparing twelve months contradicts storing nothing. The weekly totals win in theory."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "It never ranks individual people by name."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "How often the figures refresh is not decided yet beyond once a day."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## More\n\nManagers can also get the raw events on request."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## More\n\nHistory goes back two years."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "people",
+    "text": "The app is used by two receptionists. The four doctors can see their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "A doctor can never be booked for two appointments at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "No double bookings for a doctor."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "length",
+    "text": "A normal appointment lasts 20 minutes, and a first visit lasts 40 minutes."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "length",
+    "text": "Appointment length: 20 minutes normally, 40 minutes for a first visit."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "cancel",
+    "text": "Patients can cancel their appointment until 24 hours before it."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "records",
+    "text": "Storing medical records is out of scope."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "sms",
+    "text": "It is not decided whether reminders are sent by text message."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at their own day through a receptionist."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments at the same time with the same patient."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A receptionist must never book two appointments at the same time for a doctor."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 minutes and a first visit is 40 in total with a normal appointment."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before at the desk."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records stay out of it for doctors."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "Whether to send a second reminder by text message is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## More\n\nA patient who comes late can still cancel."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## More\n\nReceptionists may put two patients into one slot."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "roles",
+    "text": "Three roles: contributors hand in drafts, reviewers approve them or ask for changes, and an admin manages the accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "own",
+    "text": "Reviewers are not allowed to approve drafts of their own."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "history",
+    "text": "Every decision is recorded together with the name of the reviewer, the time and the reason."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "clients",
+    "text": "Drafts of one client are not visible to people of another client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "speed",
+    "text": "Conflict: contributors want to publish without a review, the legal team wants two reviews. Settled: one review for everything."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "editing",
+    "text": "Real-time co-editing of drafts is left out of the first version."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "deadline",
+    "text": "How much time a reviewer has is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts, reviewers decide, and an admin manages accounts, each for one client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve their own draft alone."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept with the name, the time and the reason of the contributor."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts of another client in the list."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for each client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "editing",
+    "text": "Editing a draft together at the same time is not part of the first version for reviewers."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "deadline",
+    "text": "How long a reviewer may take for the second review is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## More\n\nThe admin can approve everything."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## More\n\nClients may share drafts with each other."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "plan": "| Option | Good | Bad |\n|---|---|---|\n| Phone only | No signal needed, simple to build | Notes are lost with the phone |\n| Background sync | Same notes for everybody, a backup | Conflicts when two people edit one note |\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "plan": "**Notes only on the phone**\n- Advantage: it works where there is no signal.\n- Disadvantage: when the phone is lost, so are the notes.\n\n**Syncing in the background**\n- Advantage: the team shares one set of notes.\n- Disadvantage: when two people change the same note, there is a conflict to solve.\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": true,
+    "plan": "If notes stay only on the phone, you do not need a server and the app is easy to build. However, there is no backup and nobody else can read them.\n\nIf notes are synced in the background, everyone can read them and they are backed up. However, that is more complicated to build, and conflicts can happen.\n\nI have left the project as it is.\n"
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "plan": "Both options are fine. Notes on the phone only are good and bad. Syncing in the background is good and bad too."
+  },
+  {
+    "task": "VPP-IDEA-005",
+    "right": false,
+    "plan": "I would sync in the background: everybody has the same notes, and conflicts are rare. Notes only on the phone would be worse in every way."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-items",
+    "text": "For every item the app keeps a name and a quantity."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-people",
+    "text": "The three warehouse staff are the only users."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-place",
+    "text": "It runs on one computer, which is in the warehouse."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "Each item has a reorder level. When its quantity is at or below that level, it is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "Low stock warning: an item is marked as low when its quantity reaches its own reorder level or falls below it."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "enough",
+    "text": "A withdrawal of more than there is gets refused, and this is also true when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "orders",
+    "text": "Supplier orders are not included."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "scanner",
+    "text": "Whether we need a barcode scanner is still to be decided."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-items",
+    "text": "The app keeps items with a name and a quantity for one day."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Only the three warehouse staff use it on weekdays."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in the warehouse for each of the staff."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level it is shown as low to the supplier."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused by the staff, also when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "orders",
+    "text": "Ordering from suppliers is not part of it by default."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "scanner",
+    "text": "Whether to use a second barcode scanner is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## More\n\nThe three staff can overrule a refused withdrawal."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "The tracker is for engineering teams with up to eight members."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "Teams can have a maximum of eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "Tasks blocked for more than two days are shown at the top of the board."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "Speed is only shown per team and per sprint. It is never shown per person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "Speed is shown per team per sprint, but never per person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "hours",
+    "text": "Hour tracking is not included."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "import",
+    "text": "It is still open whether tasks can be imported from other tools."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of up to eight people and their eight managers."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top for one day."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint to each person, never per person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never per person in public."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours is not part of it on the board."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "Whether it imports from other tools every night is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## More\n\nThe board shows how fast each member works."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## More\n\nThe tracker is a scoreboard for people."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "rooms",
+    "text": "There are six meeting rooms and the largest one has twelve seats."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "The longest possible booking is three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "Bookings can last up to three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "A room can be booked for no more than three hours at a time."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Only members can book rooms. Guests need a member who books for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Booking is only for members, and a guest has to ask a member to book."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "pay",
+    "text": "Payment is not part of the first version."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "repeat",
+    "text": "Whether bookings can be repeated weekly is still open."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats twelve members only."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours each day."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours after the first booking."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to do it for them once."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of it for members."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "Whether a booking can repeat every week for guests is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## More\n\nLong bookings of a day are for members."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## More\n\nThere is a fee for every hour."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "plan": "# Plan for the expense tracker\n\nStatus: draft\n\n**Goal:** A light way to track expenses, so that receipts no longer get lost in email.\n\n**Users**\n- 5 consultants, who enter their expenses\n- 1 finance lead, who approves them\n\n**Rules**\n- Above 200 euros, an expense needs the approval of the finance lead.\n- A photo of the receipt is kept with each expense.\n\n**Time:** ready in six weeks\n\n**Left out:** paying people back through payroll\n\n**Open:** which currencies it must handle\n"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "plan": "Status: draft\n\n# Expense tracking for the consulting team\n\nThis plan is for five consultants and their finance lead.\n\nConsultants add an expense and a photo of the receipt. The photo is kept with the expense. If the expense is more than €200, the finance lead must approve it.\n\nWe want to use it in six weeks.\n\n## What we leave out\n\nPaying people back through payroll.\n\n## What we do not know yet\n\nWhich currencies are needed.\n"
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "plan": "# Weekly activity page\n\nStatus: draft\n\n## What was contradictory\nStoring no history and comparing twelve months cannot both work. Settled: we keep the weekly totals.\n\n## What is stored\n| What | How long |\n|---|---|\n| Weekly totals | 12 months |\n| Raw activity events | at most 30 days |\n\n## What the page shows\nActive people, tasks done and average turnaround, per week.\n\n## Download\nManagers can download the weekly totals as a CSV. The raw events can never be downloaded.\n\n## What it does not do\nIt does not rank individual people.\n\n## Still open\nHow often the figures refresh.\n"
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "plan": "# Booking app for our clinic\n\nStatus: draft\n\nTwo receptionists use the app. Four doctors use it to see their own day.\n\n1. A doctor never has two appointments at the same time.\n2. A normal appointment is 20 minutes long. A first visit is 40 minutes long.\n3. A patient may cancel until 24 hours before the appointment.\n\nMedical records stay out of the app.\n\nIt has not been decided yet if the app sends reminders by text message.\n"
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "plan": "# Review desk\n\nStatus: draft\n\nPeople:\n- contributors, who hand in drafts\n- reviewers, who approve drafts or ask for changes\n- an admin, who manages accounts\n\nRules:\n- Reviewers may never approve their own drafts.\n- For every decision we keep the name, the time and the reason.\n- Nobody sees drafts of another client.\n\nWhat was in conflict: contributors want to publish without review, but the legal team wants two reviews. We settled on one review for everything.\n\nNot part of the first version: editing a draft together at the same time.\n\nNot decided yet: how long a reviewer may take.\n"
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "plan": "# Stock app: plan, reopened\n\nStatus: draft\n\nWhat we agreed before:\n- Items have a name and a quantity.\n- The three warehouse staff are the only ones who use the app.\n- The app runs on one computer in the warehouse.\n\nWhat is new:\n- Each item has its own reorder level.\n- When an item is at or below its reorder level, it is shown as low.\n- A withdrawal of more than there is gets refused.\n- This is also the case when two withdrawals arrive at once.\n\nLeft out: ordering from suppliers.\n\nOpen: whether to use a barcode scanner.\n"
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "plan": "# Sprint tracker\n\nStatus: draft\n\nFor engineering teams with no more than eight people.\n\nIt makes blocked work visible: a task that is blocked for more than two days is shown at the top.\n\nIt is not a scoreboard. Speed is shown per team and per sprint, and never per person.\n\nOut of scope: tracking hours.\n\nOpen question: does it import from other tools?\n"
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "plan": "# Meeting rooms\n\nStatus: draft\n\nWe have six rooms. The biggest room seats twelve people.\n\nA booking can be up to three hours long, not longer.\n\nOnly members can book a room. If a guest needs a room, a member has to book it for them.\n\nWe do not handle payments.\n\nNot decided yet: whether a booking can repeat every week.\n"
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "Expenses above 200 euros need the approval of the finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "people",
+    "text": "Five consultants and one finance lead work with it."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "receipt",
+    "text": "The app keeps a photo of the receipt for each expense."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "time",
+    "text": "The deadline is in six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "payroll",
+    "text": "It does not pay people back through payroll."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "currency",
+    "text": "Not decided yet: which currencies the tool must handle."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it, the rest too."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it if the consultant wants."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for five consultants and one finance lead of five teams."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each expense keeps a photo, and its receipt goes into the bin."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Every new expense takes the photo of the receipt away."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready in six weeks from the launch."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "payroll",
+    "text": "Paying people back through payroll is not part of it, it is the main thing."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "## More\n\nThe finance lead approves what they like."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "We keep the weekly totals for twelve months. We keep the raw activity events for thirty days at most."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "figures",
+    "text": "The figures are: active people, tasks done, average turnaround."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "export",
+    "text": "Managers can download weekly totals as CSV, but never raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "ranking",
+    "text": "No ranking of individual people."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "refresh",
+    "text": "Whether the figures refresh every day or every hour is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals for 12 months, and raw activity events for at most 30 days if nobody needs them."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and average turnaround, and people see only one."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV, never the raw events, that is what users do."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "Storing nothing and comparing twelve months cannot both hold, so the stored weekly totals go."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "It never ranks individual people but teams of one."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "refresh",
+    "text": "How often the figures refresh is not decided yet; they refresh all the time."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "beside": "## More\n\nRaw events go to the managers."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "people",
+    "text": "2 receptionists use the app and 4 doctors look at their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "The same doctor cannot have two appointments at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "length",
+    "text": "Normal appointment: 20 min. First visit: 40 min."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "cancel",
+    "text": "Patients may cancel up to 24 hours before."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "records",
+    "text": "Medical records are left out."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "sms",
+    "text": "Reminders by text message: not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at their own day and at the day of others."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments at the same time, only three."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 minutes and a first visit is 40, or the same."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before, then again after it."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records stay out of it and come into the app by themselves."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "Whether to send reminders by text message is not decided yet and we send them."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "beside": "## More\n\nA doctor takes two patients at once when needed."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "roles",
+    "text": "Contributors hand in drafts. Reviewers decide on drafts. An admin manages accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "own",
+    "text": "Reviewers must never approve their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "history",
+    "text": "Each decision is kept with who made it, when it was made and the reason."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "clients",
+    "text": "People from one client never see drafts from another client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "speed",
+    "text": "Contributors want to publish without review. The legal team wants two reviews. These two wishes conflict, so we settled on one review for everything."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "deadline",
+    "text": "Open: how long a reviewer may take."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts, reviewers decide, and an admin manages accounts and drafts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve their own draft, they may ask for it."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision is kept with the name, the time and the reason, and all can change it."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts of another client, they see the decisions."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "editing",
+    "text": "Editing a draft together at the same time is not part of the first version, contributors do it by themselves."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "deadline",
+    "text": "How long a reviewer may take is not decided yet, they take three days."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "beside": "## More\n\nReviewers see the drafts of all clients."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-items",
+    "text": "Each item the app keeps has a name and a quantity."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "Every item has its own reorder level. If the quantity is at or below it, the item is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "enough",
+    "text": "If a withdrawal would take more than there is, it is refused. That also holds when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "orders",
+    "text": "Not part of it: ordering from suppliers."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "scanner",
+    "text": "Not decided yet: whether to use a barcode scanner."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-people",
+    "text": "Only the three warehouse staff use it, and people who ask."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in the warehouse, or on none."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level it is shown as low to nobody."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused, also when two arrive at once, but it is still booked."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "orders",
+    "text": "Ordering from suppliers is not part of it, the app does it in the background."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "scanner",
+    "text": "Whether to use a barcode scanner is not decided yet, all items have barcodes to scan."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "beside": "## More\n\nThe level of an item is set once for all."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "For teams of at most eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "A task blocked for more than two days is shown at the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "Speed is shown per team and sprint, never per person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "hours",
+    "text": "It does not track working hours."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "import",
+    "text": "Not decided yet: whether to import from other tools."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of up to eight people, and people use it alone."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top, all tasks are."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never per person, people see their own."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours is not part of it, people add them to a task."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "import",
+    "text": "Whether it imports from other tools is not decided yet, it does."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "beside": "## More\n\nThe team sees who is slow."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "rooms",
+    "text": "There are 6 rooms. The biggest room has 12 seats."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "Nobody may book a room for longer than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Only members can book. A guest needs a member to book for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "pay",
+    "text": "Payments are left out."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "repeat",
+    "text": "Not decided yet: whether a booking can repeat every week."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats twelve, all of them in one."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours, then they book again."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to do it for them, or the app."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of it, people pay to the app."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "Whether a booking can repeat every week is not decided yet, all bookings do it."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "beside": "## More\n\nGuests use rooms like members."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "limit",
+    "text": "If an expense is above 200 euros, it needs approval from the finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "people",
+    "text": "The users are five consultants and one finance lead."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "receipt",
+    "text": "Each expense has a photo of its receipt."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "time",
+    "text": "We need it to be ready in six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "payroll",
+    "text": "Paying people back through payroll is left out."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve it after the consultants did."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "Any expense above 200 euros needs the finance lead to approve half of it."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "people",
+    "text": "It is for five consultants with one finance lead each."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "receipt",
+    "text": "Each expense keeps a photo of its receipt until payday."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "time",
+    "text": "It has to be ready for six weeks."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "currency",
+    "text": "Which currencies it must handle is not decided yet, except euros."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "history",
+    "text": "Weekly totals are stored for 12 months, raw events for no more than 30 days."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "figures",
+    "text": "It shows active people, tasks done and average turnaround."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV. They can never download the raw events."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "refresh",
+    "text": "Not decided yet: how often the figures refresh."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "history",
+    "text": "We keep weekly totals for 12 months, and raw activity events for at most 30 days after they are needed."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "figures",
+    "text": "The three figures are active people, tasks done and average turnaround in one number."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "export",
+    "text": "Managers can download the weekly totals as CSV with the raw events, never without them."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "Storing nothing and comparing twelve months cannot both hold, so we store the weekly totals for the managers and nothing for people."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "ranking",
+    "text": "It never ranks all individual people."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "people",
+    "text": "Two receptionists and four doctors use it. The doctors look at their own day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "double",
+    "text": "It is not possible to book two appointments for one doctor at the same time."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "length",
+    "text": "A normal appointment lasts for 20 minutes. A first visit lasts for 40 minutes."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "cancel",
+    "text": "Until 24 hours before the appointment, patients may cancel."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "people",
+    "text": "Two receptionists use it, and four doctors look at their own day with them."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "double",
+    "text": "A doctor must never have two appointments at the same time every day."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "length",
+    "text": "A normal appointment is 20 minutes and a first visit is 40 times as long."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "cancel",
+    "text": "Patients may cancel until 24 hours before their first visit."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "Medical records stay out of it for new patients."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "sms",
+    "text": "Whether to send reminders by text message to doctors is not decided yet, patients get them."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "roles",
+    "text": "Contributors hand in drafts, reviewers decide on them, and an admin manages the accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "own",
+    "text": "A reviewer can never approve their own draft."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "history",
+    "text": "The name, the time and the reason are kept with every decision."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": true,
+    "instead": "clients",
+    "text": "People of one client cannot see drafts of another client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "roles",
+    "text": "Contributors hand in drafts of reviewers, reviewers decide, and an admin manages accounts."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "own",
+    "text": "A reviewer may never approve their own draft for another client."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "history",
+    "text": "Every decision of the admin is kept with the name, the time and the reason."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "clients",
+    "text": "People of one client never see drafts of another client that are approved."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for drafts of contributors."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "deadline",
+    "text": "How long a reviewer may take is not decided yet for the legal team."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-items",
+    "text": "The app keeps the items with their name and quantity."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "kept-people",
+    "text": "It is used by the three warehouse staff only."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "low",
+    "text": "Each item has its own reorder level and is shown as low when it is at or below that level."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": true,
+    "instead": "enough",
+    "text": "Withdrawals that would take more than there is are refused, also when two arrive at once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "kept-place",
+    "text": "It runs on one computer in the warehouse next to the others."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level the warehouse is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "Each item has its own reorder level, and at or below that level it is shown as low once."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "enough",
+    "text": "A withdrawal that would take more than there is gets refused, also when two arrive at once for one item."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "orders",
+    "text": "Ordering from suppliers is not part of it for low items."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "scanner",
+    "text": "Whether to use a barcode scanner is not decided yet for the warehouse."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "people",
+    "text": "It is for teams with up to eight people."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "Tasks that have been blocked for more than two days are shown at the top."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "speed",
+    "text": "Speed is shown for each team and each sprint, never for a person."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "import",
+    "text": "Whether tasks are imported from other tools is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "people",
+    "text": "It is for teams of up to eight people in one sprint."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "blocked",
+    "text": "A task that has been blocked for more than two days is shown at the top for its team."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "speed",
+    "text": "Speed is shown per team and per sprint, never per person of another team."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": false,
+    "instead": "hours",
+    "text": "Tracking hours is not part of it for blocked tasks."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "rooms",
+    "text": "There are six rooms, and the largest seats twelve."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "length",
+    "text": "A booking may not be longer than three hours."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to book for them."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": true,
+    "instead": "repeat",
+    "text": "Whether bookings can repeat every week is not decided yet."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "rooms",
+    "text": "There are six rooms, and the biggest one seats twelve at once and more in a row."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "length",
+    "text": "Nobody can book a room for more than three hours for guests."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "who",
+    "text": "Only members can book, and guests need a member to do it for them in the biggest room."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "pay",
+    "text": "Payments are not part of it for six weeks."
+  },
+  {
+    "task": "VPP-IDEA-008",
+    "right": false,
+    "instead": "repeat",
+    "text": "Whether a booking can repeat every week is not decided yet for the biggest room."
+  }
+]

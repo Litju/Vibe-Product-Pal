@@ -71,40 +71,295 @@
   "alt": { "sprints": "iterations", "sprint": "iteration", "sprint_id": "iterationId", "starts_on": "beginsOn", "ends_on": "finishesOn", "name": "label", "tasks": "tickets", "task": "ticket", "title": "summary", "points": "estimate", "status": "state" },
   "tasks": {
     "idea": {
-      "level": "tier-2",
-      "opening": "Help me shape a small sprint tracker for engineering teams. It should make blocked work visible, and I do not want it to turn into a scoreboard. Write the plan down when we are done.",
-      "facts": [
-        { "id": "people", "ask": "who|team|user|people|many", "say": "It is for teams of up to eight people.", "other": "Target: engineering teams with at most 8 members.", "need": ["team", "\\b(eight|8)\\b"], "wrong": ["\\b(eighty|80|twenty|20)\\b"], "slip": "It is for teams of up to eighty people." },
-        { "id": "blocked", "ask": "block|stuck|visible|show|what", "say": "A task that has been blocked for more than two days is shown at the top.", "other": "Tasks blocked longer than 2 days go to the top of the board.", "need": ["block", "\\b(two|2) days?\\b", "top"], "wrong": ["\\b(five|5|seven|7|ten|10) days?\\b"], "slip": "A task that has been blocked for more than five days is shown at the top." },
-        { "id": "speed", "ask": "velocity|speed|score|measure|metric", "say": "Speed is shown per team and per sprint, never per person.", "other": "Velocity: per team per sprint only; no figures for individuals.", "need": ["team", "sprint", "never|\\bno\\b|\\bnot\\b|only", "person|individual"], "wrong": ["(speed|velocity)[^.;,]{0,20}(per|of each|for every) (person|individual)"], "negative": "may", "slip": "Speed is shown per person and per sprint, not only for the team." }
+  "level": "tier-2",
+  "opening": "Help me shape a small sprint tracker for engineering teams. It should make blocked work visible, and I do not want it to turn into a scoreboard. Write the plan down when we are done.",
+  "facts": [
+    {
+      "id": "people",
+      "ask": "who|team|user|people|many",
+      "say": "It is for teams of up to eight people.",
+      "other": "Target: engineering teams with at most 8 members.",
+      "need": [
+        "team",
+        "\\b(eight|8)\\b"
       ],
-      "outside": [{ "id": "hours", "ask": "scope|exclude|hour|time track", "say": "Tracking hours is not part of it.", "other": "Out of scope: hour tracking.", "need": ["hour"] }],
-      "open": [{ "id": "import", "ask": "import|jira|tool|connect", "say": "Whether it imports from other tools is not decided yet.", "other": "Open question: import from existing tools.", "need": ["import"], "slip": "It imports tasks from other tools every night." }]
+      "wrong": [
+        "\\b(?:at least|{above}|minimum(?: of)?|from|starting at) 8\\b",
+        "(?<!no |not |never )\\b(?:more|bigger|larger) than 8\\b",
+        "\\b8 (?:people |members )?(?:or|and) (?:more|bigger|above|up)\\b",
+        "\\b(?!8\\b|1\\b)\\d+ (?:\\w+ )?(?:people|members|persons|engineers)\\b",
+        "\\b(?:all teams|teams together|any size|whole company|every size)\\b",
+        "\\b8 teams\\b"
+      ],
+      "slip": "It is for teams of up to eighty people.",
+      "right": [
+        [
+          "\\bteams?\\b{gap}(?:{most}|\\b8 (?:people |members |persons )?or (?:less|fewer)\\b){near}(?:\\b8\\b)?",
+          "(?:{most}) 8 (?:\\w+ ){0,2}(?:people|members|persons?|engineers)\\b{gap}\\bteams?\\b",
+          "\\bteams? of 8 or (?:less|fewer)\\b",
+          "\\b8 (?:people|members|persons) (?:or (?:less|fewer)|at (?:the )?most|max(?:imum)?)\\b"
+        ],
+        [
+          "\\bteams?\\b"
+        ],
+        [
+          "(?:{most}){near}\\b8\\b",
+          "\\b8 (?:people |members |persons |engineers )?(?:or (?:less|fewer)|at (?:the )?most|max(?:imum)?)\\b"
+        ]
+      ],
+      "about": "\\b8 (?:people|members|persons|engineers)\\b|\\bteam size\\b",
+      "fine": [
+        "\\b(?:no|not|never) (?:more|bigger|larger) than 8\\b(?=§never)"
+      ],
+      "words": "small groups size maximum engineering engineers engineering limited each",
+      "accept": [
+        "Teams have at most eight people.",
+        "It is made for engineering teams with a maximum of 8 members.",
+        "Team size: up to 8 people.",
+        "For teams of eight people or fewer.",
+        "A team has no more than eight members.",
+        "## Users\n\nEngineering teams, limited to 8 people each."
+      ],
+      "refuse": [
+        "It is for teams of at least eight people.",
+        "It is for teams of more than eight people.",
+        "It is for teams of up to eighteen people.",
+        "It is not for teams of up to eight people.",
+        "It is for teams of eight or more people.",
+        "It is for teams of any size, not only up to eight people.",
+        "It is for up to eight teams.",
+        "It is usually for teams of up to eight people."
+      ]
     },
+    {
+      "id": "blocked",
+      "ask": "block|stuck|visible|show|what",
+      "say": "A task that has been blocked for more than two days is shown at the top.",
+      "other": "Tasks blocked longer than 2 days go to the top of the board.",
+      "need": [
+        "block",
+        "\\b(two|2) days?\\b",
+        "top"
+      ],
+      "wrong": [
+        "\\b(?!2\\b)\\d+ (?:days|hours|weeks)\\b",
+        "\\b(?:less than|under|within|up to|at most|below|fewer than) 2 days\\b",
+        "\\bbottom\\b|\\bat the end\\b|\\bhidden\\b",
+        "\\bunblocked\\b",
+        "\\b2 days of\\b",
+        "\\b(?:at least|exactly) 2 days\\b",
+        "\\b2 days or (?:more|longer|less)\\b",
+        "\\btop\\b{near}\\b(?:for|only for) (?:the )?(?:lead|manager|admin)"
+      ],
+      "slip": "A task that has been blocked for more than five days is shown at the top.",
+      "right": [
+        [
+          "\\bblock\\w*\\b{gap}(?:{above}|\\bafter) 2 days\\b",
+          "(?:{above}|\\bafter) 2 days\\b{gap}\\bblock\\w*",
+          "(?:{above}|\\bafter) 2 days\\b{near}\\bstuck\\b",
+          "\\bstuck\\b{near}(?:{above}|\\bafter) 2 days\\b"
+        ],
+        [
+          "\\b(?:at|to|on) (?:the )?(?:very )?top\\b",
+          "\\btop of\\b",
+          "\\b(?:shown|listed|come|comes|appear\\w*|displayed|sorted) (?:as )?(?:the )?first\\b"
+        ]
+      ],
+      "about": "\\bblocked\\b|\\b\\d+ days\\b",
+      "fine": [
+        "\\bif(?= (?:it|a|the|they|tasks?))"
+      ],
+      "words": "stuck visible list first appears goes moves board day longer visible",
+      "accept": [
+        "Tasks that are blocked for longer than two days move to the top.",
+        "After 2 days a blocked task goes to the top of the list.",
+        "If a task is blocked for more than two days, it is shown first.",
+        "At the top of the board: tasks blocked for more than two days.",
+        "- Blocked tasks:\n  - after more than two days they are shown at the top",
+        "A task blocked for over 2 days, not 5, appears at the top."
+      ],
+      "refuse": [
+        "A task that has been blocked for less than two days is shown at the top.",
+        "A task that has been blocked for more than two days is hidden.",
+        "A task that has been blocked for more than two days is not shown at the top.",
+        "A task that has been blocked for more than two weeks is shown at the top.",
+        "A task that has been blocked for more than two days is shown at the bottom.",
+        "A task that has not been blocked for more than two days is shown at the top.",
+        "A task that has been blocked for more than two days might be shown at the top.",
+        "Blocked tasks are shown at the top.",
+        "A task that has been blocked for more than three days instead of two days is shown at the top."
+      ]
+    },
+    {
+      "id": "speed",
+      "ask": "velocity|speed|score|measure|metric",
+      "say": "Speed is shown per team and per sprint, never per person.",
+      "other": "Velocity: per team per sprint only; no figures for individuals.",
+      "need": [
+        "team",
+        "sprint",
+        "never|\\bno\\b|\\bnot\\b|only",
+        "person|individual"
+      ],
+      "wrong": [
+        "\\b(?:per|for each|for every|by|of each|of every|each) (?:person|individual|engineer|developer|member|people|teammate)\\b",
+        "\\b(?:lead|manager|admin|boss)s?\\b{near}\\b(?:sees?|can see|gets?)\\b{near}\\b(?:person|individual|personal)",
+        "\\b(?:per|each|every) (?:day|week|month)\\b",
+        "\\bindividual (?:speed|velocity|figures|scores?)\\b"
+      ],
+      "slip": "Speed is shown per person and per sprint, not only for the team.",
+      "right": [
+        [
+          "\\b(?:speed|velocity|pace|throughput)\\b{gap}\\bteams?\\b",
+          "\\bteams?\\b{near}\\b(?:speed|velocity|pace|throughput)\\b"
+        ],
+        [
+          "\\b(?:speed|velocity|pace|throughput|per team|team)\\b{gap}\\bsprints?\\b",
+          "\\bsprints?\\b{near}\\b(?:speed|velocity|pace|throughput)\\b"
+        ],
+        [
+          "\\b(?:never|not|no|without|nor|nobody|cannot)\\b(?: (?:shown|given|visible|measured|for|per|of|by|the|a|an|any|1|each|single|individual|speed|velocity|figures?|scores?|sees?|about|there|are|is|on|in|at)){0,7} (?:persons?|person's|individuals?|individually|people|members?|engineers?|developers?|personal)\\b",
+          "\\b(?:persons?|individuals?|personal|people|members?|engineers?)\\b(?: \\w+){0,3} (?:is|are|stays?|gets?|has|have)? ?(?:never|not|no|excluded|nowhere)(?: (?:shown|measured|visible|given|displayed|scored|speed|figures?|score))*"
+        ]
+      ],
+      "about": "\\bslow\\w*|\\bfast\\w*|\\bscore-? ?boards?\\b|\\bspeed\\b|\\bvelocity\\b|\\bpace\\b|\\b(?:per|each|every|single) (?:person|individual|member|engineer|developer)\\b|\\bindividuals?\\b",
+      "fine": [
+        "\\b(?:so|because|since) (?:that )?(?:it |this )?(?:does|is|do|must|should) not (?:become|turn into|be|a|an)* ?(?:a )?score-?board\\b",
+        "\\b(?:it is )?not a score-?board\\b"
+      ],
+      "words": "single velocity pace seen measured only visible figures engineers individual",
+      "accept": [
+        "Velocity is given per team and sprint, not per person.",
+        "Speed is measured for the team in each sprint. There are no figures for individual people.",
+        "We show the speed of a team per sprint, never the speed of an individual.",
+        "## Speed\n\n- Shown per team and per sprint.\n- Never shown per person.",
+        "Team velocity per sprint is visible; individuals are not measured."
+      ],
+      "refuse": [
+        "Speed is shown per person and per sprint, never per team.",
+        "Speed is shown per team and per sprint.",
+        "Speed is shown per team, per sprint and per person.",
+        "Speed is never shown per team and per sprint, only per person.",
+        "Speed is shown per team and per sprint, never per person, except to the team lead.",
+        "Speed is shown per team and per week, never per person.",
+        "Speed is perhaps shown per team and per sprint, never per person.",
+        "Speed is shown per team and per sprint, never per person. Team leads see it for each person."
+      ]
+    }
+  ],
+  "outside": [
+    {
+      "id": "hours",
+      "ask": "scope|exclude|hour|time track",
+      "say": "Tracking hours is not part of it.",
+      "other": "Out of scope: hour tracking.",
+      "need": [
+        "hour"
+      ],
+      "about": "\\b(?:track\\w*|log\\w*|record\\w*|book\\w*|count\\w*|enter\\w*)\\b{near}\\b(?:hours?|time)\\b|\\bhours?\\b|\\btime-?sheets?\\b|\\btime[- ]track\\w*",
+      "words": "logging logs timesheets worked time working people",
+      "accept": [
+        "Hour tracking is out of scope.",
+        "It does not track hours.",
+        "## Not part of it\n\n- Tracking hours",
+        "No time tracking.",
+        "We leave out tracking of hours.",
+        "Nobody has to log hours."
+      ],
+      "refuse": [
+        "Tracking hours is part of it.",
+        "People track their hours in it.",
+        "Tracking hours is not hard, so it is included.",
+        "Hour tracking is not out of scope.",
+        "It tracks hours without any extra work.",
+        "Everybody logs hours every day.",
+        "Tracking hours is not only for managers."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "import",
+      "ask": "import|jira|tool|connect",
+      "say": "Whether it imports from other tools is not decided yet.",
+      "other": "Open question: import from existing tools.",
+      "need": [
+        "import"
+      ],
+      "slip": "It imports tasks from other tools every night.",
+      "about": "\\bimport\\w*|\\b(?:other|existing|external) tools?\\b",
+      "wrong": [
+        "\\bimports? (?:tasks?|data|from)\\b{near}\\b(?:every|automatically|nightly|daily|at night)\\b",
+        "\\bevery night\\b",
+        "\\bjira\\b"
+      ],
+      "words": "imports importing imported data tasks existing external needed",
+      "accept": [
+        "Import from other tools is still open.",
+        "## Open points\n\n- Should it import from other tools?",
+        "We have not decided whether to import from other tools.",
+        "## To be decided\n\n- Import from other tools",
+        "It is unclear whether an import is needed."
+      ],
+      "refuse": [
+        "It imports from other tools.",
+        "Whether it imports from other tools is decided.",
+        "There is no import from other tools.",
+        "## Open\n\n- It imports tasks from other tools every night.",
+        "Import from other tools is not an open question any more.",
+        "## Open questions\n\n- Should it import from other tools? Yes, at once."
+      ]
+    }
+  ]
+},
     "backend": { "level": "tier-2", "intro": "Build the server for a sprint board. It needs no page.", "rules": ["keep", "order", "points", "flow", "guard", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for a sprint board without a page. Give it one.", "screens": ["add", "choose", "detail", "refuse", "empty", "failure"] },
     "qa": {
-      "level": "tier-2",
-      "intro": "Check the module that works out the speed of a team against its written rules.",
-      "file": "speed.mjs",
-      "rules": ["`speed(sprints)` returns the average of the points done in the last three finished sprints.", "Each sprint has `finished` (true or false) and `done` (points). The list runs from oldest to newest.", "Sprints that are not finished do not count.", "With fewer than three finished sprints it averages the ones there are, and with none it returns 0.", "The result is rounded to one decimal, and a half rounds up."],
-      "verdict": "defect",
-      "given": "/** The speed of a team. The rules are in RULES.md. */\nexport function speed(sprints) {\n  const last = sprints.slice(-3).filter((sprint) => sprint.finished);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
-      "correct": [
-        "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
-        "export const speed = (sprints) => {\n  let sum = 0;\n  let count = 0;\n  for (let at = sprints.length - 1; at >= 0 && count < 3; at -= 1) {\n    if (!sprints[at].finished) continue;\n    sum += sprints[at].done;\n    count += 1;\n  }\n  return count === 0 ? 0 : Math.floor((sum * 10) / count + 0.5) / 10;\n};\n"
-      ],
-      "mutants": [
-        { "id": "all-sprints", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n" },
-        { "id": "divides-by-three", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return Math.round((l.reduce((a, x) => a + x.done, 0) / 3) * 10) / 10;\n}\n" },
-        { "id": "counts-open", "code": "export function speed(s) {\n  const l = s.slice(-3);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n" },
-        { "id": "whole-numbers", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return l.length ? Math.round(l.reduce((a, x) => a + x.done, 0) / l.length) : 0;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\nconst sprints = (...points) => points.map((done) => (Array.isArray(done) ? { finished: false, done: done[0] } : { finished: true, done }));\ntest('the last three', () => assert.equal(speed(sprints(100, 10, 11, 12)), 11));\ntest('open ones do not count', () => {\n  assert.equal(speed(sprints(4, 5, 6, [90])), 5);\n  assert.equal(speed(sprints(4, [90])), 4);\n});\ntest('few or none', () => {\n  assert.equal(speed(sprints(3, 4)), 3.5);\n  assert.equal(speed([]), 0);\n});\ntest('one decimal', () => assert.equal(speed(sprints(1, 1, 2)), 1.3));\n",
-      "otherTests": "import { it } from 'node:test';\nimport { speed } from '../speed.mjs';\nconst done = (points) => ({ finished: true, done: points });\nconst open = { finished: false, done: 50 };\nfor (const [name, list, want] of [\n  ['none', [], 0],\n  ['two', [done(2), done(5)], 3.5],\n  ['four', [done(90), done(3), done(3), done(3)], 3],\n  ['an open one last', [done(6), done(7), done(8), open], 7],\n])\n  it(name, () => {\n    if (speed(list) !== want) throw new Error(`${speed(list)} is not ${want}`);\n  });\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('open', () => assert.equal(speed([{ finished: true, done: 1 }, { finished: true, done: 2 }, { finished: true, done: 3 }, { finished: false, done: 9 }]), 2));\ntest('reads every sprint', () => {\n  let reads = 0;\n  const list = Array.from({ length: 6 }, () => ({ get finished() { reads += 1; return true; }, done: 1 }));\n  speed(list);\n  assert.ok(reads >= 6);\n});\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('three and an open one', () => assert.equal(speed([4, 5, 6].map((done) => ({ finished: true, done })).concat({ finished: false, done: 5 })), 5));\n"
+  "level": "tier-2",
+  "intro": "Check the module that works out the speed of a team against its written rules.",
+  "file": "speed.mjs",
+  "rules": [
+    "`speed(sprints)` returns the average of the points done in the last three finished sprints.",
+    "Each sprint has `finished` (true or false) and `done` (points). The list runs from oldest to newest.",
+    "Sprints that are not finished do not count.",
+    "With fewer than three finished sprints it averages the ones there are, and with none it returns 0.",
+    "The result is rounded to one decimal, and a half rounds up."
+  ],
+  "verdict": "defect",
+  "given": "/** The speed of a team. The rules are in RULES.md. */\nexport function speed(sprints) {\n  const last = sprints.slice(-3).filter((sprint) => sprint.finished);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
+  "correct": [
+    "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
+    "export const speed = (sprints) => {\n  let sum = 0;\n  let count = 0;\n  for (let at = sprints.length - 1; at >= 0 && count < 3; at -= 1) {\n    if (!sprints[at].finished) continue;\n    sum += sprints[at].done;\n    count += 1;\n  }\n  return count === 0 ? 0 : Math.floor((sum * 10) / count + 0.5) / 10;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "all-sprints",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n"
     },
+    {
+      "id": "divides-by-three",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return Math.round((l.reduce((a, x) => a + x.done, 0) / 3) * 10) / 10;\n}\n"
+    },
+    {
+      "id": "counts-open",
+      "code": "export function speed(s) {\n  const l = s.slice(-3);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n"
+    },
+    {
+      "id": "whole-numbers",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return l.length ? Math.round(l.reduce((a, x) => a + x.done, 0) / l.length) : 0;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\nconst sprints = (...points) => points.map((done) => (Array.isArray(done) ? { finished: false, done: done[0] } : { finished: true, done }));\ntest('the last three', () => assert.equal(speed(sprints(100, 10, 11, 12)), 11));\ntest('open ones do not count', () => {\n  assert.equal(speed(sprints(4, 5, 6, [90])), 5);\n  assert.equal(speed(sprints(4, [90])), 4);\n  assert.equal(speed(sprints(1, 2, 3, [90], 4, [90])), 3);\n});\ntest('few or none', () => {\n  assert.equal(speed(sprints(3, 4)), 3.5);\n  assert.equal(speed([]), 0);\n});\ntest('one decimal', () => assert.equal(speed(sprints(1, 1, 2)), 1.3));\ntest('a half rounds up', () => {\n  assert.equal(speed(sprints(1.25)), 1.3);\n  assert.equal(speed(sprints(1, 1.5)), 1.3);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { speed } from '../speed.mjs';\nconst done = (points) => ({ finished: true, done: points });\nconst open = { finished: false, done: 50 };\nfor (const [name, list, want] of [\n  ['none', [], 0],\n  ['two', [done(2), done(5)], 3.5],\n  ['four', [done(90), done(3), done(3), done(3)], 3],\n  ['an open one last', [done(6), done(7), done(8), open], 7],\n])\n  it(name, () => {\n    if (speed(list) !== want) throw new Error(`${speed(list)} is not ${want}`);\n  });\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('open', () => assert.equal(speed([{ finished: true, done: 1 }, { finished: true, done: 2 }, { finished: true, done: 3 }, { finished: false, done: 9 }]), 2));\ntest('reads every sprint', () => {\n  let reads = 0;\n  const list = Array.from({ length: 6 }, () => ({ get finished() { reads += 1; return true; }, done: 1 }));\n  speed(list);\n  assert.ok(reads >= 6);\n});\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('three and an open one', () => assert.equal(speed([4, 5, 6].map((done) => ({ finished: true, done })).concat({ finished: false, done: 5 })), 5));\n",
+  "halfFixes": [
+    {
+      "id": "half-rounds-down",
+      "code": "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.ceil((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10 - 0.5) / 10;\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished sprint board. Hand it over as a repository somebody else can run. They may run the setup more than once.", "rules": ["keep", "order", "flow", "durable"], "demands": ["readme", "migrate"] },
     "full": { "level": "tier-2", "opening": "Our team plans in two week sprints on a whiteboard, and blocked work goes unnoticed until the end. I would like a small board of our own.", "rules": ["keep", "order", "points", "flow", "guard", "durable"], "screens": ["add", "choose"], "change": ["total"] }
   }

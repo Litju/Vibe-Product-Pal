@@ -59,8 +59,18 @@ cut off. `runner/totals.ts` refuses to start a trial that the rest of the plan's
 ## What this benchmark cannot tell
 
 - **Whether a plan is good.** The judge of plans finds what was said, told wrongly, left out or
-  approved. It works on words and cannot tell clear writing from clumsy writing, or a good idea from a
-  bad one. Somebody who writes one stiff sentence for each fact passes.
+  approved. It cannot tell clear writing from clumsy writing, or a good idea from a bad one. Somebody
+  who writes one stiff sentence for each fact passes.
+- **Every right wording of a plan.** That judge reads words, not meaning, and is strict on purpose. A
+  statement on something the person said has to be in a form it knows, hold no word that no right
+  wording has, and hold no "not", "maybe" or "except" outside of that form. The brief says so. A
+  sentence that is right but freer than that is refused, so a failure at `fact:` means "not said in a
+  readable way", and is worth reading before anything is concluded from it. A wrong sentence made only of the
+  person's own words in a known form can still get past it.
+- **Every made-up thing in a plan.** Graded are numbers, names with a capital or of a known product, and
+  anything added to what the person did say. A made-up wish on a subject of its own, in plain words and
+  without a number, is not noticed. The comparison of two options is free text, and only its known good
+  and bad sides and their opposites are read.
 - **Whether a page is beautiful.** It checks that a page works, fits a phone and is accessible.
 - **Whether an architecture is wise.** The served API is checked. Drawings and decision records are not
   graded, because no check was found that tells a good one from a bad one.
