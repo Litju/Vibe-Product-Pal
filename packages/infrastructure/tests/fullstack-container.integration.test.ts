@@ -156,28 +156,35 @@ const repository = () => {
 
 for (const { name, enabled, port, prepare } of hosts)
   describe.skipIf(!enabled)(`a generated full-stack app in ${name}`, { timeout: 900_000 }, () => {
-    let sandbox: SandboxHandle | undefined;
+    const opened: SandboxHandle[] = [];
     beforeAll(prepare, 900_000);
     afterAll(async () => {
-      if (sandbox !== undefined) await port.destroy(sandbox);
+      for (const sandbox of opened) await port.destroy(sandbox);
     }, 120_000);
 
-    it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
+    /** The generated app in a sandbox of its own. */
+    const open = async () => {
       const { files, spec } = repository();
       const binding = {
         canonicalRevision: 1,
         workspaceFingerprint: workspaceFingerprintFor(files),
       };
-      sandbox = await port.ensurePrototypeSession({
+      const sandbox = await port.ensurePrototypeSession({
         projectId: 'container-fullstack',
         sessionId: randomUUID(),
       });
+      opened.push(sandbox);
       await port.syncCanonicalWorkspace({
         sandbox,
         projectId: 'container-fullstack',
         ...binding,
         files,
       });
+      return { files, spec, binding, sandbox };
+    };
+
+    it('installs, passes its own checks, serves real data and keeps it across a restart', async () => {
+      const { binding, sandbox } = await open();
       for (const task of ['install_dependencies', 'typecheck', 'test', 'build'] as const) {
         const from = Date.now();
         const result = await port.executeTask({ sandbox, ...binding, task: { task } });
@@ -221,12 +228,22 @@ for (const { name, enabled, port, prepare } of hosts)
       };
       expect(after.total).toBe(1);
       expect(after.items).toEqual([expect.objectContaining({ borrower: 'Sam' })]);
+    });
 
-      // The evaluator gets a copy with its own empty data, next to the app a person has open.
+    it('observes a copy of its own, next to the app a person has open, and sees a defect', async () => {
+      const { files, spec, binding, sandbox } = await open();
+      const running = await port.preview({ sandbox, ...binding, action: 'start' });
+      const shelves = async (init?: RequestInit) => fetch(`${running.url}/api/shelves`, init);
+      const kept = await shelves({
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Mine' }),
+      });
+      expect(kept.status).toBe(201);
       const observe = async () => {
-        const target = await port.openAcceptance({ sandbox: sandbox!, ...binding });
+        const target = await port.openAcceptance({ sandbox, ...binding });
         try {
-          expect(target.url).not.toBe(restarted.url);
+          expect(target.url).not.toBe(running.url);
           return await observeRequirements({ spec, target });
         } finally {
           await target.close();
@@ -240,8 +257,7 @@ for (const { name, enabled, port, prepare } of hosts)
           .filter(({ status }) => status === 'not-observed')
           .every(({ predicateId }) => predicateId.startsWith('ui-')),
       ).toBe(true);
-      const untouched = await fetch(`${restarted.url}/api/loans`);
-      expect(((await untouched.json()) as { total: number }).total).toBe(1);
+      expect(((await (await shelves()).json()) as { total: number }).total).toBe(1);
 
       // A defect that compiles is seen in the behaviour, on the prepared source.
       const path = 'server/routes/loans.ts';
