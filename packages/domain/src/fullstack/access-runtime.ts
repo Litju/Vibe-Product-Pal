@@ -135,14 +135,14 @@ const bucketOf = (limit: Limit): string =>
   createHash('sha256').update(limit.name + '\n' + limit.value).digest('hex');
 
 /**
- * Wrong passwords are counted for the address, for the account from anywhere, and for the
- * account from this address. The address comes first: once it is refused, no further rows are
- * written, so guessing many emails cannot fill the table.
+ * Wrong passwords are counted for the address, for the account from this address, and for the
+ * account from anywhere, in this order. A refused attempt is not counted any further: an address
+ * that is refused writes no more rows, and one address alone cannot use up an account's limit.
  */
 export const signInLimits = (email: string, address: string): readonly Limit[] => [
   { name: 'sign-in-address', value: address, limit: 100, minutes: 15 },
-  { name: 'sign-in-account', value: email, limit: 50, minutes: 15 },
   { name: 'sign-in-pair', value: email + '\n' + address, limit: 10, minutes: 15 },
+  { name: 'sign-in-account', value: email, limit: 50, minutes: 15 },
 ];
 export const registerLimits = (address: string): readonly Limit[] => [
   { name: 'register-address', value: address, limit: 30, minutes: 60 },
@@ -350,9 +350,14 @@ export const clientAddress = (c: Context<AppEnv>, config: AuthConfig): string =>
   return [...left, ...Array<string>(zeros).fill('0'), ...right].slice(0, 4).join(':');
 };
 
+/** A name that always means the computer the browser runs on. */
+const isThisComputer = (hostname: string): boolean =>
+  hostname === '[::1]' || /^(?:.+\.)?localhost$|^127(?:\.\d+){3}$/u.test(hostname);
+
 /**
  * Whether the request was sent by a page of this app. Browsers set both headers themselves and
- * a page cannot change them. A request without Origin is refused, also from a script.
+ * a page cannot change them. A request without Origin is refused, also from a script. Plain http
+ * to another computer can be read and changed on the way, so it needs APP_ORIGIN to say so.
  */
 const fromThisApp = (c: Context<AppEnv>, config: AuthConfig): boolean => {
   const site = c.req.header('sec-fetch-site');
@@ -360,7 +365,8 @@ const fromThisApp = (c: Context<AppEnv>, config: AuthConfig): boolean => {
   const origin = c.req.header('origin') ?? '';
   if (config.origin !== null) return origin === config.origin;
   const url = URL.canParse(origin) ? new URL(origin) : null;
-  if (url === null || url.origin !== origin || !['http:', 'https:'].includes(url.protocol)) return false;
+  if (url === null || url.origin !== origin) return false;
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isThisComputer(url.hostname))) return false;
   const host = forwarded(c.req.header('x-forwarded-host'), Math.min(1, config.trustedProxies));
   return url.host === (host ?? new URL(c.req.url).host);
 };
@@ -381,7 +387,7 @@ export const guard =
     const method = c.req.method === 'HEAD' ? 'GET' : c.req.method;
     if (method !== 'GET') {
       if (!fromThisApp(c, config))
-        throw new ApiError(403, 'FORBIDDEN_ORIGIN', 'This request did not come from the app itself.');
+        throw new ApiError(403, 'FORBIDDEN_ORIGIN', 'This request did not come from the app itself. Over plain http from another computer, the app needs APP_ORIGIN.');
       if (method !== 'DELETE' && !JSON_BODY.test(c.req.header('content-type') ?? ''))
         throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Send the body as application/json.');
     }

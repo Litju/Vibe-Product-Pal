@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { FULLSTACK_DEPENDENCIES, parseSystemDataModel, type SystemDataModel } from '../src';
@@ -178,5 +179,117 @@ describe('an app with an access contract', () => {
     const auth = spec.predicates.filter(({ kind }) => /^(auth-|ui-auth)/u.test(kind));
     for (const { id } of auth) expect(tests.split(`"[${id}] `), id).toHaveLength(2);
     expect(tests).not.toContain('does not resolve');
+  });
+});
+
+/** A generated server file as a module, with its imports given by name. */
+const moduleOf = (path: string, given: Record<string, unknown>): Record<string, any> => {
+  const { outputText } = ts.transpileModule(file(path), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  });
+  const exports: Record<string, any> = {};
+  new Function('exports', 'require', outputText)(exports, () => ({ ...given }));
+  return exports;
+};
+class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+  }
+}
+
+describe('the limits on wrong passwords', () => {
+  /** Counts like the table does, and hands back the statement each method ends in. */
+  const table = () => {
+    const counts = new Map<string, number>();
+    const add = (bucket: string, by: number) => {
+      counts.set(bucket, (counts.get(bucket) ?? 0) + by);
+      return [{ count: counts.get(bucket), window_ends_at: new Date(Date.now() + 60_000) }];
+    };
+    return {
+      delete: () => ({ where: async () => undefined }),
+      insert: () => ({
+        values: ({ bucket }: { bucket: string }) => ({
+          onConflictDoUpdate: () => ({ returning: async () => add(bucket, 1) }),
+        }),
+      }),
+      update: () => ({ set: () => ({ where: async (bucket: string) => add(bucket, -1) }) }),
+    };
+  };
+  const limits = moduleOf('server/auth/limits.ts', {
+    createHash,
+    ApiError,
+    attemptsTable: {},
+    eq: (_column: unknown, bucket: string) => bucket,
+    lt: () => undefined,
+    sql: { raw: () => undefined },
+  });
+  const attempt = (db: unknown, address: string): Promise<() => Promise<void>> =>
+    limits.countAttempt(db, limits.signInLimits('ada@example.com', address));
+
+  it('refuses one address after 10 without using up what the account has left', async () => {
+    const db = table();
+    let refused = 0;
+    for (let count = 0; count < 90; count += 1)
+      await attempt(db, 'attacker').catch(() => (refused += 1));
+    expect(refused).toBe(80);
+    await expect(attempt(db, 'owner')).resolves.toBeTypeOf('function');
+  });
+
+  it('still limits an account that is guessed from many addresses', async () => {
+    const db = table();
+    for (let count = 0; count < 50; count += 1) await attempt(db, `address ${count % 5}`);
+    await expect(attempt(db, 'another')).rejects.toMatchObject({ status: 429 });
+  });
+});
+
+describe('the origin of a change', () => {
+  const { guard } = moduleOf('server/auth/guard.ts', { ApiError, ruleFor: () => 'public' });
+  const send = async (url: string, origin: string, configured: string | null = null) => {
+    const headers: Record<string, string> = { origin, 'content-type': 'application/json' };
+    const c = {
+      req: {
+        method: 'POST',
+        path: '/api/auth/sign-in',
+        url,
+        header: (name: string) => headers[name],
+      },
+      header: () => undefined,
+    };
+    const config = { origin: configured, trustedProxies: 0 };
+    try {
+      return await guard({}, config)(c, async () => 'reached');
+    } catch (error) {
+      return (error as ApiError).code;
+    }
+  };
+
+  it.each([
+    'http://localhost:3000',
+    'http://127.0.0.1:41234',
+    'http://[::1]:3000',
+    'http://app.localhost',
+  ])('accepts plain http from this computer: %s', async (address) =>
+    expect(await send(`${address}/api`, address)).toBe('reached'),
+  );
+
+  it.each([
+    'http://app.example',
+    'http://192.168.1.5:3000',
+    'http://localhost.example',
+    'http://127.0.0.1.example',
+  ])('refuses plain http from another computer, unless it is configured: %s', async (address) => {
+    expect(await send(`${address}/api`, address)).toBe('FORBIDDEN_ORIGIN');
+    expect(await send(`${address}/api`, address, address)).toBe('reached');
+  });
+
+  it('accepts https without configuration, as a hosted preview needs', async () => {
+    // The proxy in front speaks https, and the app itself sees http.
+    expect(await send('http://preview.example/api', 'https://preview.example')).toBe('reached');
+    expect(await send('http://preview.example/api', 'https://evil.example')).toBe(
+      'FORBIDDEN_ORIGIN',
+    );
   });
 });
