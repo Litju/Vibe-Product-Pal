@@ -5,8 +5,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SUITES } from '../spec/types.ts';
 import { BENCH, readTree, REPOSITORY, sha256, stable } from './files.ts';
 import { type Family, taskId } from './tasks.ts';
@@ -14,6 +14,12 @@ import { type Family, taskId } from './tasks.ts';
 export const HOLDOUT_VARIABLE = 'VPPBENCH_HOLDOUT_DIR';
 const PUBLIC = join(BENCH, 'registry', 'holdout.json');
 const NUMBERS = ['H1', 'H2'];
+
+/** Whether a path is a folder or something in it. A neighbour with a longer name is not. */
+export const isInside = (folder: string, path: string): boolean => {
+  const way = relative(resolve(folder), resolve(path));
+  return way !== '..' && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+};
 
 interface Manifest {
   readonly schema: 'vppbench.holdout-manifest.v1';
@@ -77,7 +83,7 @@ export const loadHoldout = (folder = process.env[HOLDOUT_VARIABLE]): Holdout => 
 
 /** Seals a pack and writes what the public repository may know about it. */
 export const sealHoldout = (folder: string): PublicHoldout => {
-  if (resolve(folder).startsWith(REPOSITORY))
+  if (isInside(REPOSITORY, folder))
     throw new Error('the protected pack must be outside the repository');
   const files = hashes(filesOf(folder));
   const manifest: Manifest = {
@@ -143,19 +149,13 @@ export const findLeaks = (families: readonly Family[], from: string): string[] =
       encoding: 'utf8',
       maxBuffer: 512 * 1024 * 1024,
     });
-  const tracked = git(
-    'ls-files',
-    '--cached',
-    '--others',
-    '--exclude-standard',
-    '--',
-    'tools/vpp-bench',
-  )
-    .split('\n')
+  // The whole repository: a protected sentence may turn up in a test or a page of the product.
+  const tracked = git('ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    .split('\0')
     .filter(Boolean);
   // What both kinds of task say in the same words is public already, such as the sentence on restarts.
   const shared = tracked
-    .filter((path) => path.includes('/families/'))
+    .filter((path) => path.startsWith('tools/vpp-bench/families/'))
     .map((path) => JSON.stringify(JSON.parse(readFileSync(join(REPOSITORY, path), 'utf8'))))
     .join('\n');
   const plain = (text: string): string => text.replaceAll('\\"', '"').replaceAll('\\n', '\n');
@@ -167,8 +167,12 @@ export const findLeaks = (families: readonly Family[], from: string): string[] =
       if (all.includes(mark)) leaks.push(`${where}: "${mark.slice(0, 12)}..."`);
   };
   for (const path of tracked)
-    if (existsSync(join(REPOSITORY, path)))
+    if (lstatSync(join(REPOSITORY, path), { throwIfNoEntry: false })?.isFile())
       search(readFileSync(join(REPOSITORY, path), 'utf8'), path);
-  search(git('log', '--patch', '--format=%B', `${from}..HEAD`), 'the history of this branch');
+  // A merge can bring text that neither side had. Without `combined` it would not be shown.
+  search(
+    git('log', '--patch', '--diff-merges=combined', '--format=%B', `${from}..HEAD`),
+    'the history of this branch',
+  );
   return leaks;
 };

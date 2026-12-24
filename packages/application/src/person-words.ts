@@ -289,7 +289,7 @@ export type Weakening = 'remove' | 'later' | 'lower';
 const DROPS =
   /\b(?:drop|remove|delete|skip|cut|scrap|forget|cancel|leave out|take out|get rid|quita\w*|elimina\w*|olvida\w*)\b/u;
 const UNWANTED =
-  /\b(?:(?:do not|don t|dont|not|no longer|never) (?:really |actually )?(?:need|want|needed|wanted|necessary|required)|never mind|no (?:hace falta|necesit\w+|quier\w+))\b/u;
+  /\b(?:(?:do not|don t|dont|not|no longer|never) (?:really |actually )?(?:need|want|needed|wanted|necessary|required)|not (?:a |any )?part of|out of scope|never mind|no (?:hace falta|necesit\w+|quier\w+))\b/u;
 const LATER =
   /(?<!\b(?:minutes?|hours?|days?|weeks?|months?|years?) )\b(?:later|afterwards|eventually|postpone\w*|(?:next|second|future) (?:version|release|phase)|in the future|not (?:now|yet)|luego|despues|mas adelante)\b/u;
 const LESS =

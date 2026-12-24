@@ -362,7 +362,7 @@ try {
         return tell(
           'Please propose how this app should be put together, including everything it has to remember and the rules it must keep.',
         );
-      if (await press(/^(apply proposal|apply structure|apply architecture|apply)$/u))
+      if (await press(/^(save structure|apply proposal|apply structure|apply architecture|apply)$/u))
         return undefined;
       return tell('Yes, I am happy with that proposal. Please apply it.');
     },

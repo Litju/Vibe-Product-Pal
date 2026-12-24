@@ -273,8 +273,13 @@ try {
     operation: 'glob',
     pattern: '**/*.tsx',
   });
-  if (inspected.status !== 200)
-    fail(`Prototype inspection was refused (${String(inspected.status)})`);
+  // Without Linux containers there is no sandbox to look into. Saying so is the right answer.
+  if (inspected.status !== 200 && inspected.body?.error?.code === 'SANDBOX_UNAVAILABLE')
+    note(`NOT RUN on this computer: Prototype inspection. ${inspected.body.error.message}`);
+  else if (inspected.status !== 200)
+    fail(
+      `Prototype inspection was refused (${String(inspected.status)}): ${JSON.stringify(inspected.body?.error ?? inspected.body)}`,
+    );
   else note('Prototype inspected its own sources');
 
   const prototype = await workspace('Product');

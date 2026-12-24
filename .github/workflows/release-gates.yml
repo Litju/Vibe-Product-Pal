@@ -52,6 +52,22 @@ jobs:
       - name: Twin parity
         run: pnpm test:parity
 
+      # These need the package and the fixture model only: no secret and no container engine.
+      - name: Desktop lifecycle
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: pnpm test:desktop-lifecycle
+
+      - name: Packaged journey
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: pnpm test:packaged-journey
+
+      - name: Messages that carry a screenshot
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/check-screenshot-turn.mjs
+
+      # scripts/check-desktop-visual-loop.mjs is not here: it needs Linux containers, which this
+      # runner cannot run. docs/RELEASING.md lists it as a step by hand.
+
       - name: Responsive and accessibility
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh

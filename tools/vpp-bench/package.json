@@ -17,6 +17,7 @@
     "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
     "lint": "node ../../node_modules/eslint/bin/eslint.js --config ../../eslint.config.mjs .",
     "format:check": "node ../../node_modules/prettier/bin/prettier.cjs --check .",
-    "test": "node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts"
+    "test": "node ../../node_modules/vitest/vitest.mjs run --config vitest.config.ts",
+    "test:live": "node ../../node_modules/vitest/vitest.mjs run --config vitest.live.config.ts"
   }
 }

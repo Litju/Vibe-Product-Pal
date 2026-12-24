@@ -307,7 +307,13 @@ export const FullStackPreview = ({
         <div className="preview-browser-bar">
           <span className="preview-address">
             <Lock aria-hidden="true" />
-            <span className="mono">{running ? preview.url : 'The app is not running'}</span>
+            <span className="mono">
+              {running
+                ? preview.url
+                : preview.status === 'unknown'
+                  ? 'An app may be running'
+                  : 'The app is not running'}
+            </span>
           </span>
           <span className="runtime-live-state" role="status">
             <span className="live-dot" aria-hidden="true" />
@@ -321,11 +327,13 @@ export const FullStackPreview = ({
                     ? shown
                       ? 'Running'
                       : 'Opening'
-                    : preview.status === 'failed' || preview.status === 'ended'
-                      ? 'Not running'
-                      : 'Stopped'}
+                    : preview.status === 'unknown'
+                      ? 'Not known'
+                      : preview.status === 'failed' || preview.status === 'ended'
+                        ? 'Not running'
+                        : 'Stopped'}
           </span>
-          {running || starting ? (
+          {running || starting || preview.status === 'unknown' ? (
             <button type="button" className="button button-sm" disabled={stopping} onClick={onStop}>
               <Square aria-hidden="true" />
               Stop the app

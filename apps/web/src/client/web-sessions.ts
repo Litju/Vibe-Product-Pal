@@ -898,10 +898,11 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     if (action !== 'stop' && this.hasUnsavedSource())
       return this.reject('Save the app files before starting the app.');
     const request = ++this.previewRequest;
+    const before = this.appPreviewStatus;
     this.appPreviewStatus = action === 'stop' ? 'stopping' : 'starting';
     this.previewError = null;
     if (action === 'stop') {
-      this.stopApp(request);
+      this.stopApp(request, before === 'unknown' ? before : 'failed');
       return success();
     }
     this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
@@ -926,7 +927,11 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         return ask();
       })
       .then((result) => {
-        if (request !== this.previewRequest) return;
+        if (request !== this.previewRequest) {
+          // It was stopped meanwhile. A start that finished all the same must not be hidden.
+          if (result.ok && this.appPreviewStatus === 'idle') void this.findRunningApp();
+          return;
+        }
         const data = this.isRecord(result.body.data) ? result.body.data : {};
         const address = result.ok ? appPreviewUrl(data.url) : null;
         if (address === null || data.ready === false) {
@@ -956,11 +961,11 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
    * Stopping changes nothing in the project, so it is not queued behind saves or behind the
    * start it may be cancelling, and it works from Export and from a page that is behind.
    */
-  private stopApp = (request: number): void => {
+  private stopApp = (request: number, otherwise: 'unknown' | 'failed'): void => {
     this.refreshFromAuthority();
     const notStopped = (reason: string | null) => {
       // It may well still run, so the page goes on offering to stop it.
-      this.appPreviewStatus = this.previewAddress === null ? 'failed' : 'running';
+      this.appPreviewStatus = this.previewAddress === null ? otherwise : 'running';
       this.previewError = reason ?? 'The app did not stop. Try again.';
       this.outcome = 'The app did not stop.';
     };
@@ -984,7 +989,8 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
 
   /**
    * An app outlives the page that started it. A page that is reloaded, or that is on a later
-   * step, asks what runs, so the person can still stop it.
+   * step, asks what runs, so the person can still stop it. When the server cannot say, a page
+   * that shows an app goes on showing it, and one that does not offers to stop it all the same.
    */
   public findRunningApp = async (): Promise<void> => {
     const status = this.appPreviewStatus;
@@ -1001,6 +1007,13 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       this.previewAddress = address;
       this.previewFingerprint =
         typeof data.sourceFingerprint === 'string' ? data.sourceFingerprint : null;
+    } else if (data.status === 'unknown') {
+      if (status === 'running') return;
+      this.appPreviewStatus = 'unknown';
+      this.previewError = typeof data.reason === 'string' ? data.reason : null;
+    } else if (data.status === 'stopped' && this.appPreviewStatus === 'unknown') {
+      this.appPreviewStatus = 'idle';
+      this.previewError = null;
     } else if (data.status === 'stopped' && this.appPreviewStatus === 'running') {
       this.appPreviewStatus = 'ended';
       this.previewAddress = null;
@@ -1041,36 +1054,27 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   /**
    * The app can end without this page asking: saving source replaces the sandbox it ran
    * in, it can crash, and it has a time limit. The page must not go on calling it running.
-   * An answer that is not about this same run, or no answer at all, changes nothing.
+   * No answer, or one that cannot say, changes nothing. Asking opens no sandbox.
    */
   public checkAppPreview = (): Promise<void> => {
     if (this.appPreviewStatus !== 'running') return Promise.resolve();
     const request = this.previewRequest;
-    const ask = () =>
-      this.controller.queryResult('Product', '/commands/prototype', {
-        action: 'inspect',
-        operation: 'runtime',
-      });
-    this.previewCheck ??= ask()
+    const superseded = () => request !== this.previewRequest || this.appPreviewStatus !== 'running';
+    this.previewCheck ??= this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'status' })
       .then(async (result) => {
-        // Refused because this page is behind: something else saved source. Catch up, ask again.
-        const error = this.isRecord(result.body.error) ? result.body.error : {};
-        if (result.ok || !String(error.code).startsWith('STALE_')) return result;
-        await this.controller.loadArena('Product');
-        return ask();
-      })
-      .then((result) => {
-        if (request !== this.previewRequest || this.appPreviewStatus !== 'running' || !result.ok)
-          return;
         const data = this.isRecord(result.body.data) ? result.body.data : {};
-        if (data.status !== 'idle' && data.status !== 'stopped') return;
+        if (!result.ok || data.status !== 'stopped' || superseded()) return;
+        // This page can be behind: something else may have saved source, which ends the app.
+        await this.controller.loadArena('Product').catch(() => undefined);
+        if (superseded()) return;
         const changed =
           this.previewFingerprint !== (this.controller.get('Product')?.sourceFingerprint ?? null);
         this.appPreviewStatus = 'ended';
         this.previewAddress = null;
         this.previewError = changed
           ? 'The source changed, so the app that was running was stopped. Start it again to see the change.'
-          : data.previewState === 'crashed'
+          : data.crashed === true
             ? 'The app stopped because of an error. Start it again, or run checks to find the problem.'
             : 'The app is no longer running. Start it again to keep trying it.';
         this.outcome = 'The app stopped.';

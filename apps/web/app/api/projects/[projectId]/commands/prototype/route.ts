@@ -109,6 +109,12 @@ export async function POST(
           sessionId: prototypeSessionId(body),
         }),
       );
+    // Filling in the current revision here would let a page that is behind overwrite newer work.
+    if (
+      (action === 'save' || action === 'promote') &&
+      requiredNumber(body, 'expectedWorkingRevision') === null
+    )
+      return badRequest('Saving requires the expectedWorkingRevision it was made from.');
     const record = await openWebProject(projectId);
     const currentRevision = record.project.arenas.Product.workingRevision;
     const expectedWorkingRevision =

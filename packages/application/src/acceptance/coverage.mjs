@@ -7,7 +7,11 @@
 const API = {
   'api-create-read': ({ entity, name }) =>
     entity.operations.includes('create')
-      ? [`${name}:create`, `${name}:read`, `${name}:list-and-pagination`]
+      ? [
+          `${name}:create`,
+          ...(entity.operations.includes('read') ? [`${name}:read`] : []),
+          ...(entity.operations.includes('list') ? [`${name}:list-and-pagination`] : []),
+        ]
       : [`${name}:list-only`],
   'api-update': ({ name }) => [`${name}:update`],
   'api-delete': ({ name }) => [`${name}:delete`],

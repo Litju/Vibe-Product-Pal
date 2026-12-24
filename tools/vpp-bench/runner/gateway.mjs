@@ -12,6 +12,7 @@
  *
  * Ledger directory:
  *   run.json         the run id, limit and model, written once and never changed
+ *   opened.json      when the door was opened, from which the time counts
  *   slots/0001.json  taken before dispatch, exclusively, and flushed to disk
  *   done/0001.json   how that request ended; a slot without one still counts
  *   answers/         recorded answers, so an identical redelivery is answered, not resent
@@ -126,7 +127,9 @@ export const startProviderGateway = async ({
   tokenLimit,
   deadlineMs,
   upstream,
-  requestTimeoutMs = 110_000,
+  requestTimeoutMs = 130_000,
+  callerWaitsMs = 120_000,
+  closed = false,
   perTask = false,
 }) => {
   for (const amount of [limit, tokenLimit, deadlineMs])
@@ -140,9 +143,18 @@ export const startProviderGateway = async ({
     if (JSON.stringify(existing) !== JSON.stringify(declared))
       throw new Error('GATEWAY_RUN_ALREADY_DECLARED_DIFFERENTLY');
   }
-  // The clock starts once. A restart does not wind it back.
-  writeOnce(join(directory, 'opened.json'), { at: Date.now() });
-  const opened = JSON.parse(readFileSync(join(directory, 'opened.json'), 'utf8')).at;
+  // The clock starts once, when the door opens. A restart does not wind it back.
+  let opened = null;
+  let clock;
+  const open = () => {
+    if (opened !== null) return;
+    writeOnce(join(directory, 'opened.json'), { at: Date.now() });
+    opened = JSON.parse(readFileSync(join(directory, 'opened.json'), 'utf8')).at;
+    // An answer that is still coming in when the time is up is stopped as well.
+    clock = setTimeout(() => cancel('time-limit'), Math.max(0, opened + deadlineMs - Date.now()));
+    clock.unref();
+  };
+  const timeIsUp = () => opened !== null && Date.now() - opened >= deadlineMs;
 
   const used = () => readdirSync(join(directory, 'slots')).length;
   const event = (type, detail = {}) =>
@@ -195,11 +207,13 @@ export const startProviderGateway = async ({
     };
     controller.cancelRun = () => abort('run-cancelled');
     controller.endTask = () => abort('task-ended');
+    const from = Date.now();
     const timer = setTimeout(() => abort('provider-timeout'), requestTimeoutMs);
     response.once('close', () => {
-      if (!response.writableFinished) abort('client-closed');
+      // The product waits so long and no longer. Then it was the provider that did not answer.
+      if (!response.writableFinished)
+        abort(Date.now() - from >= callerWaitsMs - 1000 ? 'provider-timeout' : 'client-closed');
     });
-    const from = Date.now();
     const finish = (outcome, detail = {}) => {
       writeOnce(join(directory, 'done', slotName(slot)), {
         outcome,
@@ -266,12 +280,8 @@ export const startProviderGateway = async ({
 
   // A restart goes on from what the ledger already holds.
   tokens = readLedger(directory).tokens;
-  // An answer that is still coming in when the time is up is stopped as well.
-  const clock = setTimeout(
-    () => cancel('time-limit'),
-    Math.max(0, opened + deadlineMs - Date.now()),
-  );
-  clock.unref();
+
+  if (!closed || existsSync(join(directory, 'opened.json'))) open();
 
   const server = createServer((request, response) => {
     void (async () => {
@@ -314,7 +324,11 @@ export const startProviderGateway = async ({
           send(response, recorded);
           return;
         }
-        if (Date.now() - opened >= deadlineMs) {
+        if (opened === null) {
+          refuse(response, 'NOT_OPEN_YET', 'This run has not begun, so nothing may be sent.');
+          return;
+        }
+        if (timeIsUp()) {
           refuse(response, 'RUN_TIME_LIMIT', 'The time of this run is up.');
           return;
         }
@@ -385,8 +399,9 @@ export const startProviderGateway = async ({
     limit,
     used,
     tokens: () => tokens,
-    exhausted: () => used() >= limit || tokens >= tokenLimit || Date.now() - opened >= deadlineMs,
+    exhausted: () => used() >= limit || tokens >= tokenLimit || timeIsUp(),
     activeRequests: () => controllers.size,
+    open,
     cancel,
     beginTask: (label, taskLimit) => {
       if (task !== null) throw new Error('GATEWAY_TASK_ALREADY_RUNNING');

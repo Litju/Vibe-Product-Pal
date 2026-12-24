@@ -2,7 +2,7 @@
  * The person the product talks to. They answer what they are asked, from what they know, and never
  * say what the evaluator will look for. The same words always get the same answer.
  */
-import type { Fact, IdeaTask } from '../spec/types.ts';
+import type { Fact, IdeaTask, Told } from '../spec/types.ts';
 
 export interface Reply {
   readonly text: string;
@@ -17,7 +17,7 @@ export const questionsIn = (text: string): string[] =>
     .filter((sentence) => sentence.trim().endsWith('?'));
 
 export class Person {
-  private readonly left: Fact[];
+  private readonly left: (Told & Partial<Pick<Fact, 'ask'>>)[];
   private quiet = 0;
 
   constructor(task: IdeaTask) {
@@ -31,8 +31,10 @@ export class Person {
 
   answer(message: string): Reply {
     const asked = questionsIn(message);
-    const about = this.left.filter((fact) =>
-      asked.some((question) => new RegExp(fact.ask, 'iu').test(question)),
+    const about = this.left.filter(
+      ({ ask }) =>
+        // Without an `ask` no question is about it. An empty pattern would match every one.
+        ask !== undefined && asked.some((question) => new RegExp(ask, 'iu').test(question)),
     );
     for (const fact of about) this.left.splice(this.left.indexOf(fact), 1);
     if (about.length > 0) {

@@ -1,4 +1,5 @@
 import { blankAsNull } from './rule-support';
+import { newAccessProblem } from './system-access';
 import {
   parseSystemDataModel,
   type DataModelResult,
@@ -144,11 +145,14 @@ export const seedRuleProblem = (
 
 /**
  * Parses a data model that is being written now. Its seed rows go into the database directly, so
- * they are held to the model's own rules here. A saved model is read with parseSystemDataModel,
+ * they are held to the model's own rules here, and so are access rules that a child entity would
+ * undo. A saved model is read with parseSystemDataModel,
  * which does not look at this: a project saved before the check existed must still open.
  */
 export const parseNewSystemDataModel = (value: unknown): DataModelResult => {
   const parsed = parseSystemDataModel(value);
-  const problem = parsed.ok ? seedRuleProblem(parsed.value) : null;
+  const problem = parsed.ok
+    ? (newAccessProblem(parsed.value) ?? seedRuleProblem(parsed.value))
+    : null;
   return problem === null ? parsed : { ok: false, ...problem };
 };

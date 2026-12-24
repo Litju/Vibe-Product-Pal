@@ -8,9 +8,10 @@ import { buildLifecycleApp, lifecycleApp, type LifecycleApp } from './support/li
  * 833df5c, before sign-in existed. The fingerprints were recorded there. A deliberate change
  * to the generator needs a new recording: run this test once with VPP_RECORD_FINGERPRINTS=1.
  * Recorded again since: the tests an app carries, which now try values past each limit and
- * compare every value after a restart. And server/errors.ts with the route files, which refuse
- * blank required text and text that cannot be stored, and run a deadlocked change again.
- * Everything else the app runs is still as it was.
+ * compare every value after a restart. server/errors.ts with the route files, which refuse blank
+ * required text and text that cannot be stored, and run a deadlocked change again. And
+ * server/dev.ts, which sends the browser only the page and no longer the database and every other
+ * file. Everything else is still as it was.
  */
 const RECORDED = new URL('./fixtures/fullstack-833df5c.json', import.meta.url);
 

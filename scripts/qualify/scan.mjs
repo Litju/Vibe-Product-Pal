@@ -2,17 +2,29 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir, lstat, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
-const SECRET_PATTERNS = [
-  ['private key block', /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/],
-  // An all-capitals placeholder such as USER:PASSWORD@ is documentation, not a credential.
-  [
-    'database URL with password',
-    /postgres(?:ql)?:\/\/[^\s:/@]{1,200}:(?![A-Z_<>{}$.]{1,200}@)[^\s@/]{3,200}@/,
-  ],
-  ['OpenAI-style key', /\bsk-[A-Za-z0-9]{20,}/],
-  ['GitHub token', /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/],
-  ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/],
-  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
+/** The rules of the product's own scanner, packages/domain/src/workspace-tree.ts. A test compares them. */
+export const SECRET_PATTERNS = [
+  ['private key block', /-----BEGIN (?:[A-Z]{1,20} ){0,4}PRIVATE KEY-----/iu],
+  ['OpenAI-style key', /\bsk-[A-Za-z0-9_-]{20,200}/u],
+  ['GitHub token', /\bgh[opusr]_[A-Za-z0-9]{20,200}/u],
+  ['GitHub token', /\bgithub_pat_[A-Za-z0-9_]{20,200}/u],
+  ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,200}/u],
+  ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/u],
+];
+/** The host follows the last `@`, so an address inside the password cannot pass for it. */
+export const POSTGRES_WITH_PASSWORD =
+  /postgres(?:ql)?:\/\/[^:\s/@'"`]{1,200}:[^\s/'"`]{1,200}@(\[[^\]]{1,60}\]|[^/\s'"`:?@]{1,255})/giu;
+/** A password for a database on the reader's own computer is an example, not a credential. */
+export const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/** The kinds of credential a text appears to contain. */
+export const secretsIn = (text) => [
+  ...new Set([
+    ...SECRET_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([label]) => label),
+    ...[...text.matchAll(POSTGRES_WITH_PASSWORD)]
+      .filter(([, host]) => !LOCAL_HOSTS.has(host.toLowerCase()))
+      .map(() => 'database URL with password'),
+  ]),
 ];
 
 /** Every entry under the folder: regular files and any symlinks or forbidden paths found. */
@@ -69,6 +81,20 @@ const isCanonicalPath = (path) =>
   !/[\\\u0000-\u001f:]/.test(path) &&
   path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
+/**
+ * Why these bytes cannot be source text. The fingerprint is made of text and separated by NUL, so
+ * bytes that decode to the same text, or bring a separator, would make two trees look like one.
+ */
+const textProblem = (bytes) => {
+  if (bytes.includes(0)) return 'contains a NUL byte';
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return null;
+  } catch {
+    return 'is not valid UTF-8';
+  }
+};
+
 /** The fingerprint the product gives a source tree: every path with its exact text. */
 const fingerprintOf = (source) =>
   `sha256:${sha256(
@@ -107,7 +133,11 @@ const listProblems = (label, listed, expected) => {
 export const verifyExport = async (root, files, { expectedSource = null } = {}) => {
   const problems = [];
   const bytes = new Map();
-  for (const path of files) bytes.set(path, await readFile(join(root, path)));
+  for (const path of files) {
+    bytes.set(path, await readFile(join(root, path)));
+    const problem = textProblem(bytes.get(path));
+    if (problem !== null) problems.push(`source text: ${path} ${problem}`);
+  }
   const metadata = files.filter((path) => path.startsWith('.vpp/'));
   const source = [...bytes].filter(([path]) => !path.startsWith('.vpp/'));
   const sourceFingerprint = fingerprintOf(source);
@@ -233,7 +263,7 @@ export const verifyExport = async (root, files, { expectedSource = null } = {}) 
     isRecord(value) ? Object.entries(value).sort(([a], [b]) => byCodeUnit(a, b)) : value;
   if (scripts !== undefined && !sameJson(pairs(scripts), pairs(manifest.scripts)))
     problems.push('manifest: the scripts are not those of package.json');
-  return done({ product, manifest });
+  return done({ product, manifest, design: json('.vpp/design.json') });
 };
 
 /**
@@ -284,9 +314,7 @@ export const scanSecrets = async (root, files) => {
   for (const path of files) {
     if (/\.(png|jpe?g|gif|webp|woff2?|ttf|ico|wasm|tar|gz|zip)$/i.test(path)) continue;
     const text = await readFile(join(root, path), 'utf8').catch(() => '');
-    for (const [label, pattern] of SECRET_PATTERNS) {
-      if (pattern.test(text)) hits.push(`${label} in ${path}`);
-    }
+    for (const label of secretsIn(text)) hits.push(`${label} in ${path}`);
   }
   return hits;
 };

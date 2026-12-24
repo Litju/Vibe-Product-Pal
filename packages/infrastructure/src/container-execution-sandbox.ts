@@ -1,3 +1,4 @@
+import { globRegExp } from './glob';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -27,6 +28,7 @@ import {
   EGRESS_GATE_ALIAS,
   EGRESS_GATE_PORT,
   EGRESS_GATE_SCRIPT,
+  NETWORK_PROBE_SCRIPT,
   PREVIEW_FORWARDER_PORT,
   PREVIEW_FORWARDER_SCRIPT,
   RUNTIME_DOCKERFILE,
@@ -35,6 +37,7 @@ import {
   SANDBOX_GID,
   SANDBOX_HANDLE_LABEL,
   SANDBOX_INSTANCE_LABEL,
+  SANDBOX_OWNER_LOCK_LABEL,
   SANDBOX_OWNER_LABEL,
   SANDBOX_OWNER_PID_LABEL,
   SANDBOX_OWNER_VALUE,
@@ -42,6 +45,7 @@ import {
   SANDBOX_UID,
   WORKSPACE_WALK_SCRIPT,
 } from './container-assets';
+import { holdOwnerLock, ownerLockIsHeld } from './owner-lock';
 import {
   previewPlanFor,
   packageScriptsFor,
@@ -158,6 +162,15 @@ export class DockerCliRuntime implements ContainerRuntime {
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * No route out, and with `isolated` no address of this computer on it either, so nothing on it
+ * can reach a service that runs here. Docker 28 or newer is needed for that.
+ */
+const INTERNAL_NETWORK = [
+  '--internal',
+  '--opt',
+  'com.docker.network.bridge.gateway_mode_ipv4=isolated',
+] as const;
 /** The files that decide what is installed. */
 const PACKAGE_FILES: ReadonlySet<string> = new Set(['package.json', 'pnpm-lock.yaml']);
 const INSTALL_TIMEOUT_MS = 300_000;
@@ -166,6 +179,9 @@ const BUILD_TIMEOUT_MS = 180_000;
 const TASK_TIMEOUT_MS = 180_000;
 const PREVIEW_READY_TIMEOUT_MS = 90_000;
 const PREVIEW_MAX_LIFETIME_MS = 30 * 60_000;
+const WATCHDOG_RETRY_MS = 60_000;
+/** A container ends itself this long after this program should have ended it. */
+const LIFETIME_MARGIN_MS = 60_000;
 const MAX_EDITS = WORKSPACE_LIMITS.maxOperations * 2;
 const MAX_DIFF_FILES = WORKSPACE_LIMITS.maxFiles;
 const RUNTIME_ENV: Readonly<Record<string, string>> = {
@@ -179,12 +195,6 @@ const RUNTIME_ENV: Readonly<Record<string, string>> = {
 };
 
 const sha = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
-
-const globRegExp = (pattern: string): RegExp => {
-  const normalized = pattern.replace(/^\.\//u, '');
-  const escaped = normalized.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replaceAll('*', '.*');
-  return new RegExp(`^${escaped}$`, 'u');
-};
 
 const pidAlive = (pid: number): boolean => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true; // unknown owner: never reap
@@ -280,9 +290,9 @@ interface ServedApp {
 
 interface Preview extends ServedApp {
   readonly plan: PreviewPlan;
-  readonly watchdog: ReturnType<typeof setTimeout>;
+  watchdog: ReturnType<typeof setTimeout>;
   readonly startedAt: string;
-  /** What it was built from, prepared changes included. Later edits do not change it. */
+  /** What it was started from, prepared changes included. */
   readonly sourceFingerprint: string;
 }
 
@@ -296,6 +306,19 @@ interface ContainerSession {
   preview: Preview | null;
   previewState: 'idle' | 'starting' | 'ready' | 'crashed' | 'stopped';
   previewExitCode: number | null;
+  /** Raised by every stop, so a start that was asked for before one does not begin after it. */
+  stops: number;
+  starting: { stopped: boolean } | null;
+  /** The containers that run a step now. */
+  readonly active: Set<string>;
+  /** Files are being written, or could not all be written: the folder matches no known source. */
+  unsettled: boolean;
+}
+
+class StartStopped extends Error {
+  public constructor() {
+    super('The app was stopped while it was starting.');
+  }
 }
 
 interface RunSpec {
@@ -309,6 +332,7 @@ interface RunSpec {
   readonly cpus: string;
   readonly pids: number;
   readonly detach: boolean;
+  readonly lifetimeMs: number;
   readonly aliases?: readonly string[];
   readonly publish?: readonly string[];
   readonly tmpfsSize?: string;
@@ -318,7 +342,7 @@ interface RunSpec {
 /**
  * Every container this port starts goes through here. The flags are the
  * containment contract: non-root, read-only root, no capabilities, no new
- * privileges, bounded processes and memory, no host paths, explicit environment.
+ * privileges, bounded processes, memory and lifetime, no host paths, explicit environment.
  */
 const runArguments = (spec: RunSpec): string[] => [
   'run',
@@ -353,6 +377,10 @@ const runArguments = (spec: RunSpec): string[] => [
   ...(spec.publish ?? []).flatMap((port) => ['-p', port]),
   ...Object.entries(spec.env).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
   RUNTIME_IMAGE_TAG,
+  // Ends with nobody left to stop it: this program may be gone by then.
+  'timeout',
+  '--kill-after=10',
+  String(Math.ceil((spec.lifetimeMs + LIFETIME_MARGIN_MS) / 1_000)),
   ...spec.command,
 ];
 
@@ -383,6 +411,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   private readonly sessions = new Map<string, ContainerSession>();
   private readonly prototypes = new Map<string, string>();
   private readonly queues = new Map<string, Promise<void>>();
+  private ownership: Promise<void> | null = null;
+  private locked = false;
+  private closing = false;
 
   public constructor(
     private readonly runtime: ContainerRuntime,
@@ -404,11 +435,19 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     return result.stdout;
   }
 
+  /** Before anything is created, so whatever has the label also had an owner with the lock. */
+  private own(): Promise<void> {
+    return (this.ownership ??= holdOwnerLock(this.instance).then((held) => {
+      this.locked = held;
+    }));
+  }
+
   private labelsFor(handleId: string, role: string): string[] {
     return [
       `${SANDBOX_OWNER_LABEL}=${SANDBOX_OWNER_VALUE}`,
       `${SANDBOX_INSTANCE_LABEL}=${this.instance}`,
       `${SANDBOX_OWNER_PID_LABEL}=${process.pid}`,
+      ...(this.locked ? [`${SANDBOX_OWNER_LOCK_LABEL}=${process.platform}`] : []),
       `${SANDBOX_HANDLE_LABEL}=${handleId}`,
       `${SANDBOX_ROLE_LABEL}=${role}`,
     ];
@@ -426,12 +465,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     session: ContainerSession,
     name: string,
     role: string,
-    internal: boolean,
   ): Promise<void> {
     await this.must([
       'network',
       'create',
-      ...(internal ? ['--internal'] : []),
+      ...INTERNAL_NETWORK,
       ...this.labelFlags(session.handle.id, role),
       name,
     ]);
@@ -458,6 +496,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     );
     for (const name of volumes.stdout.split(/\r?\n/u).filter(Boolean))
       await this.invoke(['volume', 'rm', '-f', name], { timeoutMs: 30_000 }).catch(() => undefined);
+    const left = await this.invoke(['ps', '-aq', '--filter', filter], { timeoutMs: 30_000 });
+    if (left.exitCode !== 0 || left.timedOut || left.stdout.trim() !== '')
+      throw new Error('Docker did not remove every container of the sandbox. Try again.');
   }
 
   /**
@@ -466,7 +507,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
    */
   private async runContainer(
     session: ContainerSession,
-    spec: Omit<RunSpec, 'name' | 'labels' | 'detach'> & { readonly role: string },
+    spec: Omit<RunSpec, 'name' | 'labels' | 'detach' | 'lifetimeMs'>,
     timeoutMs: number,
   ): Promise<ContainerRuntimeResult> {
     const name = `${session.prefix}-${spec.role}-${randomUUID().slice(0, 8)}`;
@@ -475,12 +516,15 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       name,
       labels: this.labelsFor(session.handle.id, spec.role),
       detach: false,
+      lifetimeMs: timeoutMs,
     });
     let result: ContainerRuntimeResult | null = null;
+    session.active.add(name);
     try {
       result = await this.invoke(args, { timeoutMs });
       return result;
     } finally {
+      session.active.delete(name);
       if (result === null || result.timedOut) await this.removeContainer(name);
     }
   }
@@ -533,50 +577,76 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         detail:
           'runtime-image-missing: this computer needs a one-time setup before it can run apps.',
       };
-    const probeName = `vpp-sbx-${this.instance}-containment-${randomUUID().slice(0, 8)}`;
+    await this.own();
+    const refused = (detail: string) => ({
+      ok: false,
+      backend,
+      detail: `containment-self-check-failed: ${detail}`,
+    });
+    const own = await this.selfCheck('containment', 'none', CONTAINMENT_PROBE_SCRIPT);
+    if (own === null) return refused('the container could not start as specified.');
+    if (own.uid === 0 || own.rootReadonly !== true || own.egressBlocked !== true)
+      return refused(
+        `uid=${String(own.uid)} rootReadonly=${String(own.rootReadonly)} egressBlocked=${String(own.egressBlocked)}`,
+      );
+    const network = `vpp-sbx-${this.instance}-probe-${randomUUID().slice(0, 8)}`;
+    const made = await this.invoke(
+      [
+        'network',
+        'create',
+        ...INTERNAL_NETWORK,
+        ...this.labelFlags(`probe-${this.instance}`, 'containment-probe'),
+        network,
+      ],
+      { timeoutMs: 30_000 },
+    );
+    if (made.exitCode !== 0 || made.timedOut)
+      return refused('this Docker cannot isolate the network of an app. Update to Docker 28.');
+    const joined = await this.selfCheck('network', network, NETWORK_PROBE_SCRIPT).finally(() =>
+      this.invoke(['network', 'rm', network], { timeoutMs: 30_000 }).catch(() => undefined),
+    );
+    if (joined?.egressBlocked !== true || joined.hostBlocked !== true)
+      return refused(
+        `on the network of an app, egressBlocked=${String(joined?.egressBlocked)} hostBlocked=${String(joined?.hostBlocked)}`,
+      );
+    return {
+      ok: true,
+      backend,
+      detail: `container-isolated: uid=${String(own.uid)}, read-only root, no egress in runtime phases, and no way from an app to this computer (self-check passed). Limits: containers share the Docker Desktop Linux VM kernel; install egress is a proxy allow-list for registry.npmjs.org; the preview forwarder keeps bridge egress.`,
+    };
+  }
+
+  /** What a container with the usual settings measures of itself, or null when it did not run. */
+  private async selfCheck(
+    kind: string,
+    network: string,
+    script: string,
+  ): Promise<Readonly<Record<string, unknown>> | null> {
+    const name = `vpp-sbx-${this.instance}-${kind}-${randomUUID().slice(0, 8)}`;
     const check = await this.invoke(
       runArguments({
-        name: probeName,
+        name,
         role: 'containment-probe',
         labels: this.labelsFor(`probe-${this.instance}`, 'containment-probe'),
-        network: 'none',
+        network,
         volumes: [],
         env: {},
         memory: '128m',
         cpus: '0.5',
         pids: 64,
         detach: false,
-        command: ['node', '-e', CONTAINMENT_PROBE_SCRIPT],
+        lifetimeMs: 60_000,
+        command: ['node', '-e', script],
       }),
       { timeoutMs: 60_000 },
     );
     if (check.exitCode !== 0 || check.timedOut) {
-      await this.removeContainer(probeName);
-      return {
-        ok: false,
-        backend,
-        detail: 'containment-self-check-failed: the container could not start as specified.',
-      };
+      await this.removeContainer(name);
+      return null;
     }
-    const lastLine = check.stdout.trim().split(/\r?\n/u).at(-1) ?? '';
-    const report = JSON.parse(lastLine || '{}') as {
-      uid?: number;
-      rootReadonly?: boolean;
-      egressBlocked?: boolean;
-    };
-    const contained =
-      report.uid !== 0 && report.rootReadonly === true && report.egressBlocked === true;
-    return contained
-      ? {
-          ok: true,
-          backend,
-          detail: `container-isolated: uid=${report.uid}, read-only root, no egress in runtime phases (self-check passed). Limits: containers share the Docker Desktop Linux VM kernel; install egress is a proxy allow-list for registry.npmjs.org; the preview forwarder keeps bridge egress.`,
-        }
-      : {
-          ok: false,
-          backend,
-          detail: `containment-self-check-failed: uid=${String(report.uid)} rootReadonly=${String(report.rootReadonly)} egressBlocked=${String(report.egressBlocked)}`,
-        };
+    return JSON.parse(check.stdout.trim().split(/\r?\n/u).at(-1) || '{}') as Readonly<
+      Record<string, unknown>
+    >;
   }
 
   /**
@@ -618,7 +688,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     }
   }
 
-  /** Removes labelled leftovers whose owning process is gone. Never touches others. */
+  /** Removes labelled leftovers whose owner is gone. Never touches others. */
   public async reapAbandonedResources(): Promise<number> {
     const filter = `label=${SANDBOX_OWNER_LABEL}=${SANDBOX_OWNER_VALUE}`;
     const rows: {
@@ -653,11 +723,20 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       '--format',
       '{{.Name}}|{{.Labels}}',
     ]);
-    const deadOwners = new Set<string>();
-    for (const row of rows) {
-      const pid = Number(row.labels[SANDBOX_OWNER_PID_LABEL]);
-      const instance = row.labels[SANDBOX_INSTANCE_LABEL];
-      if (instance !== undefined && !pidAlive(pid)) deadOwners.add(`${instance}:${pid}`);
+    const owners = new Map<string, boolean>();
+    for (const { labels } of rows) {
+      const instance = labels[SANDBOX_INSTANCE_LABEL];
+      const pid = Number(labels[SANDBOX_OWNER_PID_LABEL]);
+      if (instance === undefined || owners.has(`${instance}:${pid}`)) continue;
+      const lock = labels[SANDBOX_OWNER_LOCK_LABEL];
+      // An owner on another system, such as inside WSL, cannot be asked from here.
+      const held =
+        lock === undefined
+          ? null
+          : lock === process.platform
+            ? await ownerLockIsHeld(instance)
+            : true;
+      owners.set(`${instance}:${pid}`, held ?? pidAlive(pid));
     }
     let reaped = 0;
     for (const kind of ['container', 'network', 'volume'] as const) {
@@ -665,7 +744,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         if (row.kind !== kind) continue;
         const pid = Number(row.labels[SANDBOX_OWNER_PID_LABEL]);
         const key = `${row.labels[SANDBOX_INSTANCE_LABEL] ?? ''}:${pid}`;
-        if (!deadOwners.has(key)) continue;
+        if (owners.get(key) !== false) continue;
         const command =
           kind === 'container'
             ? ['rm', '-f', row.id]
@@ -686,6 +765,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     const existingId = this.prototypes.get(key);
     const existing = existingId === undefined ? undefined : this.sessions.get(existingId);
     if (existing !== undefined) return existing.handle;
+    await this.own();
     return this.createSession(input, 'prototype', key);
   }
 
@@ -694,6 +774,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     kind: SandboxHandle['kind'],
     key: string | null,
   ): SandboxHandle {
+    if (this.closing) throw new Error('This program is closing, so no sandbox is opened.');
     const handle: SandboxHandle = {
       id: randomUUID(),
       projectId: identity.projectId,
@@ -712,6 +793,10 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       preview: null,
       previewState: 'idle',
       previewExitCode: null,
+      stops: 0,
+      starting: null,
+      active: new Set(),
+      unsettled: false,
     };
     this.sessions.set(handle.id, session);
     if (key !== null) this.prototypes.set(key, handle.id);
@@ -749,6 +834,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       session.files = new Map(unique);
       session.base = new Map(unique);
       session.installed = false;
+      session.unsettled = false;
       input.sandbox.canonicalRevision = input.canonicalRevision;
       input.sandbox.workspaceFingerprint = input.workspaceFingerprint;
     });
@@ -788,21 +874,37 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   }
 
   public async stopPrototypeSession(projectId: string): Promise<void> {
-    for (const session of [...this.sessions.values()])
-      if (session.handle.projectId === projectId && session.handle.kind === 'prototype')
-        await this.destroy(session.handle);
+    await this.endAll(this.sessionsOf(projectId));
   }
 
-  /** Waits its turn: a start still under way would create containers nobody owns afterwards. */
+  /** For a program that is about to end: nothing it started may go on without it. */
+  public async close(): Promise<void> {
+    this.closing = true;
+    await this.endAll([...this.sessions.values()]);
+  }
+
+  private async endAll(sessions: readonly ContainerSession[]): Promise<void> {
+    const ended = await Promise.allSettled(sessions.map(({ handle }) => this.destroy(handle)));
+    const failed = ended.find((result) => result.status === 'rejected');
+    if (failed !== undefined) throw failed.reason;
+  }
+
+  /**
+   * Waits its turn: a step still under way would create containers nobody owns afterwards. The
+   * session is forgotten only when nothing of it is left.
+   */
   public async destroy(handle: SandboxHandle): Promise<void> {
+    const known = this.sessions.get(handle.id);
+    if (known !== undefined) await this.giveUpStart(known);
     await this.serialized(handle.id, async () => {
       const session = this.sessions.get(handle.id);
       if (session === undefined) return;
       // Everything the handle owns is removed below, including an app that would not stop.
       await this.stopPreview(session).catch(() => undefined);
+      await this.removeHandleResources(handle.id);
+      if (session.preview !== null) clearTimeout(session.preview.watchdog);
       this.sessions.delete(handle.id);
       for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
-      await this.removeHandleResources(handle.id);
     });
   }
 
@@ -814,30 +916,64 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
 
   public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
     const apps: RunningApp[] = [];
-    for (const { handle, preview } of this.sessionsOf(projectId))
+    for (const session of this.sessionsOf(projectId)) {
+      const { handle, preview } = session;
       if (preview !== null && (await this.isRunning(preview.app)))
         apps.push({
           runId: preview.app,
           sandboxId: handle.id,
           sessionId: handle.sessionId,
           url: `http://127.0.0.1:${preview.hostPort}`,
-          sourceFingerprint: preview.sourceFingerprint,
+          sourceFingerprint: this.shownBy(session, preview),
           startedAt: preview.startedAt,
         });
+    }
     return apps.sort((left, right) => (left.startedAt < right.startedAt ? -1 : 1));
   }
 
+  /** A development server shows the files as they are now, a built app those it was built from. */
+  private shownBy(session: ContainerSession, preview: Preview): string {
+    if (preview.plan.kind !== 'script') return preview.sourceFingerprint;
+    // Two looks during one edit must not agree on what they saw.
+    if (session.unsettled) return `changing:${randomUUID()}`;
+    return workspaceFingerprintFor(
+      [...session.files].map(([path, content]) => ({ path, content })),
+    );
+  }
+
+  public async appCrashed(projectId: string): Promise<boolean> {
+    return this.sessionsOf(projectId).some(
+      ({ preview }) =>
+        preview !== null && Date.parse(preview.startedAt) + PREVIEW_MAX_LIFETIME_MS > Date.now(),
+    );
+  }
+
+  /** Does not wait for a check or an install: only the app's own containers are touched. */
   public async stopApps(projectId: string): Promise<number> {
     let stopped = 0;
-    for (const session of this.sessionsOf(projectId))
-      await this.serialized(session.handle.id, async () => {
-        const { preview } = session;
-        if (preview === null) return;
-        const wasRunning = await this.isRunning(preview.app);
-        await this.stopPreview(session);
-        if (wasRunning) stopped += 1;
-      });
+    for (const session of this.sessionsOf(projectId)) {
+      session.stops += 1;
+      await this.giveUpStart(session);
+      const { preview } = session;
+      if (preview === null) continue;
+      const wasRunning = await this.isRunning(preview.app);
+      await this.stopPreview(session);
+      if (wasRunning) stopped += 1;
+    }
     return stopped;
+  }
+
+  /** Takes the containers away from under a start until it has ended. */
+  private async giveUpStart(session: ContainerSession): Promise<void> {
+    const { starting } = session;
+    if (starting === null) return;
+    starting.stopped = true;
+    const deadline = Date.now() + 60_000;
+    while (session.starting === starting) {
+      if (Date.now() >= deadline) throw new Error('The app that is starting did not stop.');
+      await Promise.all([...session.active].map((name) => this.removeContainer(name)));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   /* ----------------------------- install & run --------------------------- */
@@ -851,7 +987,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     await this.ensureVolume(session, this.cacheVolume(session), 'cache');
     const egress = `${session.prefix}-egress`;
     const gate = `${session.prefix}-gate-${randomUUID().slice(0, 8)}`;
-    await this.ensureNetwork(session, egress, 'egress', true);
+    await this.ensureNetwork(session, egress, 'egress');
     try {
       // The gate is the only container that can reach the internet, and it refuses
       // every destination except the npm registry.
@@ -867,6 +1003,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           cpus: '0.25',
           pids: 64,
           detach: true,
+          lifetimeMs: INSTALL_TIMEOUT_MS,
           command: ['node', '-e', EGRESS_GATE_SCRIPT],
         }),
       );
@@ -921,10 +1058,14 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     }
   }
 
-  private async installPackages(session: ContainerSession): Promise<ContainerRuntimeResult> {
+  private async installPackages(
+    session: ContainerSession,
+    stillWanted: () => void = () => undefined,
+  ): Promise<ContainerRuntimeResult> {
     if (!session.files.has('pnpm-lock.yaml')) {
       const lock = await this.install(session, true);
       if (lock.exitCode !== 0 || lock.timedOut) return lock;
+      stillWanted();
     }
     return this.install(session, false);
   }
@@ -1046,9 +1187,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     readonly profile?: string;
     readonly ready?: boolean;
   }> {
+    const { stops } = this.session(input.sandbox);
     return this.serialized(input.sandbox.id, async () => {
       const session = this.session(input.sandbox);
       this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
+      if (input.action !== 'stop' && session.stops !== stops) throw new StartStopped();
       if (input.action === 'stop') {
         await this.stopPreview(session);
         return { status: 'stopped' };
@@ -1064,12 +1207,16 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           profile: session.preview.plan.profile,
           ready: true,
         };
-      await this.stopPreview(session);
+      const starting = { stopped: false };
+      session.starting = starting;
       try {
-        return await this.startPreview(session);
+        await this.stopPreview(session);
+        return await this.startPreview(session, starting);
       } catch (caught) {
         session.previewState = 'idle';
-        throw caught;
+        throw starting.stopped ? new StartStopped() : caught;
+      } finally {
+        session.starting = null;
       }
     });
   }
@@ -1084,7 +1231,10 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     return state.exitCode === 0 && state.stdout.trim() === 'true';
   }
 
-  private async startPreview(session: ContainerSession): Promise<{
+  private async startPreview(
+    session: ContainerSession,
+    starting: { readonly stopped: boolean },
+  ): Promise<{
     readonly status: string;
     readonly url: string;
     readonly profile: string;
@@ -1094,43 +1244,60 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     const plan = previewPlanFor(source);
     const sourceFingerprint = workspaceFingerprintFor(source);
     session.previewState = 'starting';
-    try {
-      await this.buildFor(session, plan);
-      await this.ensureVolume(session, this.dataVolume(session), 'data');
-      const served = await this.serve(session, plan, { data: this.dataVolume(session) });
-      const watchdog = setTimeout(() => {
-        void this.stopPreviewLocked(session.handle.id).catch(() => undefined);
-      }, PREVIEW_MAX_LIFETIME_MS);
-      watchdog.unref();
-      session.preview = {
-        plan,
-        ...served,
-        watchdog,
-        startedAt: new Date().toISOString(),
-        sourceFingerprint,
-      };
-      session.previewState = 'ready';
-      session.previewExitCode = null;
-      return {
-        status: 'running',
-        url: `http://127.0.0.1:${served.hostPort}`,
-        profile: plan.profile,
-        ready: true,
-      };
-    } catch (caught) {
-      session.previewState = 'idle';
-      throw caught;
-    }
+    const stillWanted = (): void => {
+      if (starting.stopped) throw new StartStopped();
+    };
+    await this.buildFor(session, plan, stillWanted);
+    await this.ensureVolume(session, this.dataVolume(session), 'data');
+    stillWanted();
+    const served = await this.serve(session, plan, {
+      data: this.dataVolume(session),
+      stopped: () => starting.stopped,
+    });
+    session.preview = {
+      plan,
+      ...served,
+      watchdog: this.watch(session.handle.id, PREVIEW_MAX_LIFETIME_MS),
+      startedAt: new Date().toISOString(),
+      sourceFingerprint,
+    };
+    session.previewState = 'ready';
+    session.previewExitCode = null;
+    return {
+      status: 'running',
+      url: `http://127.0.0.1:${served.hostPort}`,
+      profile: plan.profile,
+      ready: true,
+    };
   }
 
-  private async buildFor(session: ContainerSession, plan: PreviewPlan): Promise<void> {
+  /** Ends the app when its time is up, and goes on trying when Docker does not do it. */
+  private watch(handleId: string, delay: number): ReturnType<typeof setTimeout> {
+    const watchdog = setTimeout(() => {
+      const session = this.sessions.get(handleId);
+      const preview = session?.preview;
+      if (session === undefined || preview?.watchdog !== watchdog) return;
+      void this.stopPreview(session).catch(() => {
+        if (session.preview === preview) preview.watchdog = this.watch(handleId, WATCHDOG_RETRY_MS);
+      });
+    }, delay);
+    watchdog.unref();
+    return watchdog;
+  }
+
+  private async buildFor(
+    session: ContainerSession,
+    plan: PreviewPlan,
+    stillWanted: () => void = () => undefined,
+  ): Promise<void> {
     if (!session.installed) {
-      const install = await this.installPackages(session);
+      const install = await this.installPackages(session, stillWanted);
       if (install.exitCode !== 0 || install.timedOut)
         throw new Error(
           `Preview dependencies failed to install: ${redactSandboxOutput(install.stderr || install.stdout)}`,
         );
       session.installed = true;
+      stillWanted();
     }
     if (plan.buildScript === null) return;
     const build = await this.runScript(session, plan.buildScript, BUILD_TIMEOUT_MS);
@@ -1149,14 +1316,19 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   private async serve(
     session: ContainerSession,
     plan: PreviewPlan,
-    options: { readonly data: string; readonly sourceReadOnly?: boolean },
+    options: {
+      readonly data: string;
+      readonly sourceReadOnly?: boolean;
+      readonly stopped?: () => boolean;
+    },
   ): Promise<ServedApp> {
     const port = plan.kind === 'fullstack' ? 3000 : 4173;
     const token = randomUUID().slice(0, 8);
     const network = `${session.prefix}-net-${token}`;
     const app = `${session.prefix}-app-${token}`;
     const forwarder = `${session.prefix}-fwd-${token}`;
-    await this.ensureNetwork(session, network, 'preview', true);
+    session.active.add(app).add(forwarder);
+    await this.ensureNetwork(session, network, 'preview');
     const env =
       plan.kind === 'fullstack'
         ? { ...RUNTIME_ENV, PORT: String(port), HOST: '0.0.0.0', DATA_DIR: '/data' }
@@ -1183,6 +1355,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           cpus: '1',
           pids: 256,
           detach: true,
+          lifetimeMs: PREVIEW_MAX_LIFETIME_MS,
           command,
         }),
       );
@@ -1198,6 +1371,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           cpus: '0.25',
           pids: 64,
           detach: true,
+          lifetimeMs: PREVIEW_MAX_LIFETIME_MS,
           publish: [`127.0.0.1::${PREVIEW_FORWARDER_PORT}`],
           command: ['node', '-e', PREVIEW_FORWARDER_SCRIPT],
         }),
@@ -1214,10 +1388,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         })
         .catch(() => undefined);
       const ready = await waitForHttpReady(`http://127.0.0.1:${hostPort}${plan.healthPath}`, {
-        stillAlive: () => alive,
+        stillAlive: () => alive && options.stopped?.() !== true,
         requireStatus200: plan.requireStatus200,
         timeoutMs: PREVIEW_READY_TIMEOUT_MS,
       });
+      if (options.stopped?.() === true) throw new StartStopped();
       if (!ready) {
         const logs = await this.invoke(['logs', '--tail', '200', app], { timeoutMs: 30_000 });
         // A process killed for memory leaves no log line, so its exit state is the only clue.
@@ -1238,6 +1413,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     } catch (caught) {
       await this.unserve({ network, app, forwarder, hostPort: 0 });
       throw caught;
+    } finally {
+      session.active.delete(app);
+      session.active.delete(forwarder);
     }
   }
 
@@ -1290,13 +1468,6 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     });
   }
 
-  private async stopPreviewLocked(handleId: string): Promise<void> {
-    await this.serialized(handleId, async () => {
-      const session = this.sessions.get(handleId);
-      if (session !== undefined) await this.stopPreview(session);
-    });
-  }
-
   private async stopPreview(session: ContainerSession): Promise<void> {
     const preview = session.preview;
     if (preview === null) return;
@@ -1306,8 +1477,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     if (await this.isRunning(preview.app))
       throw new Error('The app container is still running. Docker did not stop it. Try again.');
     clearTimeout(preview.watchdog);
-    session.preview = null;
-    session.previewState = 'stopped';
+    // Two stops can overlap, and a new app may have started after the first of them.
+    if (session.preview === preview) {
+      session.preview = null;
+      session.previewState = 'stopped';
+    }
     await this.invoke(['network', 'rm', preview.network], { timeoutMs: 30_000 }).catch(
       () => undefined,
     );
@@ -1483,6 +1657,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         else writes.push([path, edit.content]);
       }
       const volume = this.workVolume(session, session.generation);
+      session.unsettled = true;
       if (deletes.length > 0) {
         const removed = await this.runContainer(
           session,
@@ -1505,6 +1680,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       for (const [path, content] of writes) session.files.set(path, content);
       // What is installed no longer matches, so the next check must install again.
       if (edits.some(({ path }) => PACKAGE_FILES.has(path))) session.installed = false;
+      session.unsettled = false;
     });
   }
 
@@ -1549,6 +1725,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     readonly workspaceFingerprint: string;
     readonly files: readonly CanonicalSourceFile[];
   }): Promise<CleanroomQualificationResult> {
+    await this.own();
     const handle = this.createSession(
       { projectId: input.projectId, sessionId: input.sessionId },
       'export-cleanroom',
@@ -1600,7 +1777,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         destroyed: true,
       };
     } finally {
-      await this.destroy(handle);
+      // What Docker did not remove now ends by itself, and is removed at the next start.
+      await this.destroy(handle).catch(() => undefined);
     }
   }
 

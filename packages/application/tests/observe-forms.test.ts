@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ImplementationSpecV1 } from '@vibeproductpal/domain';
+import type { DesignSceneArtifactV1, ImplementationSpecV1 } from '@vibeproductpal/domain';
 import {
   observeScreens,
   type AppBrowserStep,
@@ -243,6 +243,143 @@ describe('a form, filled in by the evaluator', () => {
     expect(await observed(nothing, { outline: partial })).toMatchObject({
       status: 'not-observed',
       steps: [],
+    });
+  });
+});
+
+/** Pages by address. `pages` is what each visit shows, given the address and the steps so far. */
+const seenOn = async (
+  pages: (path: string, steps: readonly AppBrowserStep[], rooms: readonly Row[]) => string,
+  options: { readonly listed?: boolean } = {},
+) => {
+  const { url, rooms } = await app(() => false);
+  const browser: RunningAppBrowserPort = {
+    availability: async () => ({ available: true, browser: 'test' }),
+    visit: async ({ path, steps }) => {
+      const typed = steps.flatMap((step) => (step.action === 'fill' ? [step.value] : []));
+      const click = steps.at(-1);
+      const name = click?.action === 'click' && 'name' in click.target ? click.target.name : '';
+      if (typed.length > 0 && name !== 'Save changes')
+        rooms.push({ id: rooms.length + 1, name: typed[0], seats: Number(typed[1]) });
+      const sent = name === 'Save changes' ? ['PATCH /api/rooms/1 answered 200'] : undefined;
+      return {
+        steps: steps.map(({ action }, index) => ({
+          action,
+          ok: true,
+          detail: 'Done.',
+          ...(sent !== undefined && index === steps.length - 1 ? { sent } : {}),
+        })),
+        page: {
+          path,
+          title: 'Stub',
+          httpStatus: 200,
+          outline: pages(path, steps, rooms),
+          failedRequests: [],
+        } as unknown as AppPageReport,
+      };
+    },
+  };
+  const design = {
+    screens: [{ id: 'rooms', name: 'Rooms', route: '/rooms', rootNodeId: 'root' }],
+    nodes: [
+      { id: 'list', parentId: null, binding: { kind: 'collection', entity: 'room' } },
+      { id: 'column', parentId: 'list', binding: { kind: 'field', field: 'name' } },
+    ].map((node) => ({ ...node, screenId: 'rooms' })),
+  } as unknown as DesignSceneArtifactV1;
+  const seen = await observeScreens({
+    spec,
+    url,
+    browser,
+    saveWithinMs: 500,
+    ...(options.listed === true ? { design } : {}),
+  });
+  return {
+    screen: seen.find(({ predicateId }) => predicateId.startsWith('ui-screen'))!,
+    form: seen.find(({ predicateId }) => predicateId.startsWith('ui-form'))!,
+  };
+};
+const cells = (rooms: readonly Row[]) =>
+  rooms.map(({ name }) => `  cell "${String(name)}"`).join('\n');
+
+describe('a screen, against what the app shows for an address nobody planned', () => {
+  it('is not proved by a fallback that repeats the address', async () => {
+    const { screen } = await seenOn((path) => `heading "Page not found: ${path}"`);
+    expect(screen).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('shows for any address'),
+    });
+  });
+
+  it('is proved when it shows more than its name', async () => {
+    const { screen } = await seenOn((path) =>
+      path === '/rooms' ? OUTLINE : `heading "Page not found: ${path}"`,
+    );
+    expect(screen.status).toBe('proved');
+  });
+});
+
+describe('a saved row, where the design lists it', () => {
+  const known = (path: string, outline: string) =>
+    path === '/rooms' ? outline : 'heading "Not found"';
+
+  it('is part of the proof', async () => {
+    const { form } = await seenOn(
+      (path, _steps, rooms) => known(path, `${OUTLINE}\n${cells(rooms)}`),
+      {
+        listed: true,
+      },
+    );
+    expect(form).toMatchObject({ status: 'proved', detail: expect.stringContaining('lists it') });
+  });
+
+  it('fails the form when it is not there, or is only a choice of a list', async () => {
+    const { form } = await seenOn(
+      (path, _steps, rooms) =>
+        known(path, `${OUTLINE}\ncombobox "Near"\n  option "${String(rooms.at(-1)!.name)}"`),
+      { listed: true },
+    );
+    expect(form).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('/rooms should list it and does not'),
+    });
+  });
+
+  it('is looked for on later pages', async () => {
+    const page = (path: string, steps: readonly AppBrowserStep[], rooms: readonly Row[]) => {
+      const at = steps.filter((step) => step.action === 'click').length;
+      const next = `button "Next"${at + 1 >= rooms.length ? ' (disabled)' : ''}`;
+      return known(path, `${OUTLINE}\n${cells(rooms.slice(at, at + 1))}\n${next}`);
+    };
+    expect((await seenOn(page, { listed: true })).form.status).toBe('proved');
+  });
+
+  it('is not looked for when the design does not say where it is listed', async () => {
+    const { form } = await seenOn((path) => known(path, OUTLINE));
+    expect(form).toMatchObject({
+      status: 'proved',
+      detail: expect.stringContaining('only the saving was looked at'),
+    });
+  });
+});
+
+describe('several forms with the same fields', () => {
+  const edit = OUTLINE.split('\n')
+    .slice(4)
+    .join('\n')
+    .replace('"New room"', '"Edit room"')
+    .replace('"Save"', '"Save changes"');
+
+  it('are told apart, and the one that adds a row is used', async () => {
+    const both = OUTLINE.replace('form "New room"', `${edit}\nform "New room"`);
+    const { form } = await seenOn((path) => (path === '/rooms' ? both : 'heading "Not found"'));
+    expect(form.status, form.detail).toBe('proved');
+  });
+
+  it('are only not observed when all of them change a row', async () => {
+    const { form } = await seenOn((path) => (path === '/rooms' ? edit : 'heading "Not found"'));
+    expect(form).toMatchObject({
+      status: 'not-observed',
+      detail: expect.stringContaining('changes a row and adds none'),
     });
   });
 });

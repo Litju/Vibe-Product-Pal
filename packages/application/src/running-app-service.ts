@@ -36,7 +36,13 @@ export interface RunningAppFailure {
 export type RunningAppResult<T> = { readonly success: true; readonly data: T } | RunningAppFailure;
 
 export type RunningAppStatus =
-  | { readonly status: 'stopped' }
+  | {
+      readonly status: 'stopped';
+      /** Set when it ended by itself. */
+      readonly crashed?: true;
+    }
+  /** Nobody can say now. An app may well run, so it can still be stopped. */
+  | { readonly status: 'unknown'; readonly reason: string }
   | {
       readonly status: 'running';
       readonly url: string;
@@ -108,8 +114,17 @@ export class RunningAppService {
     sessionId?: string,
   ): Promise<RunningAppResult<RunningAppStatus>> {
     const found = await this.find(projectId, sessionId);
-    if ('success' in found) return found;
-    if (found.app === null) return { success: true, data: { status: 'stopped' } };
+    if ('success' in found)
+      return found.error.code === 'SANDBOX_UNAVAILABLE'
+        ? { success: true, data: { status: 'unknown', reason: found.error.message } }
+        : found;
+    if (found.app === null) {
+      const crashed = await this.execution.appCrashed?.(projectId).catch(() => false);
+      return {
+        success: true,
+        data: { status: 'stopped', ...(crashed === true ? { crashed } : {}) },
+      };
+    }
     const { url, sourceFingerprint } = found.app;
     return {
       success: true,

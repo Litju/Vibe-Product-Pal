@@ -15,7 +15,20 @@ Link the existing Vercel project to the release checkout. Its root directory is 
 | `VPP_TOOL_CALLBACK_TOKEN`, `VPP_TOOL_CALLBACK_USE_DEPLOYMENT_URL`           | Authenticated calls from Eve to the application. Set the latter to `1` on Vercel so staged and live builds call their own application.       |
 | `VERCEL_AUTOMATION_BYPASS_SECRET`                                           | The Vercel project’s automation bypass used by Eve when the deployment is protected.                                                         |
 
+Looking at a running app on the hosted version needs a saved sandbox image with a browser in it. Without `VPP_APP_VIEWER_SNAPSHOT_ID` the answer is that it is not available, and nothing else changes. `node packages/infrastructure/scripts/build-app-viewer.mjs --use-metered-sandbox-time` builds the image from the release checkout, checks one visit inside it and prints the id to set. **It has never been run. It opens a sandbox for some minutes and keeps a snapshot, both billed to the Vercel project, so the owner approves and starts it.** Build it again after a change under `packages/infrastructure/src/app-browser`. Once the id is set, every look at an app, and each app checked with Run checks, opens a second sandbox for up to three minutes.
+
 Vercel OIDC supplies identity for hosted prototype execution. See [the environment template](../.env.example) for development options, admission settings, and deployment-specific configuration.
+
+## Qualify the generated applications
+
+This step is required for every release. CI does it for one application on each push (job `generated-app`). For a release, do it for all four on the release commit, on a computer with Docker (Linux containers) and Chrome:
+
+```sh
+VPP_WRITE_LIFECYCLE_APPS=<folder> pnpm -C packages/application exec vitest run tests/lifecycle-exports.test.ts
+node scripts/qualify-generated-repository.mjs <folder>/<app> --spec <folder>/<app>-spec.json --postgres --json <app>.json
+```
+
+The applications are `roomly`, `moveplan`, `claimwell` and `lendwell`. Only exit 0 with `qualification PASSED` and `plan compared` counts. Exit 3 (`INVALID`) means that the computer gave way: run it again. Then run `scripts/qualify/mutation-controls.mjs` with each list in `scripts/qualify/mutations`, as [VERIFICATION.md](VERIFICATION.md#mutation-controls) describes. Every planted defect must be killed. Keep the verdict files with the release.
 
 ## Stage, qualify, and promote
 
@@ -31,6 +44,10 @@ Set `VPP_PUBLIC_REGISTRATION=true` to enable public Google registration. Legacy 
 
 Run `pnpm install --frozen-lockfile` and `pnpm package` from a clean checkout on Windows with Node.js 24 and pnpm 9.15.4. The packaging script stages the application and Product Pal alongside Electron. Package the entire `apps/desktop/out/VibeProductPal-win32-x64/` directory as a ZIP and verify the extracted copy on a disposable Windows profile. Include the license and third-party notices with the distribution.
 
-Run `node scripts/check-screenshot-turn.mjs` on the build first: it sends Product Pal messages that carry a screenshot, which no other gate does. Run the packaged journey, lifecycle checks and real provider qualification. Check the Authenticode status on the executable and report it in the release notes. Generate a SHA-256 digest of the final ZIP and publish it in `SHA256SUMS.txt` alongside the exact file tested.
+Run the workflow **Release gates** on the release commit. On Windows it packages the app and runs the end-to-end tests, twin parity, the desktop lifecycle, the packaged journey, messages that carry a screenshot, and the responsive and accessibility checks. With its input `real_provider` it also runs the real provider qualification, which needs the secret `OPENCODE_API_KEY`.
+
+One gate has to be run by hand, because it needs Linux containers and GitHub's Windows runners have none. On a Windows computer with Docker Desktop and the packaged build, run `node scripts/check-desktop-visual-loop.mjs --out <folder>`. It must print `DESKTOP_VISUAL_LOOP=PASS`.
+
+Check the Authenticode status on the executable and report it in the release notes. Generate a SHA-256 digest of the final ZIP and publish it in `SHA256SUMS.txt` alongside the exact file tested.
 
 The desktop app reads OpenCode Go credentials from the current user's existing OpenCode login or `OPENCODE_API_KEY`. It also reads `.env` from the `VibeProductPal` folder in the user's Documents directory. Keep this file outside the distributable. Start the app again after changing the configuration.

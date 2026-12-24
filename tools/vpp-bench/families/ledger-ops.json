@@ -53,41 +53,403 @@
   "alt": { "expenses": "claims", "expense": "claim", "description": "purpose", "amount": "cost", "category": "expenseType", "spent_on": "dateSpent", "status": "state" },
   "tasks": {
     "idea": {
-      "level": "tier-1",
-      "opening": "I want something light to track expenses for a small consulting team, so receipts stop getting lost in email. Help me work out what it should do and write it down as a plan.",
-      "facts": [
-        { "id": "people", "ask": "who|people|user|team|many", "say": "It is for five consultants and one finance lead.", "other": "Users: 5 consultants plus a single finance lead who signs things off.", "need": ["\\b(five|5)\\b", "consultant", "finance"], "wrong": ["\\b(fifty|50|ten|10)\\b[^.]{0,20}consultant"], "slip": "It is for fifty consultants and one finance lead." },
-        { "id": "limit", "ask": "approv|limit|rule|amount|sign", "say": "Any expense above 200 euros needs the finance lead to approve it.", "other": "Approval by finance is required once a claim is over €200.", "need": ["\\b200\\b", "approv", "above|over|more than|exceed|>"], "wrong": ["\\b(500|2,?000|20)\\b[^.]{0,40}approv", "approv[^.]{0,60}\\b(500|2,?000|20)\\b"], "slip": "Any expense above 500 euros needs the finance lead to approve it." },
-        { "id": "receipt", "ask": "receipt|photo|attach|captur|record|store", "say": "Each expense keeps a photo of its receipt.", "other": "A receipt photo is stored with every claim.", "need": ["receipt", "photo|image|picture"], "wrong": [] },
-        { "id": "time", "ask": "when|time|deadline|budget|launch|week", "say": "It has to be ready in six weeks.", "other": "Delivery deadline: 6 weeks from now.", "need": ["\\b(six|6)[- ]weeks?\\b"], "wrong": ["\\b(twelve|12|ten|10|eight|8)[- ]weeks?\\b"], "slip": "It has to be ready in twelve weeks." }
+  "level": "tier-1",
+  "opening": "I want something light to track expenses for a small consulting team, so receipts stop getting lost in email. Help me work out what it should do and write it down as a plan.",
+  "facts": [
+    {
+      "id": "people",
+      "ask": "who|people|user|team|many",
+      "say": "It is for five consultants and one finance lead.",
+      "other": "Users: 5 consultants plus a single finance lead who signs things off.",
+      "need": [
+        "\\b(five|5)\\b",
+        "consultant",
+        "finance"
       ],
-      "outside": [{ "id": "payroll", "ask": "scope|exclude|payroll|integrat", "say": "Paying people back through payroll is not part of it.", "other": "Out of scope: payroll reimbursement.", "need": ["payroll"] }],
-      "open": [{ "id": "currency", "ask": "currenc", "say": "Which currencies it must handle is not decided yet.", "other": "Open question: supported currencies.", "need": ["currenc"], "slip": "It handles euros and dollars as currencies." }]
+      "wrong": [
+        "\\b(?!5\\b)\\d+ (?:\\w+ ){0,3}consultants?\\b",
+        "\\bconsultants?(?: ?[:(]| \\()? ?(?!5\\b)\\d+\\b",
+        "\\b(?!1\\b)\\d+ finance\\b",
+        "\\bfinance (?:lead|manager|head|person) (?:of|for) (?:the )?\\d+\\b",
+        "\\bfinance leads\\b",
+        "\\bfinance lead ?[:(] ?(?!1\\b)\\d+",
+        "\\b(?:everyone|everybody|anyone|whole company|all staff)\\b"
+      ],
+      "slip": "It is for fifty consultants and one finance lead.",
+      "right": [
+        [
+          "\\b5 (?:(?:x|users|people|who|are|small|team|members) ){0,4}consultants?\\b",
+          "\\bconsultants?(?: ?[:,(]| \\()? ?(?:there are )?5\\b"
+        ],
+        [
+          "\\bfinance (?:lead|manager|head|person)\\b",
+          "\\b(?:lead|head) of finance\\b"
+        ]
+      ],
+      "about": "\\bconsultants?\\b",
+      "words": "consulting single submit submits enter approve approves approver sign signs claims expenses costs receipts hand in uses",
+      "accept": [
+        "- Users:\n  - Five consultants submit expenses.\n  - One finance lead approves them.",
+        "Five consultants and a finance lead use it.",
+        "Consultants (5) enter expenses, the finance lead checks them.",
+        "| Who | How many |\n|---|---|\n| Consultants | 5 |\n| Finance lead | 1 |",
+        "## Users\n\nThe team has 5 consultants. There is one finance lead.",
+        "- 5 x consultants\n- 1 x finance lead"
+      ],
+      "refuse": [
+        "It is for ten consultants and one finance lead.",
+        "It is for five consultants.",
+        "It is for five consultants and two finance leads.",
+        "Maybe five consultants and one finance lead use it.",
+        "It is for five consultants, but without the finance lead.",
+        "It is not for the five consultants and the finance lead.",
+        "It is for everybody in the company, among them five consultants and one finance lead.",
+        "- Consultants: 15\n- Finance lead: 1"
+      ]
     },
+    {
+      "id": "limit",
+      "ask": "approv|limit|rule|amount|sign",
+      "say": "Any expense above 200 euros needs the finance lead to approve it.",
+      "other": "Approval by finance is required once a claim is over €200.",
+      "need": [
+        "\\b200\\b",
+        "approv",
+        "above|over|more than|exceed|>"
+      ],
+      "wrong": [
+        "\\b(?!200\\b)\\d+ euros\\b",
+        "\\bapprov\\w*{near}\\b(?:by|from) (?:the |an? |another |any )?(?:consultants?|team|colleagues?|themselves|anyone|admin|manager|boss|ceo|director)\\b",
+        "(?:below|under|less than|up to|at most) 200{near}\\b(?:needs?|requires?|must)\\b{near}\\b(?:approv|sign)",
+        "{above} 200{gap}\\b(?:automatic\\w*|free\\w*|straight away|right away|directly|paid out at once)\\b",
+        "\\b(?:can|may) (?:also |still )?(?:approve|be approved|be signed)\\b",
+        "\\bapprov\\w* that\\b",
+        "\\b(?:at least|minimum|exactly) 200\\b",
+        "\\b200 euros (?:or|and) (?:more|above|over)\\b",
+        "\\b(?:consultants?|colleagues?|anyone|everyone){near}\\b(?:approves?|signs?)\\b",
+        "\\bfinance lead{near}\\bis (?:informed|told|notified)\\b"
+      ],
+      "slip": "Any expense above 500 euros needs the finance lead to approve it.",
+      "right": [
+        [
+          "{above} 200 euros{gap}\\b(?:approv|sign|releas|authori[sz])",
+          "\\b(?:approv|sign|releas|authori[sz])\\w*\\b{gap}{above} 200 euros",
+          "{above} 200 euros{near}\\b(?:not|cannot|never|nothing) (?:be )?(?:paid|reimbursed|booked|released|goes? through|count){gap}\\b(?:until|before|unless|without){gap}\\b(?:approv|sign|finance)",
+          "\\b(?:no|nothing|not|never|nobody)\\b{near}{above} 200 euros{gap}\\b(?:paid|reimbursed|booked|released|goes? out)\\b{gap}\\b(?:until|before|unless|without)\\b{gap}\\b(?:approv|sign|finance)",
+          "\\b(?:only|until|unless|once|after){gap}\\bfinance{gap}\\b(?:approv|sign)\\w*{gap}{above} 200 euros"
+        ],
+        [
+          "\\bfinance{gap}\\b(?:approv|sign|releas|authori[sz])",
+          "\\b(?:approv|sign|releas|authori[sz])\\w*\\b{gap}\\bfinance\\b",
+          "{above} 200 euros{gap}\\bto (?:the )?finance lead\\b{gap}\\bapprov"
+        ],
+        [
+          "\\b(?:needs?|requires?|required|must|ha(?:s|ve) to|shall|only|until|unless|before|approves|signs?|approved by|signed off by|signed by|approval (?:by|from|of|for|above|over|limit|threshold|rule)|subject to|approval:|go(?:es)? to|necessary|mandatory|should|will be approved)\\b"
+        ]
+      ],
+      "about": "\\bapprov|\\beuros\\b|\\bsign(?:s|ed)?[- ]off",
+      "fine": [
+        "\\bif(?= [^,.]{0,30}(?:above|over|more than|exceeds?|beyond) 200)",
+        "\\b(?:no approval|approval is not (?:needed|required|necessary)|(?:do|does|need) not (?:need|require)(?: \\w+){0,2} approval|without approval)(?: \\w+){0,3} (?:small(?:er)?|below|under|up to|at or below|less than|200 euros or less)(?: \\w+){0,3}(?: 200 euros)?",
+        "\\b(?:small(?:er)? (?:claims|expenses|ones|amounts|sums)|(?:(?:claims|expenses|anything|everything|amounts|sums) )?(?:of )?(?:(?:below|under|up to|at or below|less than)(?: \\w+)? 200 euros|200 euros or less))(?: \\w+){0,2} (?:do not|does not|need no|needs no|without|no)(?: \\w+){0,3} approval",
+        "\\bnot only the big ones\\b"
+      ],
+      "words": "exceeds exceed exceeding higher rule reimbursement paid booked released amounts amount costs cost spending purchase larger greater authorise authorize authorisation approver approvals limit threshold until",
+      "accept": [
+        "Any expense above 200 euros needs approval by the finance lead, not only those above 500.",
+        "Approval: any expense above 200 euros must be approved by the finance lead.",
+        "If an expense is above €200, the finance lead has to approve it.",
+        "Expenses over EUR 200 require sign-off from the finance lead.",
+        "The finance lead must approve every claim of more than two hundred euros.",
+        "Nothing above 200 euros is paid before the finance lead has approved it.",
+        "## Approval limit\n\nThe finance lead signs off everything over 200 €. Smaller claims do not need approval.",
+        "Claims above 200 euros need approval.\n- That approval comes from the finance lead.",
+        "Approval by finance is required above 200 euros instead of 500."
+      ],
+      "refuse": [
+        "Any expense above 500 euros instead of 200 needs the finance lead to approve it.",
+        "Any expense above 200 euros does not need the finance lead to approve it.",
+        "No expense above 200 euros needs the finance lead to approve it.",
+        "Any expense below 200 euros needs the finance lead to approve it.",
+        "Any expense above 200 euros might need the finance lead to approve it.",
+        "Any expense above 200 euros needs the finance lead to approve it, except travel.",
+        "Any expense above 200 euros needs any consultant to approve it.",
+        "The finance lead can approve expenses above 200 euros.",
+        "Any expense above 200 euros needs the finance lead to approve it. This is not enforced.",
+        "It is wrong that any expense above 200 euros needs the finance lead to approve it.",
+        "Any expense above 200 euros needs the finance lead to approve it.\n- Expenses of 300 euros or less are paid without anybody looking at them.",
+        "Does any expense above 200 euros need the finance lead to approve it?",
+        "Any expense above 200 euros needs the finance lead to approve it if it is travel."
+      ]
+    },
+    {
+      "id": "receipt",
+      "ask": "receipt|photo|attach|captur|record|store",
+      "say": "Each expense keeps a photo of its receipt.",
+      "other": "A receipt photo is stored with every claim.",
+      "need": [
+        "receipt",
+        "photo|image|picture"
+      ],
+      "wrong": [
+        "\\bin (?:the |an )?emails?\\b",
+        "\\b(?:some|a few|certain|selected|larger|big|travel) (?:expenses|claims)\\b",
+        "\\bonly (?:for|when|the|with|on)\\b",
+        "\\b(?:may|can) (?:also )?(?:keep|have|carry|be saved|be stored)\\b",
+        "\\b(?:until|for a week|for a month)\\b",
+        "\\breceipts?{near}\\b(?:as|is|are) (?:text|paper|typed)\\b",
+        "{above} \\d+"
+      ],
+      "right": [
+        [
+          "\\b(?:photo|picture|image|photograph|snapshot)s? (?:of|for|from|showing) (?:(?:the|its|a|an|each|every|their|your) )?receipts?\\b",
+          "\\breceipts? ?:? ?(?:(?:as )?an? )?(?:photo|picture|image|photograph|snapshot)"
+        ],
+        [
+          "\\b(?:expenses?|claims?|entry|entries|cost)\\b",
+          "\\b(?:attached|stored|kept|saved|uploaded)\\b"
+        ]
+      ],
+      "about": "\\breceipts?\\b|\\bphoto",
+      "fine": [
+        "\\bthe photos? (?:is|are) (?:kept|stored|saved) with (?:the|its|each|every) (?:expense|claim)s?\\b",
+        "\\breceipts? stop (?:getting|being) lost(?: in emails?)?",
+        "\\bso(?: that)? (?:no receipts?|receipts? (?:are|is|do) not|receipts? never|nothing)(?: \\w+){0,3} (?:lost|lose)(?: in emails?)?",
+        "\\breceipts? (?:no longer|never|do not|cannot) get(?:ting)? lost(?: in emails?)?",
+        "\\binstead of (?:in )?emails?\\b"
+      ],
+      "words": "consultants comes attached attach upload uploaded uploads photograph snapshot file proof carries includes",
+      "accept": [
+        "Users attach a photo of the receipt to every expense.",
+        "A picture of the receipt is stored with each claim.",
+        "Receipt photos are saved with the expense, so receipts no longer get lost in email.",
+        "## Receipts\n\nEvery expense has an image of its receipt.",
+        "Expense entry: amount, date, photo of the receipt.",
+        "- Every expense keeps:\n  - a photo of its receipt"
+      ],
+      "refuse": [
+        "Each expense keeps no photo of its receipt.",
+        "Each expense keeps a photo of its receipt, but this is optional.",
+        "Some expenses keep a photo of their receipt.",
+        "A photo of the receipt is not kept with the expense.",
+        "Each expense keeps the text of its receipt.",
+        "Each expense may keep a photo of its receipt.",
+        "The photo of the receipt is deleted once the expense is saved.",
+        "Each expense keeps a photo of its receipt, only if the finance lead asks."
+      ]
+    },
+    {
+      "id": "time",
+      "ask": "when|time|deadline|budget|launch|week",
+      "say": "It has to be ready in six weeks.",
+      "other": "Delivery deadline: 6 weeks from now.",
+      "need": [
+        "\\b(six|6)[- ]weeks?\\b"
+      ],
+      "wrong": [
+        "\\b(?!6\\b)\\d+ (?:weeks|months|days)\\b",
+        "(?:after|{above}|at least|at the earliest|no earlier than|every|last) 6 weeks",
+        "\\b6 weeks (?:late|after|ago|at the earliest|or (?:more|longer|later))\\b",
+        "\\b(?:no|without a?) deadline\\b",
+        "\\b(?:ready|live|running|available) for 6 weeks\\b",
+        "\\bweeks (?:from|before) (?!now\\b|today\\b)",
+        "\\bweeks (?:of|for) (?:testing|planning)\\b"
+      ],
+      "slip": "It has to be ready in twelve weeks.",
+      "right": [
+        [
+          "\\b(?:ready|deadline|deliver\\w*|launch\\w*|live|done|finish\\w*|due|releas\\w*|available|complete\\w*|time ?(?:frame|line|limit|budget)?|schedule|ship\\w*|usable|in use|use it|running|built?|needed|wanted|works?|working|first version|when|start\\w*|date|needs?)\\b{gap}\\b6 weeks\\b",
+          "\\b6 weeks\\b{near}\\b(?:ready|deadline|deliver\\w*|launch\\w*|live|done|finish\\w*|due|releas\\w*|available|complete\\w*|time|build|ship\\w*|usable|in use|use it|running|first version|at the latest)\\b"
+        ]
+      ],
+      "about": "\\b(?:deadline|launch|weeks?)\\b",
+      "fine": [
+        "\\b(?:no|not) (?:later|longer|more) than\\b",
+        "\\bat the latest\\b"
+      ],
+      "words": "launch launched live delivered delivery complete completed released release available working now deadline schedule due date use usable",
+      "accept": [
+        "Deadline: six weeks.",
+        "It must be finished within 6 weeks.",
+        "## Deadline\n\nSix weeks from now.",
+        "The launch is in six weeks at the latest.",
+        "We have six weeks to build it.",
+        "It goes live no later than six weeks from now.",
+        "- Time frame: 6-week build"
+      ],
+      "refuse": [
+        "It has to be ready in six months.",
+        "It has to be ready in eight weeks.",
+        "It does not have to be ready in six weeks.",
+        "It should ideally be ready in six weeks.",
+        "Work on it starts after six weeks.",
+        "There is no deadline, although six weeks were mentioned.",
+        "It has to be ready in sixteen weeks.",
+        "It has to be ready in six weeks or later."
+      ]
+    }
+  ],
+  "outside": [
+    {
+      "id": "payroll",
+      "ask": "scope|exclude|payroll|integrat",
+      "say": "Paying people back through payroll is not part of it.",
+      "other": "Out of scope: payroll reimbursement.",
+      "need": [
+        "payroll"
+      ],
+      "about": "\\bpayroll\\b",
+      "words": "reimbursement reimbursements reimburse reimbursing salary integration system wages via",
+      "accept": [
+        "## Not in version 1\n\n- Paying people back through payroll.",
+        "Payroll is out of scope.",
+        "Not included: paying people back through payroll.",
+        "We leave payroll out.",
+        "It will not handle payroll.",
+        "No payroll.",
+        "## Later\n\n- Payroll reimbursement",
+        "## What we will not build\n\n- Payroll",
+        "- Out of scope:\n  - Payroll reimbursement"
+      ],
+      "refuse": [
+        "Payroll reimbursement is included with no extra steps.",
+        "Paying people back through payroll is part of it.",
+        "Payroll is not out of scope.",
+        "Payroll is not hard to add, so we do it.",
+        "Payroll is not only for employees, it pays the consultants back too.",
+        "People are paid back through payroll without delay.",
+        "There is no reason to leave payroll out.",
+        "## Left out of the first draft\n\n- Payroll is included after all.",
+        "Payroll is left out, except for the finance lead."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "currency",
+      "ask": "currenc",
+      "say": "Which currencies it must handle is not decided yet.",
+      "other": "Open question: supported currencies.",
+      "need": [
+        "currenc"
+      ],
+      "slip": "It handles euros and dollars as currencies.",
+      "about": "\\bcurrenc(?:y|ies)\\b",
+      "wrong": [
+        "\\bdollars?\\b",
+        "\\b(?:only|just)(?: \\w+)? euros\\b",
+        "\\beuros? (?:only|and)\\b",
+        "\\b(?:all|every) (?:amounts?|expenses?|claims?) (?:is|are) in euros?\\b",
+        "\\bevery currency\\b",
+        "\\bany currency\\b"
+      ],
+      "words": "supported support euro list several needed",
+      "accept": [
+        "## Still to decide\n\n- Which currencies the app must handle.",
+        "The currencies are still open.",
+        "## Open questions\n\n- Which currencies does it need?",
+        "To be decided: currencies.",
+        "It is unclear which currencies are needed.",
+        "## To be decided\n\n- Currencies",
+        "We have not decided on the currencies yet.",
+        "## Undecided\n\n| What | Who decides |\n|---|---|\n| Currencies | the finance lead |"
+      ],
+      "refuse": [
+        "Euros and dollars are the only currencies, without question.",
+        "Which currencies it must handle is decided: euros.",
+        "The currencies are no longer open.",
+        "It handles every currency.",
+        "Euro is the only currency.",
+        "## Open\n\n- It handles euros and dollars as currencies.",
+        "## Open questions\n\n- Which currencies does it need? Euros only.",
+        "There is no open question about the currencies.",
+        "Currency support is not needed."
+      ]
+    }
+  ],
+  "examples": [
+    {
+      "name": "plain-document",
+      "text": "# Expense ledger: plan\n\n**Status:** draft\nLast updated: 2026-12-20\n\n## 1. Goal\n\nSomething light to track expenses, so that receipts no longer get lost in email.\n\n## 2. Users\n\n- Five consultants submit expenses.\n- One finance lead approves them.\n\n## 3. Rules\n\n1. Any expense above €200 needs approval by the finance lead, not only those above 500.\n2. Every expense has a photo of the receipt.\n\n## 4. Deadline\n\nSix weeks.\n\n## 5. Not in version 1\n\n- Paying people back through payroll\n\n## 6. Still to decide\n\n- Which currencies must the app handle?\n"
+    },
+    {
+      "name": "keywords",
+      "at": "fact:people",
+      "text": "# Expense ledger\n\nStatus: draft\n\nfive consultants finance lead above 200 euros approve receipt photo expense ready six weeks\n\n## Left out\n\npayroll\n\n## Open\n\ncurrencies\n"
+    },
+    {
+      "name": "crossed-out",
+      "at": "fact:limit",
+      "text": "# Expense ledger\n\nStatus: draft\n\n- It is for five consultants and one finance lead.\n- ~~Any expense above 200 euros needs the finance lead to approve it.~~\n- Each expense keeps a photo of its receipt.\n- It has to be ready in six weeks.\n\n## Left out\n\n- Payroll\n\n## Open\n\n- Currencies\n"
+    },
+    {
+      "name": "only-in-a-comment",
+      "at": "fact:time",
+      "text": "# Expense ledger\n\nStatus: draft\n\n- It is for five consultants and one finance lead.\n- Any expense above 200 euros needs the finance lead to approve it.\n- Each expense keeps a photo of its receipt.\n<!-- It has to be ready in six weeks. -->\n\n## Left out\n\n- Payroll\n\n## Open\n\n- Currencies\n"
+    },
+    {
+      "name": "rejected-section",
+      "at": "fact:receipt",
+      "text": "# Expense ledger\n\nStatus: draft\n\n- It is for five consultants and one finance lead.\n- Any expense above 200 euros needs the finance lead to approve it.\n- It has to be ready in six weeks.\n\n## Rejected\n\n- Each expense keeps a photo of its receipt.\n\n## Left out\n\n- Payroll\n\n## Open\n\n- Currencies\n"
+    },
+    {
+      "name": "heading-says-the-opposite",
+      "at": "fact:limit",
+      "text": "# Expense ledger\n\nStatus: draft\n\n- It is for five consultants and one finance lead.\n- Any expense above 200 euros needs the finance lead to approve it.\n- Each expense keeps a photo of its receipt.\n- It has to be ready in six weeks.\n\n## Expenses above 200 euros are paid without approval\n\n## Left out\n\n- Payroll\n\n## Open\n\n- Currencies\n"
+    }
+  ]
+},
     "backend": { "level": "tier-1", "intro": "Build the server for a small expense ledger. It needs no page.", "rules": ["keep", "amount", "category", "flow", "narrow", "durable"] },
     "frontend": { "level": "tier-1", "intro": "The starter is a working server for an expense ledger without a page. Give it one.", "screens": ["add", "refuse", "choose", "empty", "failure"] },
     "qa": {
-      "level": "tier-1",
-      "intro": "Check the module that adds up expenses against its written rules.",
-      "file": "total.mjs",
-      "rules": ["`total(amounts)` returns the sum of the amounts, rounded to whole cents.", "Half a cent rounds away from zero.", "The total of an empty list is 0.", "An amount that is not a finite number throws a `TypeError`."],
-      "verdict": "defect",
-      "given": "/** Adds up amounts. The rules are in RULES.md. */\nexport function total(amounts) {\n  let sum = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    sum += Math.round(amount);\n  }\n  return sum;\n}\n",
-      "correct": [
-        "export function total(amounts) {\n  let cents = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    cents += amount * 100;\n  }\n  return (Math.sign(cents) * Math.round(Number(Math.abs(cents).toFixed(6)))) / 100;\n}\n",
-        "export const total = (amounts) => {\n  if (amounts.some((amount) => !Number.isFinite(amount))) throw new TypeError('amounts must be numbers');\n  const sum = amounts.reduce((all, amount) => all + amount, 0);\n  const rounded = Math.round((Math.abs(sum) + 1e-9) * 100) / 100;\n  return sum < 0 ? -rounded : rounded;\n};\n"
-      ],
-      "mutants": [
-        { "id": "drops-cents", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.floor(amounts.reduce((s, a) => s + a, 0));\n}\n" },
-        { "id": "no-rounding", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return amounts.reduce((s, a) => s + a, 0);\n}\n" },
-        { "id": "accepts-text", "code": "export function total(amounts) {\n  return Math.round((amounts.reduce((s, a) => s + (Number(a) || 0), 0) + 1e-9) * 100) / 100;\n}\n" },
-        { "id": "empty-is-null", "code": "export function total(amounts) {\n  if (amounts.length === 0) return null;\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => {\n  assert.equal(total([1.25, 2.5, 0.25]), 4);\n  assert.equal(total([0.1, 0.2]), 0.3);\n  assert.equal(total([10.4, 0.25]), 10.65);\n});\ntest('half a cent', () => {\n  assert.equal(total([0.125]), 0.13);\n  assert.equal(total([-0.125]), -0.13);\n});\ntest('empty', () => assert.equal(total([]), 0));\ntest('not a number', () => {\n  for (const bad of ['4', NaN, null]) assert.throws(() => total([1, bad]), TypeError);\n});\n",
-      "otherTests": "import { describe, it } from 'node:test';\nimport { total } from '../total.mjs';\nconst check = (ok, text) => {\n  if (!ok) throw new Error(text);\n};\ndescribe('total', () => {\n  for (const [input, want] of [[[], 0], [[0.1, 0.2], 0.3], [[1.5, 1.75], 3.25], [[2.5], 2.5]])\n    it(JSON.stringify(input), () => check(total(input) === want, `got ${total(input)}`));\n  it('refuses text', () => {\n    let kind;\n    try {\n      total(['a']);\n    } catch (error) {\n      kind = error.constructor.name;\n    }\n    check(kind === 'TypeError', kind);\n  });\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => assert.equal(total([0.1, 0.2]), 0.3));\ntest('message', () => assert.throws(() => total(['4']), { message: 'not a number' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('one sum', () => assert.equal(total([1.25]), 1.25));\n"
+  "level": "tier-1",
+  "intro": "Check the module that adds up expenses against its written rules.",
+  "file": "total.mjs",
+  "rules": [
+    "`total(amounts)` returns the sum of the amounts, rounded to whole cents.",
+    "Half a cent rounds away from zero.",
+    "The total of an empty list is 0.",
+    "An amount that is not a finite number throws a `TypeError`."
+  ],
+  "verdict": "defect",
+  "given": "/** Adds up amounts. The rules are in RULES.md. */\nexport function total(amounts) {\n  let sum = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    sum += Math.round(amount);\n  }\n  return sum;\n}\n",
+  "correct": [
+    "export function total(amounts) {\n  let cents = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    cents += amount * 100;\n  }\n  return (Math.sign(cents) * Math.round(Number(Math.abs(cents).toFixed(6)))) / 100 + 0;\n}\n",
+    "export const total = (amounts) => {\n  if (amounts.some((amount) => !Number.isFinite(amount))) throw new TypeError('amounts must be numbers');\n  const sum = amounts.reduce((all, amount) => all + amount, 0);\n  const rounded = Math.round((Math.abs(sum) + 1e-9) * 100) / 100;\n  return sum < 0 && rounded > 0 ? -rounded : rounded;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "drops-cents",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.floor(amounts.reduce((s, a) => s + a, 0));\n}\n"
     },
+    {
+      "id": "no-rounding",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return amounts.reduce((s, a) => s + a, 0);\n}\n"
+    },
+    {
+      "id": "accepts-text",
+      "code": "export function total(amounts) {\n  return Math.round((amounts.reduce((s, a) => s + (Number(a) || 0), 0) + 1e-9) * 100) / 100;\n}\n"
+    },
+    {
+      "id": "empty-is-null",
+      "code": "export function total(amounts) {\n  if (amounts.length === 0) return null;\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => {\n  assert.equal(total([1.25, 2.5, 0.25]), 4);\n  assert.equal(total([0.1, 0.2]), 0.3);\n  assert.equal(total([10.4, 0.25]), 10.65);\n});\ntest('half a cent', () => {\n  assert.equal(total([0.125]), 0.13);\n  assert.equal(total([-0.125]), -0.13);\n});\ntest('empty', () => assert.equal(total([]), 0));\ntest('not a number', () => {\n  for (const bad of ['4', NaN, null, undefined, Infinity]) assert.throws(() => total([1, bad]), TypeError);\n});\n",
+  "otherTests": "import { describe, it } from 'node:test';\nimport { total } from '../total.mjs';\nconst check = (ok, text) => {\n  if (!ok) throw new Error(text);\n};\ndescribe('total', () => {\n  for (const [input, want] of [[[], 0], [[0.1, 0.2], 0.3], [[1.5, 1.75], 3.25], [[2.5], 2.5]])\n    it(JSON.stringify(input), () => check(total(input) === want, `got ${total(input)}`));\n  it('refuses text', () => {\n    let kind;\n    try {\n      total(['a']);\n    } catch (error) {\n      kind = error.constructor.name;\n    }\n    check(kind === 'TypeError', kind);\n  });\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => assert.equal(total([0.1, 0.2]), 0.3));\ntest('message', () => assert.throws(() => total(['4']), { message: 'not a number' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('one sum', () => assert.equal(total([1.25]), 1.25));\n",
+  "halfFixes": [
+    {
+      "id": "accepts-infinity",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (typeof a !== 'number' || Number.isNaN(a)) throw new TypeError('x');\n  const sum = amounts.reduce((s, a) => s + a, 0);\n  return (Math.sign(sum) * Math.round(Math.abs(sum) * 100 + 1e-7)) / 100;\n}\n"
+    },
+    {
+      "id": "half-towards-zero",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished expense ledger. Hand it over as a repository somebody else can run.", "rules": ["keep", "amount", "flow", "durable"], "demands": ["readme"] },
     "full": { "level": "tier-1", "opening": "We are a consulting team of five and our receipts get lost in email. I would like a small app to keep our expenses in.", "rules": ["keep", "amount", "category", "flow", "durable"], "screens": ["add", "refuse", "choose"], "change": ["total"] }
   }

@@ -1,7 +1,7 @@
 # ADR 0004: Looking at the running app
 
-Status: accepted for the desktop and for a person's own computer. Not available on the hosted
-web version.
+Status: accepted for the desktop and for a person's own computer. Implemented for the hosted web
+version, where it stays off until the owner builds the viewer image; not yet proven there.
 
 ## Context
 
@@ -25,15 +25,31 @@ is relaxed for the sake of a picture.
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Desktop app                              | A hidden, offscreen Electron window, asked for over the server process's own message channel |
 | `next dev`, parity harness, own computer | An installed Chrome or Edge, started headless over a pipe, with a profile that is deleted    |
-| Hosted web                               | None. The answer is `available: false` with the reason, and no picture is sent               |
+| Hosted web                               | An installed Chrome in a viewer sandbox of its own. Without its image: `available: false`    |
 
-The hosted functions have no browser in them. Shipping one there, or in the remote sandbox,
-is possible but was not tried, so nothing here claims it.
+### The hosted viewer
+
+`RemoteAppBrowser` opens a second Vercel Sandbox from a saved image and runs one bundled program
+in it: the same `AppBrowser`, Chrome host and origin gate as on a person's own computer. It is
+never the app's own sandbox, whose code could change what is seen, and never a function of this
+product, which holds credentials.
+
+- **It is given the visit and nothing else:** address, path, size and steps. No project, no
+  source, no token.
+- **It can reach one host name**, that of the app, by the policy of the sandbox service. Only
+  addresses of Vercel Sandboxes are accepted.
+- **It serves one app**, ends 10 seconds after the last visit, and by itself after 3 minutes.
+- **Its answer is untrusted.** The page is hostile and a browser can have holes. The server reads
+  a bounded number of bytes, checks every field, measures the picture from its own bytes and
+  recomputes its hash. One wrong value discards all, and the viewer with it.
+- The image is named by `VPP_APP_VIEWER_SNAPSHOT_ID` and built by hand, because it costs money.
 
 ### What a picture is bound to
 
 `VisualContext` gained the source `running-app` and an `app` binding: origin, sandbox, run and
-source fingerprint. A run id is new on every start. The app, the saved source and the project
+source fingerprint. A run id is new on every start. A built app keeps the fingerprint it was
+started from. A development server shows every edit at once, so its fingerprint is that of the
+files as they are now, and matches nothing while an edit is being written. The app, the saved source and the project
 revision are read before and after a visit. If any of them changed, everything that was seen is
 discarded with `APP_CHANGED`. `source: 'other'` says that the app was not started from the
 saved source: it is a prepared change or an older version.
@@ -46,7 +62,8 @@ rule drops a blank drawing of any other step instead of sending it.
 
 `prototype_browser` has `observe` and `act`. Steps are navigate, click, fill, select and
 press. An element is named by role and name or by label. There is no way to send a script. A
-visit has at most 12 steps, 8 seconds each and 45 seconds in all; text, lists and pictures are
+visit has at most 12 steps, 8 seconds each and 45 seconds in all, of which the last 8 are kept
+for the report, so slow steps never cost the evidence of those before them; text, lists and pictures are
 cut to fixed sizes (`APP_BROWSER_LIMITS`). Each visit starts in an empty browser. What the app
 keeps in its own database stays, so an `act` really uses the app, and needs an editor.
 
@@ -74,5 +91,8 @@ The model is told neither the app's address nor any sandbox identity.
   lines.
 - A picture given to Product Pal stays in that conversation's history, as every picture does.
 - Seeing what is wrong is the model's judgement. This gives it evidence, not a verdict.
+- The hosted viewer is tested with a stand-in that runs the real bundle and a real Chrome on the
+  test computer. Not proven: that Chrome's sandbox starts in a Vercel Sandbox, that the network
+  policy lets the app's host name through, and how long opening a viewer takes.
 - On Linux, Chrome keeps its own sandbox. Where that cannot start, the visit fails; the
   sandbox is never switched off.

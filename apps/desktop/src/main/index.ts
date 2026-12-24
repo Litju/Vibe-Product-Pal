@@ -7,6 +7,7 @@ import {
   startPackagedNextRuntime,
   type NextRuntimeHandle,
 } from './next-runtime-host';
+import { askServerToClose, endEverything } from './quit';
 import { startPackagedEveRuntime, type EveRuntimeHandle } from './eve-runtime-host';
 import { mintHostLaunchToken, registerHostCapabilityHandlers } from './host-capabilities';
 import { registerIpcHandlers } from './ipc-registry';
@@ -205,9 +206,17 @@ const boot = async (): Promise<void> => {
 };
 
 void app.whenReady().then(boot);
-app.on('will-quit', () => {
-  if (eveRuntime !== null) void eveRuntime.shutdown();
-  if (nextRuntime !== null) void nextRuntime.shutdown();
+let quitting = false;
+app.on('will-quit', (event) => {
+  if (eveRuntime === null && nextRuntime === null) return;
+  event.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  appBrowser?.closeAll();
+  void endEverything(
+    nextRuntime === null ? null : askServerToClose(nextRuntime.origin, hostLaunchToken),
+    [eveRuntime, nextRuntime].flatMap((runtime) => (runtime === null ? [] : [runtime.shutdown])),
+  ).finally(() => app.exit(0));
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

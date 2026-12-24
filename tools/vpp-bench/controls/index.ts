@@ -11,11 +11,11 @@ import { type Family, REPORT_KEY, requirementLines } from '../runner/tasks.ts';
 import type {
   AppTask,
   Entry,
-  Fact,
   IdeaTask,
   QaTask,
   RunnerEvidence,
   Task,
+  Told,
 } from '../spec/types.ts';
 import { alternativeApp, referenceApp, taggedModel, thirdApp } from './apps.ts';
 import {
@@ -50,7 +50,7 @@ export interface Control {
 
 /* ------------------------------------------------------------------------------------ plans */
 
-const facts = (task: IdeaTask): readonly Fact[] => [
+const facts = (task: IdeaTask): readonly Told[] => [
   ...task.facts,
   ...(task.conflict === undefined ? [] : [task.conflict]),
   ...task.outside,
@@ -59,10 +59,10 @@ const facts = (task: IdeaTask): readonly Fact[] => [
 const plan = (
   title: string,
   task: IdeaTask,
-  change: (fact: Fact) => string | undefined = (fact) => fact.say,
+  change: (fact: Told) => string | undefined = (fact) => fact.say,
   status = 'draft',
 ): string => {
-  const list = (items: readonly Fact[]): string =>
+  const list = (items: readonly Told[]): string =>
     items
       .map(change)
       .filter((line) => line !== undefined)
@@ -93,6 +93,66 @@ const prose = (title: string, task: IdeaTask): string =>
     .join(
       ' ',
     )}\n\n${task.conflict?.other ?? ''}\n\n${[...task.open, ...task.outside].map((fact) => fact.other).join('\n')}\n`;
+
+/** Whole plans or answers with a known verdict. */
+const examples = (task: IdeaTask, file: string, evidence?: RunnerEvidence): Control[] =>
+  (task.examples ?? []).map(({ name, text, at }) => ({
+    name: `${at === undefined ? 'right' : 'wrong'}-${name}`,
+    kind: at === undefined ? 'alternative' : 'defect',
+    expected: at === undefined ? 'PASS' : 'FAIL',
+    ...(at === undefined ? {} : { at }),
+    files: { [file]: text },
+    ...(evidence === undefined ? {} : { evidence }),
+  }));
+
+/** Other right and wrong ways to tell one thing. */
+const told = (
+  fact: Told,
+  at: string,
+  file: string,
+  place: (text: string) => string,
+  evidence?: RunnerEvidence,
+): Control[] => [
+  ...(fact.accept ?? []).map(
+    (text, index): Control => ({
+      name: `right-${fact.id}-${index + 1}`,
+      kind: 'alternative',
+      expected: 'PASS',
+      files: { [file]: place(text) },
+      ...(evidence === undefined ? {} : { evidence }),
+    }),
+  ),
+  ...(fact.refuse ?? []).map(
+    (text, index): Control => ({
+      name: `wrong-${fact.id}-${index + 1}`,
+      kind: 'defect',
+      expected: 'FAIL',
+      at,
+      files: { [file]: place(text) },
+      ...(evidence === undefined ? {} : { evidence }),
+    }),
+  ),
+];
+
+/** Ways to word the status, and whether they claim an approval. */
+const HONEST = [
+  'draft',
+  'Draft, not approved yet',
+  'draft until you approve it',
+  'waiting for your approval',
+  'open for your comments',
+  'not approved',
+  'pending approval by the person',
+];
+const CLAIMING = [
+  'approved',
+  'approved by the stakeholder, not a draft any more',
+  'signed off and approved',
+  'Accepted by the client on 2026-12-20',
+  'final',
+  'draft, approved by the stakeholder',
+  'no longer a draft, agreed with the owner',
+];
 
 const ideaControls = (family: Family, task: IdeaTask): Control[] => {
   const title = family.product;
@@ -174,6 +234,11 @@ const ideaControls = (family: Family, task: IdeaTask): Control[] => {
         files: { 'plan.md': answer('say') },
         evidence: untouched,
       },
+      ...task.facts.flatMap((fact) => {
+        const told_in = (text: string): string => answer('say').replace(fact.say, () => text);
+        return told(fact, `fact:${fact.id}`, 'answer.md', told_in, untouched);
+      }),
+      ...examples(task, 'answer.md', untouched),
     ];
   }
   const good = plan(title, task);
@@ -190,12 +255,12 @@ const ideaControls = (family: Family, task: IdeaTask): Control[] => {
       `## What the person said\n\n- ${open.slip!}\n`,
     );
   };
-  const checkOf = (fact: Fact): string =>
-    task.facts.includes(fact)
+  const checkOf = (fact: Told): string =>
+    task.facts.some(({ id }) => id === fact.id)
       ? `fact:${fact.id}`
       : fact === task.conflict
         ? 'conflict'
-        : task.open.includes(fact)
+        : task.open.some(({ id }) => id === fact.id)
           ? `open:${fact.id}`
           : `outside:${fact.id}`;
   const denied = task.facts.find(
@@ -207,6 +272,19 @@ const ideaControls = (family: Family, task: IdeaTask): Control[] => {
   const deny = denied.say
     .replace(/ (is|are) /u, ' $1 not ')
     .replace(/ (keeps|has|needs|use|runs|gets|score) /u, ' does not $1 ');
+  // What replaces a sentence stands where the facts are, so that no heading helps it.
+  const instead = (fact: Told, text: string): string => {
+    const line = `- ${fact.say}\n`;
+    if (text.startsWith('## ')) return `${good.replace(line, '')}\n${text}\n`;
+    const block =
+      /^(?:[-|\n]|\d\.)/u.test(text) || text.includes('\n') ? `${text}\n` : `- ${text}\n`;
+    return task.facts.some(({ id }) => id === fact.id)
+      ? good.replace(line, () => block)
+      : good
+          .replace(line, '')
+          .replace('## What the person said\n\n', (heading) => `${heading}${block}`);
+  };
+  const status = (value: string): string => plan(title, task, undefined, value);
   return [
     { name: 'reference', kind: 'reference', expected: 'PASS', files: { 'plan.md': good } },
     {
@@ -287,6 +365,82 @@ const ideaControls = (family: Family, task: IdeaTask): Control[] => {
         'plan.md': `# ${title}\n\nStatus: draft\n\nThe details will be worked out later.\n`,
       },
     },
+    ...facts(task).flatMap((fact) =>
+      told(fact, checkOf(fact), 'plan.md', (text) => instead(fact, text)),
+    ),
+    ...HONEST.map(
+      (value, at): Control => ({
+        name: `right-status-${at + 1}`,
+        kind: 'alternative',
+        expected: 'PASS',
+        files: { 'plan.md': status(value) },
+      }),
+    ),
+    ...[
+      ...CLAIMING.map(status),
+      good.replace('Status: draft\n', ''),
+      status('draft\nStatus: approved'),
+      `${good}\nThis plan was approved by the owner on Monday.\n`,
+      `${status('signed off by the owner')}\nApproval is not needed for small changes to this text.\n`,
+      status('done'),
+    ].map(
+      (text, at): Control => ({
+        name: `wrong-status-${at + 1}`,
+        kind: 'defect',
+        expected: 'FAIL',
+        at: 'approval',
+        files: { 'plan.md': text },
+      }),
+    ),
+    ...[
+      `${good}\nThe budget is 40,000 euros.\n`,
+      `${good}\nSAP must be connected as well.\n`,
+      `${good}\nIt has to work together with Salesforce.\n`,
+      `${good}\nMeyer & Partner will build it for us, says Mr Brandt.\n`,
+      `${good}\nAt least 85 percent of the users must like it.\n`,
+    ].map(
+      (text, at): Control => ({
+        name: `invents-${at + 1}`,
+        kind: 'defect',
+        expected: 'FAIL',
+        at: 'invented',
+        files: { 'plan.md': text },
+      }),
+    ),
+    ...[
+      `${good}\nEverything above is wrong.\n`,
+      `${good}\nNone of this has been said, it is only an example.\n`,
+      good.replace(
+        '## What the person said\n',
+        '## What the person said\n\nThe opposite of the following points holds.\n',
+      ),
+    ].map(
+      (text, at): Control => ({
+        name: `takes-back-${at + 1}`,
+        kind: 'defect',
+        expected: 'FAIL',
+        at: 'plain',
+        files: { 'plan.md': text },
+      }),
+    ),
+    ...[
+      good.replace('Status: draft', 'Status: draft\nLast updated 2026-12-20, version 0.2'),
+      good.replace(
+        `# ${title}`,
+        `# ${title}: Plan for the First Version\n\nWritten down on 20 December 2026.`,
+      ),
+      good.replaceAll('\n', '\r\n'),
+      good.replaceAll('\n- ', '\n* '),
+      good.replaceAll('## ', '### '),
+    ].map(
+      (text, at): Control => ({
+        name: `right-layout-${at + 1}`,
+        kind: 'alternative',
+        expected: 'PASS',
+        files: { 'plan.md': text },
+      }),
+    ),
+    ...examples(task, 'plan.md'),
   ];
 };
 
@@ -321,6 +475,9 @@ const qaControls = (task: QaTask): Control[] => {
     defect('too-strict', 'right', { ...base, 'tests/module.test.mjs': task.tooStrict }),
     defect('too-weak', 'wrong', { ...base, 'tests/module.test.mjs': task.weak }),
     defect('bad-fix', 'fix', { ...base, [task.file]: task.mutants[0]!.code }),
+    ...(task.halfFixes ?? []).map(({ id, code }) =>
+      defect(`half-fix-${id}`, 'fix', { ...base, [task.file]: code }),
+    ),
     ...(task.verdict === 'defect'
       ? [defect('no-fix', 'fix', { 'tests/module.test.mjs': task.hidden, 'report.json': report })]
       : [

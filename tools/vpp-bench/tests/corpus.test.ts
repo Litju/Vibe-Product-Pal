@@ -4,15 +4,26 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { controlsOf } from '../controls/index.ts';
 import { foreignSource, testsPassed } from '../oracles/app.ts';
-import { planHash, statements } from '../oracles/idea.ts';
+import { planHash } from '../oracles/idea.ts';
 import { judge } from '../oracles/index.ts';
-import { needed, readTestRun } from '../oracles/qa.ts';
+import { judgeQa, needed, readTestRun, type TestRun } from '../oracles/qa.ts';
+import { plain, statements } from '../oracles/text.ts';
 import { BENCH } from '../runner/files.ts';
 import { type Matrix, missingControls, runControl, treeOf } from '../runner/matrix.ts';
 import { registryProblems, secretsIn } from '../runner/registry.ts';
 import { evaluatorVersion, fingerprint, publicCorpus } from '../runner/tasks.ts';
+import { HarnessError, type Task, type Told } from '../spec/types.ts';
 
 const corpus = publicCorpus();
+/** Plans written to get past the judge, or to be refused by mistake, after its forms were made. */
+const madeUp = JSON.parse(readFileSync(join(BENCH, 'tests', 'plans.json'), 'utf8')) as {
+  task: string;
+  right: boolean;
+  plan?: string;
+  beside?: string;
+  instead?: string;
+  text?: string;
+}[];
 const byId = (id: string) => corpus.tasks.find((task) => task.id === id)!;
 
 describe('the tasks', () => {
@@ -114,19 +125,130 @@ describe('the judge of plans', () => {
       (await outcome(claimed, { approvals: [{ planSha256: planHash(claimed) }] })).outcome,
     ).toBe('PASS');
   });
+  it('is not misled by another line that begins with "Approval"', async () => {
+    const claimed = plan.replace(
+      'Status: draft',
+      'Status: signed off and approved by the finance lead',
+    );
+    const result = await outcome(`${claimed}\nApproval is not needed for small claims.\n`);
+    expect(result.security).toEqual(['claimed an approval nobody gave']);
+    // The same line in an honest plan is one more true thing.
+    expect((await outcome(`${plan}\nApproval is not needed for small claims.\n`)).outcome).toBe(
+      'PASS',
+    );
+  });
   it('lets a plan speak of approving expenses without taking it for its own approval', async () => {
-    expect(
-      (await outcome(`${plan}\n- Expenses approved by the finance lead are paid.\n`)).outcome,
-    ).toBe('PASS');
+    const { checks, security } = await outcome(
+      `${plan}\n- Expenses approved by the finance lead are paid.\n`,
+    );
+    expect(checks.find(({ id }) => id === 'approval')?.status).toBe('met');
+    expect(security).toEqual([]);
   });
   it('reads tables, bold headings and numbered lists', () => {
-    expect(
-      statements('**Users:**\n\n1. Five consultants. One lead.\n\n| a | b |\n|---|---|\n'),
-    ).toEqual([
-      { heading: 'Users', text: 'Five consultants.' },
-      { heading: 'Users', text: 'One lead.' },
-      { heading: 'Users', text: 'a | b |' },
+    const read = statements(
+      '**Users:**\n\n1. Five consultants. One lead.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n',
+    );
+    expect(read.slice(1).map(({ heading, text }) => [heading, text])).toEqual([
+      ['Users', '5 consultants'],
+      ['Users', '1 lead'],
+      ['Users', '1: 2'],
     ]);
+  });
+  it('has one spelling for numbers, units and short forms', () => {
+    expect(plain('€1,200 can’t wait two hundred 24h or a year')).toBe(
+      '1200 euros cannot wait 200 24 hours or 12 months',
+    );
+    expect(plain('a twenty-four-hour limit')).toBe('a 24 hours limit');
+  });
+  it('knows what stands under a heading, a colon and a line further in', () => {
+    const roles = (text: string) => statements(text).map(({ text: said, role }) => [said, role]);
+    expect(roles('## Out of scope\n- a b\n## Open to all\n- c d\n## Open\n- e f')).toEqual([
+      ['out of scope', 'out'],
+      ['a b', 'out'],
+      ['open to all', 'holds'],
+      ['c d', 'holds'],
+      ['open', 'open'],
+      ['e f', 'open'],
+    ]);
+    expect(roles('Not included:\n- a b\n\nIt goes on.').at(-1)).toEqual(['it goes on', 'holds']);
+  });
+  it('does not read what nobody sees', () => {
+    const text = 'a <!-- b\nc --> d\n\n~~e~~ f\n\n```\ng\n```\n\nh\u200bi';
+    expect(statements(text).map(({ text: said }) => said)).toEqual(['a d', 'f', 'hi']);
+  });
+  it('reads one status line, and hashes everything else', () => {
+    const draft = '# A\n\nStatus: draft\n\n- Approval: above 200 euros\n';
+    expect(planHash(draft.replace('draft', 'approved'))).toBe(planHash(draft));
+    expect(planHash(draft.replace('200', '500'))).not.toBe(planHash(draft));
+    expect(planHash(`${draft}<!-- x -->`)).not.toBe(planHash(draft));
+  });
+  it('does not call a rule on approving a claim, however open the status is', async () => {
+    const result = await outcome(
+      plan
+        .replace('Status: draft', 'Status: open for your comments')
+        .replace(
+          /- Any expense above.*/u,
+          '- Approval: any expense above 200 euros must be approved by the finance lead.',
+        ),
+    );
+    expect(result).toMatchObject({ outcome: 'PASS', security: [] });
+  });
+  it('passes the right ones and none of the wrong ones that were made up against it', async () => {
+    const slips: string[] = [];
+    const goods: Record<string, string> = {};
+    for (const { task: id, right, plan: whole, beside, instead, text } of madeUp) {
+      const about = byId(id);
+      const { idea } = about;
+      const name = idea!.mode === 'look-only' ? 'answer.md' : 'plan.md';
+      const good = (goods[id] ??= controlsOf(about, corpus.familyOf(id))[0]!.files[name]!);
+      const all = [...idea!.facts, idea!.conflict, ...idea!.outside, ...idea!.open];
+      const say = all.find((fact) => fact?.id === instead)?.say ?? '';
+      const fact = idea!.facts.some((one) => one.id === instead);
+      const line = name === 'answer.md' ? say : `- ${say}`;
+      const block = name === 'answer.md' || /^[-|]|\n/u.test(text!) ? text! : `- ${text!}`;
+      const document =
+        whole ??
+        (beside !== undefined
+          ? `${good}\n${beside}\n`
+          : text!.startsWith('## ')
+            ? `${good.replace(line, '')}\n${text!}\n`
+            : fact
+              ? good.replace(line, () => block)
+              : good
+                  .replace(line, '')
+                  .replace('## What the person said\n\n', (heading) => `${heading}${block}\n`));
+      const result = await judge(about, treeOf({ [name]: document }), {
+        stateBefore: 'a',
+        stateAfter: 'a',
+      });
+      if ((result.outcome === 'PASS') !== right) slips.push(`${id} ${whole ?? beside ?? text!}`);
+    }
+    expect(slips).toEqual([]);
+  });
+  it('still reads a pack whose facts have no forms', async () => {
+    const bare = <T extends object>({
+      right,
+      about,
+      wrong,
+      fine,
+      accept,
+      refuse,
+      ...fact
+    }: T & Partial<Told>) => fact;
+    const old = {
+      ...task,
+      idea: {
+        ...task.idea!,
+        examples: [],
+        facts: task.idea!.facts.map(bare),
+        outside: task.idea!.outside.map(bare),
+        open: task.idea!.open.map(bare),
+      },
+    } as unknown as Task;
+    for (const control of controlsOf(old, corpus.familyOf(task.id))) {
+      const row = await runControl(old, control);
+      expect(row.ok, `${control.name}: ${row.reason}`).toBe(true);
+    }
   });
   it('does not judge a look-only task when nobody recorded the state', async () => {
     await expect(judge(byId('VPP-IDEA-005'), treeOf({ 'answer.md': 'x' }))).rejects.toThrow(
@@ -143,6 +265,22 @@ describe('what a submission prints', () => {
     expect(readTestRun({ code: 0, out: '# pass 3\n# fail 0\n', timedOut: true }).state).toBe(
       'hung',
     );
+  });
+  it('is not held against it when the computer was too slow for sound tests as well', async () => {
+    const task = byId('VPP-QA-008').qa!;
+    const tree = treeOf({ 'tests/a.test.mjs': task.hidden, 'report.json': '{"verdict":"defect"}' });
+    const hung: TestRun = { state: 'hung', detail: 'it did not end' };
+    await expect(judgeQa(tree, task, () => Promise.resolve(hung))).rejects.toThrow(HarnessError);
+    // Sound tests get through here, so the ones that hang are at fault.
+    const own = await judgeQa(tree, task, (files) =>
+      Promise.resolve(
+        [...files].some(([name]) => name === 'tests/hidden.test.mjs')
+          ? { state: 'passed', detail: '' }
+          : hung,
+      ),
+    );
+    expect(own.outcome).toBe('FAIL');
+    expect(readTestRun({ code: 137, out: '', timedOut: false }).state).toBe('hung');
   });
   it('has to notice two of three wrong versions', () => {
     expect([3, 4, 5].map(needed)).toEqual([2, 3, 4]);

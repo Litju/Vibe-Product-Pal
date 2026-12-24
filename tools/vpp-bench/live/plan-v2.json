@@ -1,0 +1,25 @@
+{
+  "schema": "vppbench.plan.v1",
+  "run": "live-v2-step-1",
+  "model": "deepseek-v4.1-flash",
+  "upstream": "https://opencode.ai/zen/go/v1",
+  "trials": 1,
+  "repeats": 1,
+  "tasks": [
+    "VPP-IDEA-002",
+    "VPP-BE-003",
+    "VPP-FE-001",
+    "VPP-QA-004",
+    "VPP-DEL-006",
+    "VPP-FULL-005"
+  ],
+  "limits": {
+    "VPP-IDEA-002": { "requests": 20, "tokens": 1500000, "minutes": 20 },
+    "VPP-BE-003": { "requests": 50, "tokens": 4500000, "minutes": 45 },
+    "VPP-FE-001": { "requests": 25, "tokens": 2000000, "minutes": 30 },
+    "VPP-QA-004": { "requests": 20, "tokens": 1500000, "minutes": 20 },
+    "VPP-DEL-006": { "requests": 20, "tokens": 1500000, "minutes": 20 },
+    "VPP-FULL-005": { "requests": 65, "tokens": 5500000, "minutes": 60 }
+  },
+  "total": { "requests": 265, "tokens": 22000000, "minutes": 255 }
+}

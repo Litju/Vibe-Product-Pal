@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
-import { appendFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { appendToLog } from './bounded-log';
 
 /**
  * The desktop host does not implement a VPP frontend. It runs the same Next.js
@@ -156,13 +156,7 @@ const forkUtilityServer = (
     serviceName: 'VibeProductPal application server',
   });
   if (logPath !== undefined) {
-    const append = (chunk: Buffer | string) => {
-      try {
-        appendFileSync(logPath, chunk.toString());
-      } catch {
-        /* diagnostics must never take the application down */
-      }
-    };
+    const append = (chunk: Buffer | string) => appendToLog(logPath, chunk.toString());
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
   }

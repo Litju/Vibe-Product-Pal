@@ -27,6 +27,15 @@ test('whole runs go, the longest unused first, with everything that names them',
       await put(`streams/chunks/strm_${id(letter)}_user/chnk_1.bin`, 'x', ageHours + 1),
       await put(`hooks/tokens/${letter}.json`, `{"runId":"wrun_${id(letter)}"}`, ageHours + 2),
     ];
+    const busy = await run('G', 5_000, 0.5);
+    await pruneRuntimeState(root, {
+      now: NOW,
+      limits: { maxRuns: 0, maxBytes: 0, maxAgeMs: 0 },
+      inUseMs: HOUR,
+    });
+    for (const path of busy) assert.ok(existsSync(path), path);
+    await pruneRuntimeState(root, { now: NOW, limits: { maxRuns: 0, maxBytes: 0, maxAgeMs: 0 } });
+    for (const path of busy) assert.ok(!existsSync(path), path);
     const newest = await run('A', 10, 1);
     const second = await run('B', 10, 2);
     const large = await run('C', 5_000, 3);
