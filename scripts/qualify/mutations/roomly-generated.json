@@ -145,5 +145,119 @@
         "replacement": "await runMigrations(opened);\nawait opened.db.execute(sql`UPDATE rooms SET capacity = 1`);"
       }
     ]
+  },
+  {
+    "name": "overlap-only-for-the-same-start",
+    "file": "server/routes/bookings.ts",
+    "from": "    lt(bookingsTable.starts_at, merged.ends_at),\n    gt(bookingsTable.ends_at, merged.starts_at),\n",
+    "replacement": "    eq(bookingsTable.starts_at, merged.starts_at),\n",
+    "note": "a booking is refused only when another starts at that moment",
+    "breaks": "invariant:booking.free"
+  },
+  {
+    "name": "overlap-misses-the-end",
+    "file": "server/routes/bookings.ts",
+    "from": "    lt(bookingsTable.starts_at, merged.ends_at),\n",
+    "replacement": "    not(gt(bookingsTable.starts_at, merged.starts_at)),\n",
+    "note": "a booking may run into the next one",
+    "breaks": "invariant:booking.free"
+  },
+  {
+    "name": "touching-bookings-refused",
+    "file": "server/routes/bookings.ts",
+    "from": "    gt(bookingsTable.ends_at, merged.starts_at),\n",
+    "replacement": "    not(lt(bookingsTable.ends_at, merged.starts_at)),\n",
+    "note": "a booking cannot start when the last one ends",
+    "breaks": "invariant:booking.free"
+  },
+  {
+    "name": "overlap-checked-without-lock",
+    "file": "server/routes/bookings.ts",
+    "from": "    await tx.execute(sql.raw(\"LOCK TABLE \\\"bookings\\\" IN SHARE ROW EXCLUSIVE MODE\"));\n",
+    "replacement": "",
+    "note": "two people at once can book overlapping times; only a real PostgreSQL server shows it",
+    "breaks": "pg:booking:race:free",
+    "postgres": true
+  },
+  {
+    "name": "patch-not-validated",
+    "file": "server/routes/rooms.ts",
+    "from": "const UpdateBody = CreateBody.partial();",
+    "replacement": "const UpdateBody = z.object({}).loose();",
+    "note": "only a new room is checked field by field",
+    "breaks": "api-validation:room.create"
+  },
+  {
+    "name": "status-accepts-any-word",
+    "file": "server/routes/bookings.ts",
+    "from": "  status: z.enum([\"held\",\"confirmed\",\"cancelled\"]).optional(),\n}).strict();",
+    "replacement": "  status: z.string().optional(),\n}).strict();",
+    "note": "a status that does not exist is not refused as a wrong value",
+    "breaks": "api-validation:booking.create"
+  },
+  {
+    "name": "booking-starts-in-any-state",
+    "file": "server/routes/bookings.ts",
+    "from": "if (merged.status !== \"held\")",
+    "replacement": "if (merged.status === \"__never__\")",
+    "note": "a new booking can be confirmed or cancelled already",
+    "breaks": "invariant:booking.flow"
+  },
+  {
+    "name": "transitions-only-from-the-start",
+    "file": "server/routes/bookings.ts",
+    "from": "} else if (previous !== null && previous.status !== merged.status) {",
+    "replacement": "} else if (previous !== null && previous.status === \"held\" && previous.status !== merged.status) {",
+    "note": "a cancelled booking comes back",
+    "breaks": "invariant:booking.flow"
+  },
+  {
+    "name": "offset-ignored",
+    "file": "server/routes/bookings.ts",
+    "from": ".offset(query.offset)",
+    "replacement": ".offset(0)",
+    "note": "every page of the list is the first one",
+    "breaks": "api-create-read:booking.create"
+  },
+  {
+    "name": "total-never-above-one",
+    "file": "server/routes/bookings.ts",
+    "from": "total: Number(totals?.total ?? 0)",
+    "replacement": "total: Math.min(1, Number(totals?.total ?? 0))",
+    "note": "the list says there is one row",
+    "breaks": "api-create-read:booking.create"
+  },
+  {
+    "name": "list-ignores-the-status",
+    "file": "server/routes/bookings.ts",
+    "from": "filters.push(query.status === undefined ? undefined : eq(bookingsTable.status, query.status));",
+    "replacement": "filters.push(undefined);",
+    "note": "GET /api/bookings?status= returns every row",
+    "breaks": "api:booking:filters"
+  },
+  {
+    "name": "new-room-replaces-the-last",
+    "file": "server/routes/rooms.ts",
+    "from": "    return c.json(serialize(row), 201);",
+    "replacement": "    await db.delete(roomsTable).where(eq(roomsTable.id, row.id - 1)).catch(() => undefined);\n    return c.json(serialize(row), 201);",
+    "note": "a room nobody deleted is gone before the restart",
+    "breaks": "persistence-restart:room"
+  },
+  {
+    "name": "unique-only-on-create",
+    "note": "a room can be renamed to a name that is taken",
+    "breaks": "db-unique:room.name",
+    "edits": [
+      {
+        "file": "drizzle/0000_init.sql",
+        "from": " CONSTRAINT \"rooms_name_uq\" UNIQUE",
+        "replacement": ""
+      },
+      {
+        "file": "server/routes/rooms.ts",
+        "from": "      const [inserted] = await tx.insert(roomsTable)",
+        "replacement": "      const [taken] = await tx.select({ id: roomsTable.id }).from(roomsTable).where(eq(roomsTable.name, values.name));\n      if (taken !== undefined) throw new ApiError(409, 'CONFLICT', 'That name is taken.');\n      const [inserted] = await tx.insert(roomsTable)"
+      }
+    ]
   }
 ]

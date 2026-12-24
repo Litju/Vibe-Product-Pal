@@ -2,7 +2,34 @@
  * Black-box HTTP checks. They see only the served /api/openapi.json, the spec's
  * data model and the responses. They share no code with the generated tests.
  */
-const DAY = 86400000;
+import {
+  checkReference,
+  checkRule,
+  checkUnique,
+  expectEnvelope,
+  overlapRace,
+  refused,
+  sameValue,
+  toolsFor,
+} from './rule-checks.mjs';
+import {
+  broken,
+  counts,
+  fieldOf,
+  flowOf,
+  isEmpty,
+  isLocked,
+  listAll,
+  look,
+  pick,
+  rowFrom,
+  Sampler,
+  stateChange,
+  uncovered,
+} from './samples.mjs';
+
+export { Sampler, stateChange };
+
 /** The app is not trusted, so an endless answer must not use up the evaluator's memory. */
 const ANSWER_LIMIT = 8 * 1024 * 1024;
 
@@ -88,163 +115,83 @@ const involvedFields = (entity) => {
   return names;
 };
 
-/** The fields a state needs next to it, worked out from the plan's own rules. */
-const neededWith = (entity, stateField, value) =>
-  Object.fromEntries(
-    (entity.invariants ?? [])
-      .filter(
-        (rule) =>
-          rule.kind === 'required-when' &&
-          rule.when.field === stateField &&
-          rule.when.values.includes(value),
-      )
-      .map((rule) => {
-        const field = entity.fields.find(({ name }) => name === rule.field);
-        const first = entity.invariants.some(
-          (other) => other.kind === 'ordered' && other.left === field.name,
-        );
-        const day = first ? '2002-02-02' : '2042-02-02';
-        const samples = {
-          text: 'Given by the evaluator'.slice(0, field.maxLength ?? 60),
-          boolean: true,
-          date: day,
-          datetime: `${day}T08:00:00.000Z`,
-          enum: field.values?.[0],
-          integer: field.max ?? field.min ?? 3,
-          number: field.max ?? field.min ?? 3,
-        };
-        return [field.name, samples[field.type]];
-      }),
-  );
-/** A change to a state, with whatever that state makes necessary. */
-export const stateChange = (entity, stateField, value) => ({
-  [stateField]: value,
-  ...neededWith(entity, stateField, value),
-});
+/** A field no rule speaks of, tried in the order of how little can go wrong. */
+const PATCHABLE = ['text', 'integer', 'number', 'boolean', 'date', 'datetime', 'enum', 'reference'];
 
-/** The states a row passes from a new one to the first of the wanted ones, that one included. */
-const statesTo = (entity, stateField, wanted) => {
-  const flow = (entity.invariants ?? []).find(
-    (rule) => rule.kind === 'transitions' && rule.field === stateField,
-  );
-  if (flow === undefined) return [wanted[0]];
-  const ways = [[flow.initial]];
-  for (const way of ways)
-    for (const { from, to } of flow.allowed) {
-      if (from !== way.at(-1) || way.includes(to)) continue;
-      if (wanted.includes(to)) return [...way.slice(1), to];
-      ways.push([...way, to]);
+/** A change the plan accepts, with a value the row does not have yet, that leaves out `except`. */
+const soundChange = async (sampler, entity, row, tag, except = []) => {
+  const ruled = involvedFields(entity);
+  const free = entity.fields
+    .filter(({ name, unique }) => !unique && !ruled.has(name) && !except.includes(name))
+    .filter(({ type, values }) => type !== 'enum' || values.length > 1)
+    .toSorted((a, b) => PATCHABLE.indexOf(a.type) - PATCHABLE.indexOf(b.type));
+  for (const field of free) {
+    const { name, type, min, max, maxLength, values } = field;
+    const samples = {
+      text: () => `Patched ${tag}`.slice(0, maxLength ?? 60).trim(),
+      integer: () => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
+      number: () => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
+      boolean: () => row[name] !== true,
+      date: () => '2033-03-03',
+      datetime: () => '2041-03-03T03:00:00.000Z',
+      enum: () => values.find((value) => value !== row[name]),
+      reference: async () => (await sampler.parents(entity, field)).at(-1),
+    };
+    try {
+      return { [name]: await samples[type]() };
+    } catch (error) {
+      if (error.uncovered !== true) throw error;
     }
-  return failure(`the plan has no way from a new ${entity.name} to ${wanted.join(' or ')}`);
+  }
+  // Every field is part of a rule, so all of them change to those of another sound row.
+  const states = entity.fields.filter(({ name }) => flowOf(entity, name) !== undefined);
+  try {
+    const other = entity.operations.includes('create')
+      ? await sampler.body(entity, {}, { fill: 'all' })
+      : {};
+    for (const name of [...states.map((field) => field.name), ...except]) delete other[name];
+    const others = sampler.others(entity, row.id);
+    const sound = [other, ...Object.entries(other).map(([name, value]) => ({ [name]: value }))]
+      .filter((change) => Object.keys(change).length > 0)
+      .find((change) => broken(entity, { ...row, ...change }, others).length === 0);
+    if (sound !== undefined) return sound;
+  } catch (error) {
+    if (error.uncovered !== true) throw error;
+  }
+  for (const { name } of except.length === 0 ? states : [])
+    for (const { from, to } of flowOf(entity, name).allowed)
+      if (from === row[name]) return stateChange(entity, name, to, row);
+  return uncovered(`the plan leaves nothing of a ${entity.name} to change`);
 };
 
-/** Builds valid bodies from field definitions, creating referenced parents first. */
-export class Sampler {
-  constructor(client, entities, tag) {
-    this.client = client;
-    this.entities = entities;
-    this.tag = tag;
-    this.slot = 0;
-    this.created = new Map();
+/** Values a field may not have, on create and on update. */
+const unsoundValues = (field) => {
+  const { type, required, min, max, maxLength, values } = field;
+  const out = [];
+  if (required) out.push([null, 'null']);
+  if (type === 'text') {
+    if (required)
+      out.push(['', 'empty text'], [' '.repeat(Math.min(3, maxLength ?? 3)), 'only spaces']);
+    if (maxLength !== undefined) out.push(['x'.repeat(maxLength + 1), 'text over maxLength']);
+    out.push([7, 'a number']);
   }
-
-  /** A row removed on purpose (a delete step or a cascade) is no longer expected to exist. */
-  forget(entityName, id) {
-    const rows = this.created.get(entityName) ?? [];
-    this.created.set(
-      entityName,
-      rows.filter((row) => row.id !== id),
-    );
+  if (type === 'integer') out.push([(min ?? 1) + 0.5, 'a fraction']);
+  if (type === 'integer' || type === 'number') {
+    out.push(['not-a-number', 'text']);
+    if (max !== undefined) out.push([max + 1, 'more than max']);
+    if (min !== undefined) out.push([min - 1, 'less than min']);
   }
-
-  entity(name) {
-    const found = this.entities.find((candidate) => candidate.name === name);
-    if (!found) failure(`spec has no entity ${name}`);
-    return found;
+  if (type === 'boolean') out.push(['not-a-boolean', 'text']);
+  if (type === 'date')
+    out.push(['not-a-date', 'text'], ['2031-02-30', 'a day that does not exist']);
+  if (type === 'datetime') out.push(['not-a-date', 'text']);
+  if (type === 'enum') {
+    let other = 'zz_not_an_option';
+    while (values.includes(other)) other += '_';
+    out.push([other, 'a value that is not an option']);
   }
-
-  async value(entity, field, slot, index) {
-    switch (field.type) {
-      case 'text': {
-        const tail = ` ${this.tag}-${slot}`;
-        const most = field.maxLength ?? 60;
-        // The end is what makes it unique, so a short field loses the beginning.
-        return (field.label.slice(0, Math.max(0, most - tail.length)) + tail).slice(-most).trim();
-      }
-      case 'integer':
-      case 'number': {
-        const low = field.min ?? 1;
-        const high = field.max ?? low + 1000;
-        return Math.min(high, Math.max(low, 2));
-      }
-      case 'boolean':
-        return true;
-      case 'date':
-        // The field index keeps a later date field later than an earlier one, so ordered invariants hold.
-        return new Date(Date.UTC(2032, 0, 1) + (slot * 10 + index) * DAY)
-          .toISOString()
-          .slice(0, 10);
-      case 'datetime':
-        return new Date(Date.UTC(2040, 0, 1, 8) + slot * DAY + index * 3600000).toISOString();
-      case 'enum': {
-        if (field.defaultValue !== undefined) return field.defaultValue;
-        const machine = entity.invariants?.find(
-          (inv) => inv.kind === 'transitions' && inv.field === field.name,
-        );
-        return machine ? machine.initial : field.values[0];
-      }
-      case 'reference': {
-        const parent = await this.ensure(field.references);
-        return parent.id;
-      }
-      default:
-        failure(`unsupported field type ${field.type}`);
-    }
-    return undefined;
-  }
-
-  async body(entity, overrides = {}) {
-    this.slot += 1;
-    const slot = this.slot;
-    const out = {};
-    let index = 0;
-    for (const field of entity.fields) {
-      index += 1;
-      if (field.name in overrides || !field.required) continue;
-      out[field.name] = await this.value(entity, field, slot, index);
-    }
-    return { ...out, ...overrides };
-  }
-
-  /** Create one row through the API, or fail. */
-  async ensure(entityName, overrides = {}) {
-    const entity = this.entity(entityName);
-    const sent = await this.body(entity, overrides);
-    const reply = await this.client('POST', `/api/${entity.plural}`, { body: sent });
-    if (reply.status !== 201)
-      failure(
-        `creating ${entityName} for setup returned ${reply.status}: ${reply.text.slice(0, 200)}`,
-      );
-    const list = this.created.get(entityName) ?? [];
-    list.push(reply.json);
-    this.created.set(entityName, list);
-    return reply.json;
-  }
-}
-
-const sameValue = (field, sent, got) => {
-  if (field.type === 'datetime') return Date.parse(got) === Date.parse(sent);
-  return JSON.stringify(got) === JSON.stringify(sent);
-};
-
-const expectEnvelope = (c, reply, status, code) => {
-  c.equal(reply.status, status, `status for ${code}`);
-  c.check(
-    reply.json && reply.json.error && typeof reply.json.error === 'object',
-    `error envelope expected, got ${reply.text.slice(0, 120)}`,
-  );
-  c.equal(reply.json?.error?.code, code, 'error code');
-  c.check(typeof reply.json?.error?.message === 'string', 'error message must be a string');
+  if (type === 'reference') out.push(['not-an-id', 'text']);
+  return out;
 };
 
 /**
@@ -259,10 +206,12 @@ export const runApiSteps = async ({
   spec,
   tag,
   requires,
-  client = makeClient(base),
+  client: sender = makeClient(base),
 }) => {
   const entities = spec?.dataModel?.entities ?? [];
-  const sampler = new Sampler(client, entities, tag);
+  const sampler = new Sampler(sender, entities, tag);
+  // It keeps account of the rows that must exist, so every request goes through it.
+  const { client } = sampler;
   const states = new Map();
   const id = (name) => `${prefix}:${name}`;
   const step = (name, fn, extraRequires = []) =>
@@ -273,8 +222,13 @@ export const runApiSteps = async ({
       command: `${base} (HTTP)`,
       run: async () => {
         const c = counter();
-        await fn(c);
-        return { ok: true, detail: `${c.count} assertions` };
+        const notes = [];
+        // Rows of this step and the row most steps look at stay; older ones may make room.
+        sampler.keep = new Set([...states].map(([entity, { row }]) => `${entity}:${row.id}`));
+        await fn(c, notes);
+        if (c.count === 0) uncovered('the plan leaves nothing to try here');
+        const left = notes.length > 0 ? `; no way in this plan to try: ${notes.join(', ')}` : '';
+        return { ok: true, detail: `${c.count} assertions${left}` };
       },
     });
 
@@ -283,17 +237,22 @@ export const runApiSteps = async ({
     c.equal(reply.status, 200, 'openapi status');
     c.check(String(reply.json?.openapi ?? '').startsWith('3.1'), 'openapi must be 3.1');
     for (const entity of entities) {
+      const allows = (operation) => entity.operations.includes(operation);
       const collection = reply.json?.paths?.[`/api/${entity.plural}`];
       const single = reply.json?.paths?.[`/api/${entity.plural}/{id}`];
-      c.check(collection !== undefined, `openapi lacks /api/${entity.plural}`);
-      c.check(single !== undefined, `openapi lacks /api/${entity.plural}/{id}`);
-      if (entity.operations.includes('create'))
+      if (allows('list') || allows('create'))
+        c.check(collection !== undefined, `openapi lacks /api/${entity.plural}`);
+      if (allows('read') || allows('update') || allows('delete'))
+        c.check(single !== undefined, `openapi lacks /api/${entity.plural}/{id}`);
+      if (allows('create'))
         c.check(collection?.post !== undefined, `openapi lacks POST /api/${entity.plural}`);
-      if (entity.operations.includes('update'))
+      if (allows('update'))
         c.check(single?.patch !== undefined, `openapi lacks PATCH /api/${entity.plural}/{id}`);
-      if (entity.operations.includes('delete'))
+      if (allows('delete'))
         c.check(single?.delete !== undefined, `openapi lacks DELETE /api/${entity.plural}/{id}`);
     }
+    // Rows that are there already can stand in the way of a sample, or be the only ones there are.
+    for (const entity of entities) await sampler.learn(entity);
   });
 
   await step(
@@ -321,655 +280,425 @@ export const runApiSteps = async ({
   for (const entity of entities) {
     const path = `/api/${entity.plural}`;
     const single = (rowId) => `${path}/${rowId}`;
-    const name = entity.name;
-    const label = `${name}`;
+    const label = entity.name;
+    const allows = (operation) => entity.operations.includes(operation);
+    const creates = allows('create');
+    const ready = [creates ? `${label}:create` : 'openapi'];
+    const state = () => states.get(label);
+    const toolsOf = (c, notes) => toolsFor({ c, sampler, entity, notes });
+    /** The row most steps look at. Where none can be added, one that is there. */
+    const subject = async () => {
+      const row = state()?.row;
+      return row === undefined
+        ? sampler.some(entity)
+        : (sampler.known.get(label).get(row.id) ?? row);
+    };
+    const roundTrip = (c, sent, row, when) => {
+      for (const field of entity.fields)
+        if (sent[field.name] !== undefined)
+          c.check(
+            sameValue(field, sent[field.name], row[field.name]),
+            `field ${field.name} did not ${when}`,
+          );
+    };
 
-    if (!entity.operations.includes('create')) {
+    if (!creates)
       await step(
         `${label}:list-only`,
         async (c) => {
-          const listed = await client('GET', `${path}?limit=200`);
-          c.equal(listed.status, 200, 'list status');
-          c.check(
-            Array.isArray(listed.json?.items) && typeof listed.json?.total === 'number',
-            'list must return items and total',
-          );
-          const made = await client('POST', path, { body: await sampler.body(entity) });
+          if (allows('list')) {
+            const listed = await client('GET', `${path}?limit=200`);
+            c.equal(listed.status, 200, 'list status');
+            c.check(
+              Array.isArray(listed.json?.items) && typeof listed.json?.total === 'number',
+              'list must return items and total',
+            );
+          }
+          const body = await sampler.body(entity).catch((error) => {
+            if (error.uncovered === true) return {};
+            throw error;
+          });
+          const made = await client('POST', path, { body });
           c.check([404, 405].includes(made.status), `an unplanned create answered ${made.status}`);
         },
         ['openapi'],
       );
+    else
       await step(
-        `${label}:not-found`,
-        async (c) => expectEnvelope(c, await client('GET', single(999999)), 404, 'NOT_FOUND'),
+        `${label}:create`,
+        async (c, notes) => {
+          const add = async (sent) => {
+            const reply = await client('POST', path, { body: sent });
+            c.equal(reply.status, 201, 'create status');
+            c.check(Number.isInteger(reply.json?.id), 'created id must be an integer');
+            roundTrip(c, sent, reply.json, 'round-trip on create');
+            c.check(
+              typeof reply.json?.created_at === 'string' &&
+                typeof reply.json?.updated_at === 'string',
+              'created_at and updated_at must be strings',
+            );
+            return { row: reply.json, sent };
+          };
+          const bare = await add(await sampler.body(entity));
+          states.set(label, bare);
+          for (const field of entity.fields)
+            if (
+              bare.sent[field.name] === undefined &&
+              field.defaultValue === undefined &&
+              flowOf(entity, field.name) === undefined
+            )
+              c.check(
+                isEmpty(field, bare.row[field.name]),
+                `${field.name} was left out and must be empty`,
+              );
+          // Every field, and no value the app would fill in by itself, where the rules allow it.
+          const ruled = involvedFields(entity);
+          const usual = Object.fromEntries(
+            entity.fields
+              .filter(({ name, defaultValue }) => defaultValue !== undefined && !ruled.has(name))
+              .map(({ name, defaultValue }) => [name, defaultValue]),
+          );
+          await toolsOf(c, notes).attempt('a row with every field filled in', async () => {
+            const options = { fill: 'all', differ: usual };
+            const full = await sampler
+              .body(entity, {}, options)
+              .catch((error) =>
+                error.uncovered === true
+                  ? sampler.body(entity, {}, { fill: 'all' })
+                  : failure(error.message),
+              );
+            states.set(label, await add(full));
+          });
+        },
         ['openapi'],
       );
-      continue;
-    }
 
-    await step(
-      `${label}:create`,
-      async (c) => {
-        const sent = await sampler.body(entity);
-        const reply = await client('POST', path, { body: sent });
-        c.equal(reply.status, 201, 'create status');
-        c.check(Number.isInteger(reply.json?.id), 'created id must be an integer');
-        for (const field of entity.fields) {
-          if (field.name in sent)
+    if (creates && allows('read'))
+      await step(
+        `${label}:read`,
+        async (c) => {
+          const reply = await client('GET', single(state().row.id));
+          c.equal(reply.status, 200, 'read status');
+          c.equal(reply.json.id, state().row.id, 'read id');
+          roundTrip(c, state().sent, reply.json, 'persist');
+        },
+        ready,
+      );
+
+    if (creates && allows('list'))
+      await step(
+        `${label}:list-and-pagination`,
+        async (c, notes) => {
+          await toolsOf(c, notes).attempt('a list of three rows', async () => {
+            while (sampler.created(label).length < 3) await sampler.ensure(label);
+          });
+          const { items, total } = await listAll(client, entity);
+          for (const row of sampler.created(label))
             c.check(
-              sameValue(field, sent[field.name], reply.json[field.name]),
-              `field ${field.name} did not round-trip on create`,
+              items.some((item) => item.id === row.id),
+              `created row ${row.id} missing from list`,
             );
-        }
-        c.check(
-          typeof reply.json?.created_at === 'string' && typeof reply.json?.updated_at === 'string',
-          'created_at and updated_at must be strings',
-        );
-        states.set(name, { row: reply.json, sent });
-      },
-      ['openapi'],
-    );
-
-    const state = () => states.get(name);
-    const allows = (operation) => entity.operations.includes(operation);
-
-    await step(
-      `${label}:read`,
-      async (c) => {
-        const reply = await client('GET', single(state().row.id));
-        c.equal(reply.status, 200, 'read status');
-        c.equal(reply.json.id, state().row.id, 'read id');
-        for (const field of entity.fields) {
-          if (field.name in state().sent)
+          c.equal(total, items.length, 'total must count all rows');
+          // The contract says "at most 200" without saying whether a larger limit is clamped or refused.
+          // Either is accepted; anything else is not.
+          const huge = await client('GET', `${path}?limit=1000`);
+          if (huge.status === 200)
             c.check(
-              sameValue(field, state().sent[field.name], reply.json[field.name]),
-              `field ${field.name} did not persist`,
+              huge.json.items.length <= 200,
+              'a limit above 200 must return at most 200 rows',
             );
-        }
-      },
-      [`${label}:create`],
-    );
-
-    await step(
-      `${label}:list-and-pagination`,
-      async (c) => {
-        const listed = await client('GET', `${path}?limit=200`);
-        c.equal(listed.status, 200, 'list status');
-        c.check(
-          Array.isArray(listed.json?.items) && typeof listed.json?.total === 'number',
-          'list must return items and total',
-        );
-        c.check(
-          listed.json.items.some((row) => row.id === state().row.id),
-          'created row missing from list',
-        );
-        // The contract says "at most 200" without saying whether a larger limit is clamped or refused.
-        // Either is accepted; anything else is not.
-        const huge = await client('GET', `${path}?limit=1000`);
-        if (huge.status === 200)
-          c.check(huge.json.items.length <= 200, 'a limit above 200 must return at most 200 rows');
-        else expectEnvelope(c, huge, 422, 'VALIDATION_FAILED');
-        const one = await client('GET', `${path}?limit=1&offset=0`);
-        c.equal(one.json.items.length, 1, 'limit=1 returns one row');
-        c.check(one.json.total >= 1, 'total must count all rows');
-      },
-      [`${label}:create`],
-    );
+          else expectEnvelope(c, huge, 422, 'VALIDATION_FAILED', 'limit=1000');
+          // How many rows a page has does not depend on their order, which the plan leaves open.
+          const page = async (query, wanted) => {
+            const reply = await client('GET', `${path}${query}`);
+            c.equal(reply.status, 200, `list${query} status`);
+            c.equal(reply.json.items.length, wanted, `rows of list${query}, of ${total}`);
+            c.equal(reply.json.total, total, `total of list${query}`);
+            return reply.json.items;
+          };
+          await page('', Math.min(50, total));
+          await page('?limit=1&offset=0', 1);
+          await page(`?limit=200&offset=${total}`, 0);
+          await page(`?limit=200&offset=${total - 1}`, 1);
+          if (total > 1) await page(`?limit=200&offset=1`, Math.min(200, total - 1));
+        },
+        ready,
+      );
 
     const filterable = entity.fields.filter((field) =>
       ['enum', 'boolean', 'reference'].includes(field.type),
     );
     // With nothing to filter by, a receipt would claim a check that never happened.
-    if (filterable.length > 0)
+    if (creates && allows('list') && filterable.length > 0)
       await step(
         `${label}:filters`,
-        async (c) => {
-          const row = state().row;
+        async (c, notes) => {
+          const { attempt } = toolsOf(c, notes);
+          const { row } = state();
+          const filter = async (field, value) => {
+            const query = `&${field.name}=${encodeURIComponent(String(value))}`;
+            const { items, total } = await listAll(client, entity, query);
+            c.check(
+              items.every((item) => String(item[field.name]) === String(value)),
+              `filter by ${field.name}=${value} returned a non-matching row`,
+            );
+            c.equal(total, items.length, `total of the filter by ${field.name}=${value}`);
+            return (wanted) => items.some((item) => item.id === wanted.id);
+          };
           for (const field of filterable) {
             const value = row[field.name];
-            const filtered = await client(
-              'GET',
-              `${path}?${field.name}=${encodeURIComponent(String(value))}&limit=200`,
-            );
-            c.equal(filtered.status, 200, `filter by ${field.name} status`);
-            c.check(
-              filtered.json.items.some((item) => item.id === row.id),
-              `filter by ${field.name} hides the matching row`,
-            );
-            c.check(
-              filtered.json.items.every((item) => String(item[field.name]) === String(value)),
-              `filter by ${field.name} returned a non-matching row`,
-            );
-          }
-          // A filter that matches everything also passes the checks above, so add a row the filter must exclude.
-          for (const field of filterable) {
-            if (field.type !== 'boolean' && field.type !== 'reference') continue;
-            const value =
-              field.type === 'boolean'
-                ? !row[field.name]
-                : (await sampler.ensure(field.references)).id;
-            const other = await client('POST', path, {
-              body: await sampler.body(entity, { [field.name]: value }),
+            if (value === null || value === undefined) {
+              notes.push(`filter by ${field.name}`);
+              continue;
+            }
+            const has = await filter(field, value);
+            c.check(has(row), `filter by ${field.name} hides the matching row`);
+            // A filter that matches everything also passes the checks above, so add a row it must exclude.
+            await attempt(`a row with another ${field.name}`, async () => {
+              const options = { fill: [field.name], differ: { [field.name]: value } };
+              const other = await client('POST', path, {
+                body: await sampler.body(entity, {}, options),
+              });
+              c.equal(other.status, 201, `a row with a different ${field.name} must be creatable`);
+              c.check(
+                !(await filter(field, value))(other.json),
+                `filter by ${field.name} returned a row with another ${field.name}`,
+              );
+              const others = await filter(field, other.json[field.name]);
+              c.check(
+                others(other.json) && !others(row),
+                `filter by ${field.name} must follow the value asked for`,
+              );
             });
-            c.equal(other.status, 201, `a row with a different ${field.name} must be creatable`);
-            const filtered = await client(
-              'GET',
-              `${path}?${field.name}=${encodeURIComponent(String(row[field.name]))}&limit=200`,
-            );
-            c.check(
-              !filtered.json.items.some((item) => item.id === other.json.id),
-              `filter by ${field.name} returned a row with another ${field.name}`,
-            );
+            // A state may not be open to a new row. No row that has another one may be listed for it.
+            for (const option of field.values ?? [])
+              if (option !== value)
+                c.check(
+                  !(await filter(field, option))(row),
+                  `filter by ${field.name}=${option} returned a row that is ${value}`,
+                );
           }
         },
-        [`${label}:create`],
+        ready,
       );
 
-    await step(
-      `${label}:update`,
-      async (c) => {
-        if (!allows('update')) {
-          const [first] = Object.keys(state().sent);
-          const refused = await client('PATCH', single(state().row.id), {
-            body: { [first]: state().sent[first] },
+    if (creates || allows('update'))
+      await step(
+        `${label}:update`,
+        async (c, notes) => {
+          const row = await subject();
+          if (!allows('update')) {
+            const [first] = Object.keys(state().sent);
+            const refusal = await client('PATCH', single(row.id), {
+              body: { [first]: state().sent[first] },
+            });
+            c.check(
+              [404, 405].includes(refusal.status),
+              `an unplanned update answered ${refusal.status}`,
+            );
+            return;
+          }
+          const apply = async (change, before) => {
+            const reply = await client('PATCH', single(row.id), { body: change });
+            c.equal(reply.status, 200, `patch status of ${Object.keys(change).join(', ')}`);
+            const read = await look(client, entity, row.id);
+            for (const [what, now] of [
+              ['patch response', reply.json],
+              ['patch did not persist', read],
+            ]) {
+              if (now === undefined) continue;
+              c.check(now !== null, `${what}: the row is gone`);
+              for (const { name } of entity.fields) {
+                const [was, is] = [before[name], now[name]];
+                const field = fieldOf(entity, name);
+                if (name in change)
+                  c.check(sameValue(field, change[name], is), `${what}: ${name} was sent`);
+                else
+                  c.check(
+                    sameValue(field, was, is),
+                    `${what}: ${name} was not sent and changed from ${JSON.stringify(was)} to ${JSON.stringify(is)}`,
+                  );
+              }
+            }
+            return read ?? reply.json;
+          };
+          const first = await soundChange(sampler, entity, row, tag);
+          let now = await apply(first, row);
+          // What the first change names has to stay as well when another one leaves it out.
+          await toolsOf(c, notes).attempt('a second change that leaves out the first', async () => {
+            const second = await soundChange(sampler, entity, now, tag, Object.keys(first));
+            now = await apply(second, now);
           });
-          c.check(
-            [404, 405].includes(refused.status),
-            `an unplanned update answered ${refused.status}`,
-          );
-          return;
-        }
-        // A field no rule speaks of, tried in the order of how little can go wrong.
-        const samples = {
-          text: ({ maxLength }) => `Patched ${tag}`.slice(0, maxLength ?? 60),
-          integer: ({ min, max }) => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
-          number: ({ min, max }) => Math.min((min ?? 1) + 3, max ?? Number.MAX_SAFE_INTEGER),
-          boolean: () => state().row[patchable.name] !== true,
-          date: () => '2033-03-03',
-          datetime: () => '2041-03-03T03:00:00.000Z',
-        };
-        const free = entity.fields.filter(
-          (field) => !field.unique && !involvedFields(entity).has(field.name),
-        );
-        const patchable =
-          Object.keys(samples)
-            .map((type) => free.find((field) => field.type === type))
-            .find(Boolean) ?? entity.fields.find((field) => field.type === 'text');
-        c.check(patchable !== undefined, 'no patchable field');
-        const value = samples[patchable.type](patchable);
-        const patch = { [patchable.name]: value };
-        const reply = await client('PATCH', single(state().row.id), { body: patch });
-        c.equal(reply.status, 200, 'patch status');
-        c.check(sameValue(patchable, value, reply.json[patchable.name]), 'patch response');
-        const read = await client('GET', single(state().row.id));
-        c.check(sameValue(patchable, value, read.json[patchable.name]), 'patch did not persist');
-        state().row = read.json;
-      },
-      [`${label}:create`],
-    );
+          if (creates) state().row = now;
+        },
+        ready,
+      );
 
-    await step(
-      `${label}:validation`,
-      async (c) => {
-        const sent = await sampler.body(entity);
-        const required = entity.fields.find((field) => field.required);
-        if (required) {
-          const missing = { ...sent };
-          delete missing[required.name];
-          const reply = await client('POST', path, { body: missing });
-          expectEnvelope(c, reply, 422, 'VALIDATION_FAILED');
-          c.check(
-            typeof reply.json.error.fields?.[required.name] === 'string',
-            `missing ${required.name} must name the field`,
-          );
-        }
-        const unknown = await client('POST', path, { body: { ...sent, zz_unknown_field: 1 } });
-        expectEnvelope(c, unknown, 422, 'VALIDATION_FAILED');
-        const numeric = entity.fields.find(
-          (field) => field.required && (field.type === 'integer' || field.type === 'number'),
-        );
-        if (numeric) {
-          const wrong = await client('POST', path, {
-            body: { ...sent, [numeric.name]: 'not-a-number' },
-          });
-          expectEnvelope(c, wrong, 422, 'VALIDATION_FAILED');
-        }
-        for (const field of entity.fields.filter(
-          (candidate) => candidate.type === 'text' && candidate.maxLength && candidate.required,
-        )) {
-          const tooLong = await client('POST', path, {
-            body: await sampler.body(entity, { [field.name]: 'x'.repeat(field.maxLength + 1) }),
-          });
-          expectEnvelope(c, tooLong, 422, 'VALIDATION_FAILED');
-          c.check(
-            typeof tooLong.json.error.fields?.[field.name] === 'string',
-            `${field.name} over maxLength must name the field`,
-          );
-        }
-        for (const field of entity.fields.filter(
-          (candidate) =>
-            (candidate.type === 'integer' || candidate.type === 'number') &&
-            candidate.max !== undefined,
-        )) {
-          expectEnvelope(
-            c,
-            await client('POST', path, {
-              body: await sampler.body(entity, { [field.name]: field.max + 1 }),
-            }),
-            422,
-            'VALIDATION_FAILED',
-          );
-        }
-        for (const field of entity.fields.filter(
-          (candidate) =>
-            (candidate.type === 'integer' || candidate.type === 'number') &&
-            candidate.min !== undefined,
-        )) {
-          expectEnvelope(
-            c,
-            await client('POST', path, {
-              body: await sampler.body(entity, { [field.name]: field.min - 1 }),
-            }),
-            422,
-            'VALIDATION_FAILED',
-          );
-        }
-        const malformed = await client('POST', path, { raw: '{"oops":' });
-        expectEnvelope(c, malformed, 400, 'MALFORMED_REQUEST');
-      },
-      [`${label}:create`],
-    );
+    if (creates || allows('update'))
+      await step(
+        `${label}:validation`,
+        async (c) => {
+          /** Refused, or for text the plan does not forbid, kept as it was sent. */
+          const unstorable = (field, reply, status, what) => {
+            c.check(reply.status < 500, `${what} answered ${reply.status}`);
+            if (reply.status === status)
+              c.equal(reply.json[field.name], 'a\u0000b', `${what} was accepted and changed`);
+            else refused(c, reply, 422, what);
+          };
+          const ways = [];
+          let row;
+          if (allows('update')) {
+            row = await subject();
+            const send = (body) => client('PATCH', single(row.id), { body });
+            const raw = (text) => client('PATCH', single(row.id), { raw: text });
+            ways.push({ what: 'changing a row', send, raw, sound: {}, status: 200 });
+          }
+          if (creates) {
+            const sound = await sampler.body(entity);
+            const send = (body) => client('POST', path, { body });
+            const raw = (text) => client('POST', path, { raw: text });
+            ways.unshift({ what: 'adding a row', send, raw, sound, status: 201 });
+            // A required field with a value of its own may be left out.
+            for (const { name } of entity.fields.filter(
+              (field) =>
+                field.required &&
+                field.defaultValue === undefined &&
+                flowOf(entity, field.name) === undefined,
+            )) {
+              const reply = await send({ ...sound, [name]: undefined });
+              refused(c, reply, 422, `adding a row without ${name}`);
+              c.check(
+                typeof reply.json.error.fields?.[name] === 'string',
+                `missing ${name} must name the field`,
+              );
+            }
+          }
+          for (const { what, send, raw, sound } of ways) {
+            const unknown = await send({ ...sound, zz_unknown_field: 1 });
+            refused(c, unknown, 422, `${what} with an unknown field`);
+            for (const field of entity.fields)
+              for (const [value, why] of unsoundValues(field)) {
+                const reply = await send({ ...sound, [field.name]: value });
+                refused(c, reply, 422, `${what} with ${field.name} set to ${why}`);
+                if (why === 'text over maxLength')
+                  c.check(
+                    typeof reply.json.error.fields?.[field.name] === 'string',
+                    `${field.name} over maxLength must name the field`,
+                  );
+              }
+            refused(c, await raw('{"oops":'), 400, `${what} with a body that is not JSON`);
+          }
+          if (row !== undefined) await toolsOf(c, []).unchanged(row, 'a refused change');
+          // Last, because an app that can store it may keep it.
+          for (const { what, send, sound, status } of ways)
+            for (const field of entity.fields) {
+              if (field.type !== 'text' || (field.maxLength ?? 3) < 3) continue;
+              const reply = await send({ ...sound, [field.name]: 'a\u0000b' });
+              const about = `${what} with a NUL character in ${field.name}`;
+              unstorable(field, reply, status, about);
+              if (reply.status === 201) await client('DELETE', single(reply.json.id));
+              if (reply.status === 200) {
+                const back = await send({ [field.name]: row[field.name] });
+                c.equal(back.status, 200, `setting ${field.name} back`);
+              }
+            }
+        },
+        ready,
+      );
 
     await step(
       `${label}:not-found`,
       async (c) => {
-        expectEnvelope(c, await client('GET', single(999999)), 404, 'NOT_FOUND');
-        const sample = await sampler.body(entity);
-        const first = Object.keys(sample)[0];
-        if (allows('update'))
-          expectEnvelope(
+        const single404 = async (method, options) =>
+          refused(
             c,
-            await client('PATCH', single(999999), { body: { [first]: sample[first] } }),
+            await client(method, single(999999), options),
             404,
-            'NOT_FOUND',
+            `${method} of a row that does not exist`,
           );
-        if (allows('delete'))
-          expectEnvelope(c, await client('DELETE', single(999999)), 404, 'NOT_FOUND');
+        if (allows('read') || !(allows('update') || allows('delete'))) await single404('GET');
+        if (allows('update')) {
+          // An empty change would do, but an app may refuse it before it looks for the row.
+          const field = entity.fields.find(({ type }) => type !== 'reference') ?? entity.fields[0];
+          const body = pick(rowFrom(entity, state()?.sent ?? {}), [field.name]);
+          const sample =
+            field.type === 'reference' ? { [field.name]: 1 } : sampler.sample(entity, field);
+          await single404('PATCH', { body: isEmpty(field, body[field.name]) ? sample : body });
+        }
+        if (allows('delete')) await single404('DELETE');
       },
-      [`${label}:create`],
+      ready,
     );
 
-    const uniques = entity.fields.filter((field) => field.unique);
-    for (const field of uniques) {
+    for (const field of entity.fields.filter((candidate) => candidate.unique))
       await step(
         `${label}:unique:${field.name}`,
-        async (c) => {
-          const clash = await sampler.body(entity, { [field.name]: state().row[field.name] });
-          expectEnvelope(c, await client('POST', path, { body: clash }), 409, 'CONFLICT');
-        },
-        [`${label}:create`],
+        (c, notes) => checkUnique(toolsOf(c, notes), field),
+        ready,
       );
-    }
 
-    for (const invariant of entity.invariants ?? []) {
+    for (const invariant of entity.invariants ?? [])
       await step(
         `${label}:invariant:${invariant.id}`,
-        async (c) => {
-          const row = state().row;
-          if (invariant.kind === 'ordered') {
-            const sound = await sampler.body(entity);
-            const bad = { ...sound, [invariant.left]: sound[invariant.right] };
-            expectEnvelope(c, await client('POST', path, { body: bad }), 422, 'VALIDATION_FAILED');
-            const patched = await client('PATCH', single(row.id), {
-              body: { [invariant.left]: row[invariant.right] },
-            });
-            expectEnvelope(c, patched, 422, 'VALIDATION_FAILED');
-            const read = await client('GET', single(row.id));
-            c.equal(
-              read.json[invariant.left],
-              row[invariant.left],
-              'refused patch must not change the row',
-            );
-          } else if (invariant.kind === 'unique-together') {
-            const overrides = Object.fromEntries(invariant.fields.map((key) => [key, row[key]]));
-            expectEnvelope(
-              c,
-              await client('POST', path, { body: await sampler.body(entity, overrides) }),
-              409,
-              'CONFLICT',
-            );
-          } else if (invariant.kind === 'no-overlap') {
-            const overrides = {
-              [invariant.start]: row[invariant.start],
-              [invariant.end]: row[invariant.end],
-            };
-            for (const key of invariant.scope) overrides[key] = row[key];
-            expectEnvelope(
-              c,
-              await client('POST', path, { body: await sampler.body(entity, overrides) }),
-              409,
-              'CONFLICT',
-            );
-            // An update must be refused too: move a separate booking onto the occupied range.
-            const scopeOnly = Object.fromEntries(invariant.scope.map((key) => [key, row[key]]));
-            const apart = await client('POST', path, {
-              body: await sampler.body(entity, scopeOnly),
-            });
-            c.equal(
-              apart.status,
-              201,
-              'a second booking in the same scope, at other times, must be accepted',
-            );
-            const onto = await client('PATCH', single(apart.json.id), {
-              body: {
-                [invariant.start]: row[invariant.start],
-                [invariant.end]: row[invariant.end],
-              },
-            });
-            expectEnvelope(c, onto, 409, 'CONFLICT');
-            if (invariant.ignoreWhen) {
-              const machine = (entity.invariants ?? []).find(
-                (inv) => inv.kind === 'transitions' && inv.field === invariant.ignoreWhen.field,
-              );
-              const edge = machine?.allowed.find(
-                (candidate) =>
-                  candidate.from === machine.initial &&
-                  invariant.ignoreWhen.values.includes(candidate.to),
-              );
-              if (edge) {
-                const moved = await client('PATCH', single(row.id), {
-                  body: stateChange(entity, invariant.ignoreWhen.field, edge.to),
-                });
-                c.equal(moved.status, 200, 'moving the row out of the occupying state');
-                const retry = await client('POST', path, {
-                  body: await sampler.body(entity, overrides),
-                });
-                c.equal(retry.status, 201, 'a row that no longer occupies the range must free it');
-              }
-            }
-          } else if (invariant.kind === 'transitions') {
-            const fresh = await sampler.ensure(entity.name);
-            c.equal(
-              fresh[invariant.field],
-              invariant.initial,
-              'a new row starts at the initial state',
-            );
-            const edge = invariant.allowed.find(
-              (candidate) => candidate.from === invariant.initial,
-            );
-            if (edge) {
-              const moved = await client('PATCH', single(fresh.id), {
-                body: stateChange(entity, invariant.field, edge.to),
-              });
-              c.equal(moved.status, 200, `allowed transition ${edge.from} -> ${edge.to}`);
-            }
-            // The refusal is probed on its own row: the allowed move above has already changed this one.
-            const probeRow = await sampler.ensure(entity.name);
-            const field = entity.fields.find((candidate) => candidate.name === invariant.field);
-            const values = field.values ?? [];
-            const direct = values.find(
-              (value) =>
-                value !== invariant.initial &&
-                !invariant.allowed.some(
-                  (candidate) => candidate.from === invariant.initial && candidate.to === value,
-                ),
-            );
-            if (direct !== undefined) {
-              const blocked = await client('PATCH', single(probeRow.id), {
-                body: stateChange(entity, invariant.field, direct),
-              });
-              expectEnvelope(c, blocked, 409, 'CONFLICT');
-              const read = await client('GET', single(probeRow.id));
-              c.equal(
-                read.json[invariant.field],
-                invariant.initial,
-                'refused transition must not change the row',
-              );
-            } else {
-              // Nothing is refused from the initial state: probe from the state the row has reached.
-              const reached = edge ? edge.to : undefined;
-              const later =
-                reached === undefined
-                  ? undefined
-                  : values.find(
-                      (value) =>
-                        value !== reached &&
-                        !invariant.allowed.some(
-                          (candidate) => candidate.from === reached && candidate.to === value,
-                        ),
-                    );
-              c.check(later !== undefined, 'spec has no refused transition to probe');
-              const blocked = await client('PATCH', single(fresh.id), {
-                body: stateChange(entity, invariant.field, later),
-              });
-              expectEnvelope(c, blocked, 409, 'CONFLICT');
-              const read = await client('GET', single(fresh.id));
-              c.equal(
-                read.json[invariant.field],
-                reached,
-                'refused transition must not change the row',
-              );
-            }
-          } else if (invariant.kind === 'required-when') {
-            const { field, when } = invariant;
-            const fresh = await sampler.ensure(entity.name, { [field]: null });
-            const way = statesTo(entity, when.field, when.values);
-            const move = (change) => client('PATCH', single(fresh.id), { body: change });
-            for (const value of way.slice(0, -1))
-              c.equal((await move(stateChange(entity, when.field, value))).status, 200, value);
-            const { [field]: given, ...without } = stateChange(entity, when.field, way.at(-1));
-            const bare = await move(without);
-            expectEnvelope(c, bare, 422, 'VALIDATION_FAILED');
-            if (
-              typeof given === 'string' &&
-              entity.fields.find(({ name }) => name === field).type === 'text'
-            )
-              for (const blank of ['', '   '])
-                expectEnvelope(
-                  c,
-                  await move({ ...without, [field]: blank }),
-                  422,
-                  'VALIDATION_FAILED',
-                );
-            c.check(typeof bare.json.error.fields?.[field] === 'string', `it must name ${field}`);
-            const before = await client('GET', single(fresh.id));
-            c.check(!when.values.includes(before.json[when.field]), 'a refused change was kept');
-            c.equal((await move({ ...without, [field]: given })).status, 200, `with ${field}`);
-            const emptied = await move({ [field]: null });
-            c.check([409, 422].includes(emptied.status), `emptying ${field}: ${emptied.status}`);
-            const after = await client('GET', single(fresh.id));
-            c.check(after.json[field] !== null, `${field} must still be filled in`);
-            // Without a fixed start, a new row could be added in that state directly.
-            const started = entity.invariants.some(
-              (rule) => rule.kind === 'transitions' && rule.field === when.field,
-            );
-            for (const value of started ? [] : when.values) {
-              const body = await sampler.body(entity, {
-                ...stateChange(entity, when.field, value),
-                [field]: null,
-              });
-              expectEnvelope(c, await client('POST', path, { body }), 422, 'VALIDATION_FAILED');
-              delete body[field];
-              expectEnvelope(c, await client('POST', path, { body }), 422, 'VALIDATION_FAILED');
-            }
-          } else if (invariant.kind === 'locked-when') {
-            const { when } = invariant;
-            const fresh = await sampler.ensure(entity.name);
-            for (const value of statesTo(entity, when.field, when.values)) {
-              const body = stateChange(entity, when.field, value);
-              const moved = await client('PATCH', single(fresh.id), { body });
-              c.equal(moved.status, 200, `moving to ${value}`);
-            }
-            const closed = (await client('GET', single(fresh.id))).json;
-            expectEnvelope(
-              c,
-              await client('PATCH', single(fresh.id), { body: {} }),
-              409,
-              'CONFLICT',
-            );
-            // Every other field in turn, optional ones too, each with a different sound value.
-            let index = 0;
-            for (const field of entity.fields) {
-              index += 1;
-              if (field.name === when.field) continue;
-              sampler.slot += 1;
-              const now = closed[field.name];
-              const value =
-                field.type === 'boolean'
-                  ? now !== true
-                  : field.type === 'enum'
-                    ? (field.values.find((option) => option !== now) ?? field.values[0])
-                    : await sampler.value(entity, field, sampler.slot, index);
-              const reply = await client('PATCH', single(fresh.id), {
-                body: { [field.name]: value },
-              });
-              expectEnvelope(c, reply, 409, 'CONFLICT');
-            }
-            // Leaving the state may not carry another change along.
-            const flow = entity.invariants.find(
-              (rule) => rule.kind === 'transitions' && rule.field === when.field,
-            );
-            const last = closed[when.field];
-            const out =
-              flow === undefined
-                ? entity.fields
-                    .find(({ name }) => name === when.field)
-                    .values.find((option) => !when.values.includes(option))
-                : flow.allowed.find(({ from }) => from === last)?.to;
-            const extra = Object.entries(await sampler.body(entity)).find(
-              ([name]) => name !== when.field,
-            );
-            if (out !== undefined && !when.values.includes(out) && extra !== undefined)
-              expectEnvelope(
-                c,
-                await client('PATCH', single(fresh.id), {
-                  body: { [when.field]: out, [extra[0]]: extra[1] },
-                }),
-                409,
-                'CONFLICT',
-              );
-            if (allows('delete'))
-              expectEnvelope(c, await client('DELETE', single(fresh.id)), 409, 'CONFLICT');
-            c.equal((await client('GET', single(fresh.id))).json, closed, 'the closed row');
-          } else if (invariant.kind === 'limit') {
-            const { scope, max, ignoreWhen } = invariant;
-            const first = await sampler.ensure(entity.name);
-            const same = Object.fromEntries(scope.map((name) => [name, first[name]]));
-            for (let count = 1; count < max; count += 1) await sampler.ensure(entity.name, same);
-            const add = async () =>
-              client('POST', path, { body: await sampler.body(entity, same) });
-            expectEnvelope(c, await add(), 409, 'CONFLICT');
-            // An optional scope field may be left out instead of sent as null.
-            const leftOut = await sampler.body(entity, same);
-            for (const name of scope) if (leftOut[name] === null) delete leftOut[name];
-            expectEnvelope(c, await client('POST', path, { body: leftOut }), 409, 'CONFLICT');
-            if (allows('update')) {
-              const apart = await sampler.ensure(entity.name);
-              const onto = await client('PATCH', single(apart.id), { body: same });
-              expectEnvelope(c, onto, 409, 'CONFLICT');
-            }
-            if (ignoreWhen && allows('update')) {
-              for (const value of statesTo(entity, ignoreWhen.field, ignoreWhen.values)) {
-                const body = stateChange(entity, ignoreWhen.field, value);
-                c.equal((await client('PATCH', single(first.id), { body })).status, 200, value);
-              }
-              const raced = await Promise.all([add(), add(), add()]);
-              const made = raced.filter(({ status }) => status === 201).length;
-              c.equal(made, 1, 'one place is free, so one of three at once may take it');
-            }
-          } else {
-            c.check(false, `unknown invariant kind ${invariant.kind}`);
-          }
-        },
-        [`${label}:create`],
+        (c, notes) => checkRule(toolsOf(c, notes), invariant),
+        ready,
       );
-    }
 
-    for (const field of entity.fields.filter((candidate) => candidate.type === 'reference')) {
-      const parentEntity = entities.find((candidate) => candidate.name === field.references);
+    for (const field of entity.fields.filter((candidate) => candidate.type === 'reference'))
       await step(
         `${label}:reference:${field.name}`,
+        (c, notes) => checkReference(toolsOf(c, notes), field),
+        ready,
+      );
+
+    if (creates || allows('delete'))
+      await step(
+        `${label}:delete`,
         async (c) => {
-          const dangling = await sampler.body(entity, { [field.name]: 999999 });
-          const refused = await client('POST', path, { body: dangling });
-          expectEnvelope(c, refused, 422, 'VALIDATION_FAILED');
-          c.check(
-            typeof refused.json.error.fields?.[field.name] === 'string',
-            `dangling ${field.name} must name the field`,
-          );
-          const child = await sampler.ensure(entity.name);
-          const parentPath = `/api/${parentEntity.plural}/${child[field.name]}`;
-          const del = await client('DELETE', parentPath);
-          if (field.onDelete === 'cascade') {
-            c.equal(del.status, 204, 'cascade delete of parent');
-            expectEnvelope(c, await client('GET', single(child.id)), 404, 'NOT_FOUND');
-            sampler.forget(parentEntity.name, child[field.name]);
-            sampler.forget(entity.name, child.id);
-          } else {
-            expectEnvelope(c, del, 409, 'CONFLICT');
-            c.equal(
-              (await client('GET', parentPath)).status,
-              200,
-              'restricted parent must survive',
-            );
+          if (!allows('delete')) {
+            // The plan does not allow it: the request must be refused and the row must stay.
+            const { row } = state();
+            const reply = await client('DELETE', single(row.id));
+            c.check([404, 405].includes(reply.status), `refusal of a delete (${reply.status})`);
+            const still = await look(client, entity, row.id);
+            c.check(still !== null, 'the row must survive an unplanned delete');
+            return;
           }
+          // A row something else points to may be kept, and a closed one is.
+          const pointedTo = ({ id: rowId }) =>
+            entities.some((child) =>
+              child.fields.some(
+                ({ name, references, onDelete }) =>
+                  references === label &&
+                  onDelete !== 'cascade' &&
+                  sampler.others(child).some((row) => row[name] === rowId),
+              ),
+            );
+          const row = [await subject(), ...sampler.others(entity)].find(
+            (one) => !pointedTo(one) && !isLocked(entity, one),
+          );
+          const target = row ?? (await sampler.ensure(label));
+          c.equal((await client('DELETE', single(target.id))).status, 204, 'delete status');
+          const gone = await look(client, entity, target.id);
+          if (gone !== undefined) c.equal(gone, null, 'deleted row must be gone');
+          const again = await client('DELETE', single(target.id));
+          refused(c, again, 404, 'deleting the same row again');
         },
-        [`${label}:create`],
+        [...ready, ...(creates || allows('update') ? [`${label}:update`] : [])],
+      );
+  }
+
+  // A race needs new rows that take their range at once.
+  for (const entity of entities.filter(({ operations }) => operations.includes('create')))
+    for (const rule of (entity.invariants ?? []).filter(({ kind }) => kind === 'no-overlap')) {
+      const field = rule.ignoreWhen?.field;
+      if (field !== undefined && !counts(rule, rowFrom(entity, {}))) continue;
+      await step(
+        `${entity.name}:race:${rule.id}`,
+        (c, notes) => overlapRace(toolsFor({ c, sampler, entity, notes }), rule),
+        [`${entity.name}:create`],
       );
     }
-
-    await step(
-      `${label}:delete`,
-      async (c) => {
-        const reply = await client('DELETE', single(state().row.id));
-        if (!entity.operations.includes('delete')) {
-          // The plan does not allow it: the request must be refused and the row must stay.
-          c.equal([404, 405].includes(reply.status), true, `refusal of a delete (${reply.status})`);
-          const still = await client('GET', single(state().row.id));
-          c.equal(still.status, 200, 'the row must survive an unplanned delete');
-          return;
-        }
-        c.equal(reply.status, 204, 'delete status');
-        c.equal(
-          (await client('GET', single(state().row.id))).status,
-          404,
-          'deleted row must be gone',
-        );
-        sampler.forget(name, state().row.id);
-      },
-      [`${label}:create`, `${label}:update`],
-    );
-  }
-
-  const withNoOverlap = entities.find((entity) =>
-    (entity.invariants ?? []).some((inv) => inv.kind === 'no-overlap'),
-  );
-  if (withNoOverlap) {
-    const inv = withNoOverlap.invariants.find((candidate) => candidate.kind === 'no-overlap');
-    await step(
-      `${withNoOverlap.name}:race:${inv.id}`,
-      async (c) => {
-        const parent = withNoOverlap.fields.find((field) => field.type === 'reference');
-        const room = parent ? await sampler.ensure(parent.references) : null;
-        const base1 = await sampler.body(
-          withNoOverlap,
-          parent && room ? { [parent.name]: room.id } : {},
-        );
-        const scoped = { [inv.start]: base1[inv.start], [inv.end]: base1[inv.end] };
-        for (const key of inv.scope) scoped[key] = base1[key];
-        const attempts = [0, 1, 2, 3].map(() => sampler.body(withNoOverlap, scoped));
-        const bodies = await Promise.all(attempts);
-        const replies = await Promise.all(
-          bodies.map((body) => client('POST', `/api/${withNoOverlap.plural}`, { body })),
-        );
-        const created = replies.filter((reply) => reply.status === 201).length;
-        const conflicts = replies.filter((reply) => reply.status === 409).length;
-        c.equal(created, 1, 'exactly one of the overlapping concurrent creates may succeed');
-        c.equal(conflicts, replies.length - 1, 'the others must be 409 CONFLICT');
-      },
-      [`${withNoOverlap.name}:create`],
-    );
-  }
 
   return sampler;
 };
@@ -977,16 +706,28 @@ export const runApiSteps = async ({
 /** The rows this run made, as the app returns them now, by entity. Taken before a restart. */
 export const snapshotRows = async ({ base, sampler, client = makeClient(base) }) => {
   const rows = new Map();
+  /** Rows that are gone although nothing deleted them, and entities no row can be kept of. */
+  rows.missing = new Map();
+  rows.none = new Map();
+  const entities = sampler.entities.filter(({ operations }) => operations.includes('create'));
   // One new row each, because the earlier checks may have deleted every row of an entity.
-  for (const entity of sampler.entities)
-    if (entity.operations.includes('create')) await sampler.ensure(entity.name);
+  for (const entity of entities)
+    try {
+      await sampler.ensure(entity.name);
+    } catch (error) {
+      if (error.uncovered !== true) throw error;
+      if (sampler.created(entity.name).length === 0) rows.none.set(entity.name, error.message);
+    }
   for (const entity of sampler.entities) {
     const kept = [];
-    for (const { id } of sampler.created.get(entity.name) ?? []) {
-      const reply = await client('GET', `/api/${entity.plural}/${id}`);
-      if (reply.status === 200) kept.push(reply.json);
+    const missing = [];
+    for (const { id } of sampler.created(entity.name)) {
+      const row = await look(client, entity, id);
+      if (row === null) missing.push(id);
+      else if (row !== undefined) kept.push(row);
     }
     rows.set(entity.name, kept);
+    rows.missing.set(entity.name, missing);
   }
   return rows;
 };
@@ -1010,11 +751,20 @@ export const checkPersistence = async ({
       run: async () => {
         const c = counter();
         const before = rows.get(entity.name) ?? [];
+        const missing = rows.missing?.get(entity.name) ?? [];
+        c.check(
+          missing.length === 0,
+          `${entity.name} ${missing.join(', ')} was created, never deleted, and gone before the restart`,
+        );
+        if (!['read', 'list'].some((operation) => entity.operations.includes(operation)))
+          uncovered(`the plan gives no way to read a ${entity.name} again`);
+        const none = rows.none?.get(entity.name);
+        if (before.length === 0 && none !== undefined) uncovered(none);
         c.check(before.length > 0, 'no row was left to look for, so nothing was shown');
         for (const row of before) {
-          const reply = await client('GET', `/api/${entity.plural}/${row.id}`);
-          c.equal(reply.status, 200, `${entity.name} ${row.id} after restart`);
-          c.equal(reply.json, row, `${entity.name} ${row.id} after restart`);
+          const now = await look(client, entity, row.id);
+          c.check(now !== null, `${entity.name} ${row.id} is gone after the restart`);
+          c.equal(now, row, `${entity.name} ${row.id} after restart`);
         }
         return { ok: true, detail: `${before.length} rows read again` };
       },

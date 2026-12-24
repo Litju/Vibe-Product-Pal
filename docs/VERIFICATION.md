@@ -89,11 +89,44 @@ kind the table does not know counts as unproved. The verdict records the source 
 fingerprints, the runtime image and a hash of the evaluator's own files.
 
 `--postgres` repeats the API and restart checks against a disposable `postgres:18.7-alpine` that
-only the app can reach, including four concurrent overlapping bookings that must give exactly
-one `201` and three `409`.
+only the app can reach. For every no-overlap rule, six rounds of four different ranges that overlap
+each other are sent at once, and each round must give exactly one `201` and three `409`. A few
+requests before each round open the app's connections, because rows sent while these open are saved
+one after the other and show no race.
 
 Everything a run creates carries its label and is removed at the end, also after an error or an
 interruption. The step `cleanup` fails if anything is left.
+
+## What the API checks try
+
+`packages/application/src/acceptance/api-checks.mjs` and `rule-checks.mjs` judge the app from the
+data model alone. `samples.mjs` works out the values: it keeps ordered fields in order whatever
+their type and place, finds values that no known row has, and starts each row in its first state.
+
+- **Rows:** a row with only what is required and one with every field. Pages are judged by how many
+  rows they have, because the plan leaves the order open. A filter is tried with every value of an enum.
+- **Changes:** two changes that leave out each other's fields. What is not sent must stay.
+- **Validation:** for every field, on create and on update: `null` and blank text where a value is
+  needed, the wrong type, an option that does not exist, a day that does not exist, and values past
+  a limit. A NUL character must be refused with `422` or kept as it is.
+- **Unique values:** adding a taken value, changing a row to one, and rows that differ in one field only.
+- **No overlap:** ranges over the start, over the end, inside, around and the same are refused.
+  Ranges that touch, or that have another scope, are accepted. A range that is empty or ends before
+  it starts is `422`, also without an `ordered` rule. Changes are tried the same way.
+- **States:** a new row in every other state, and from every state that can be reached every step the
+  plan does not allow, and every one it does.
+- **Empty scope fields:** an optional field that is left out, `null`, empty or blank counts as one
+  value in `no-overlap`, `limit` and `unique-together`. An app may refuse blank text with `422` instead.
+- **Restart:** every row that was created and not deleted has to be there, before the restart and after it.
+
+An entity is judged by the operations it has. Where nobody can add rows, the ones that are there are
+used. A probe the plan leaves no way for is named in the receipt. A step for which there is none at
+all is `not-run`, so its requirement is not covered: for example a rule about rows nobody can add, or
+an order that the limits of the fields already keep.
+
+`packages/application/tests/api-checks.test.ts` tries this on a small reference app
+(`reference-app.ts`) that keeps the HTTP contract for any data model. With each named defect the
+right requirement must fail. Without one, 34 plans and several habits the contract allows must pass.
 
 ## Sign-in, roles and tenants
 
@@ -130,7 +163,10 @@ node scripts/qualify/mutation-controls.mjs --repo <folder> --spec <spec.json>   
 The specification is the `implementation` part of the export's `.vpp/product.json`. The list
 includes an app that prints perfect test results for behaviour it does not have, a screen that
 shows another screen's content, a link that leads elsewhere, a page that calls another port on
-the computer, and a build that rewrites the source.
+the computer, and a build that rewrites the source. `lendwell-rules.json`, `moveplan-generated.json`
+and `claimwell-auth.json` belong to the other applications of `scripts/lifecycle`.
+`packages/application/tests/mutation-lists.test.ts` checks that every defect still applies once to
+what the generator writes.
 
 ## Test layout and time
 
@@ -178,6 +214,8 @@ in the same run makes it FAILED.
 - A form predicate is proved only when some screen has a form for that entity.
 - The qualifier's sample values are simple. An invariant that only fails for
   unusual data can pass.
+- What the plan leaves no way to try is not proved. A receipt that passed names the probes it had
+  to leave out.
 - Containers share the kernel of the engine's Linux machine. A kernel flaw is not covered.
 - Volumes have no size limit, so an app can still fill the engine's disk during a run.
 

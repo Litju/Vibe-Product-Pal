@@ -23,26 +23,36 @@ export class FormEntries {
     this.sampler.slot = FIRST_SLOT;
   }
 
-  /** Every required field, and optional text that no rule is about. */
+  /** Every required field, optional ones a rule compares rows by, and text that no rule is about. */
   async entriesFor(entity) {
-    this.sampler.slot += 1;
-    const { slot } = this.sampler;
     const ruled = JSON.stringify(entity.invariants);
-    const entries = [];
-    for (const [index, field] of entity.fields.entries()) {
-      if (field.type === 'boolean') continue;
-      if (!field.required && (field.type !== 'text' || ruled.includes(`"${field.name}"`))) continue;
-      const value = await this.sampler.value(entity, field, slot, index + 1);
-      entries.push({
+    // A rule compares the new row with those that are there.
+    if (entity.invariants.length > 0 || entity.fields.some(({ unique }) => unique))
+      await this.sampler.learn(entity);
+    const body = await this.sampler.body(
+      entity,
+      // A checkbox is left as the form shows it.
+      Object.fromEntries(
+        entity.fields
+          .filter(({ type }) => type === 'boolean')
+          .map(({ name, defaultValue }) => [name, defaultValue ?? false]),
+      ),
+      {
+        fill: entity.fields
+          .filter(({ name, type }) => type === 'text' && !ruled.includes(`"${name}"`))
+          .map(({ name }) => name),
+      },
+    );
+    return entity.fields
+      .filter(({ name, type }) => type !== 'boolean' && name in body)
+      .map((field) => ({
         name: field.name,
         label: field.label,
         required: field.required,
         choose: field.type === 'enum' || field.type === 'reference',
-        value: typed(field, value),
-        holds: (stored) => sameValue(field, value, stored),
-      });
-    }
-    return entries;
+        value: typed(field, body[field.name]),
+        holds: (stored) => sameValue(field, body[field.name], stored),
+      }));
   }
 
   /** The newest rows, or null when the app does not list them. */

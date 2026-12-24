@@ -115,7 +115,9 @@ const shelfApp = (options: { readonly acceptsDuplicates?: boolean } = {}) => {
       if (id === undefined && request.method === 'GET') {
         const limit = Number(url.searchParams.get('limit') ?? 50);
         if (limit > 200) return refuse(422, 'VALIDATION_FAILED');
-        return send(200, { items: [...rows.values()].slice(0, limit), total: rows.size });
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const items = [...rows.values()].slice(offset, offset + limit);
+        return send(200, { items, total: rows.size });
       }
       const row = rows.get(Number(id));
       if (id !== undefined && row === undefined) return refuse(404, 'NOT_FOUND');
@@ -131,7 +133,8 @@ const shelfApp = (options: { readonly acceptsDuplicates?: boolean } = {}) => {
         return refuse(400, 'MALFORMED_REQUEST');
       }
       const { name } = body;
-      if (typeof name !== 'string' || name.length > 40 || Object.keys(body).length > 1)
+      const written = typeof name === 'string' && /^[^\0]*[^\0\s][^\0]*$/u.test(name);
+      if (!written || name.length > 40 || Object.keys(body).length > 1)
         return refuse(422, 'VALIDATION_FAILED', 'name');
       const taken = [...rows.values()].some((other) => other !== row && other.name === name);
       if (taken && options.acceptsDuplicates !== true) return refuse(409, 'CONFLICT');
