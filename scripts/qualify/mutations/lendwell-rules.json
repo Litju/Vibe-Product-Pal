@@ -71,5 +71,13 @@
     "replacement": "",
     "note": "leaving the branch out avoids the limit",
     "breaks": "invariant:loan.two_at_most"
+  },
+  {
+    "name": "limit-ignores-the-branch",
+    "file": "server/routes/loans.ts",
+    "from": "      merged.branch === null ? isNull(loansTable.branch) : eq(loansTable.branch, merged.branch),\n",
+    "replacement": "",
+    "note": "two tools from one branch use up every branch",
+    "breaks": "invariant:loan.two_at_most"
   }
 ]
