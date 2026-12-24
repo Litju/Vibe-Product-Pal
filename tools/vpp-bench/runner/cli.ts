@@ -18,7 +18,14 @@ import {
   sealHoldout,
 } from './holdout.ts';
 import { boxProblems, judgeRoomly } from './proof.ts';
-import { type Matrix, type MatrixRow, missingControls, runMatrix } from './matrix.ts';
+import {
+  inShard,
+  type Matrix,
+  type MatrixRow,
+  mergeMatrices,
+  missingControls,
+  runMatrix,
+} from './matrix.ts';
 import { registry, registryProblems, writeRegistry } from './registry.ts';
 import { replay, type TrialRecord } from './record.ts';
 import { compare, requireFrozen, report } from './score.ts';
@@ -33,6 +40,7 @@ const { positionals, values } = parseArgs({
     hermetic: { type: 'boolean', default: false },
     resume: { type: 'boolean', default: false },
     tasks: { type: 'string' },
+    shard: { type: 'string' },
     containers: { type: 'string', default: '4' },
     out: { type: 'string' },
     plan: { type: 'string' },
@@ -108,6 +116,7 @@ const runControls = async (corpus: Corpus, only?: string): Promise<Matrix> => {
     journal: join(BENCH, 'runs', 'controls.jsonl'),
     resume: values.resume,
     only: (task) => pattern === undefined || pattern.test(task.id),
+    shard: inShard(values.shard),
   });
   // An engine under load can refuse to remove a container. Its trial was invalid and was repeated.
   const swept = await removeLeftovers();
@@ -277,6 +286,8 @@ const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
   images                         build the two container images
   matrix [--tasks <pattern>]     run controls and show them; --out writes them.
                                  --containers <n>: at most so many at once (4)
+                                 --shard 3/8: only this part of them
+  matrix-merge <folder>          put the parts of one run together and store them
   qualify [--hermetic]           everything above, tests, and all controls.
                                  --resume: go on after an interruption
   list                           the tasks, by suite and split
@@ -335,6 +346,20 @@ const main = async (): Promise<boolean> => {
       if (values.out !== undefined)
         writeFileSync(resolve(values.out), `${JSON.stringify(matrix, null, 1)}\n`);
       return matrix.rows.every(({ ok }) => ok);
+    }
+    case 'matrix-merge': {
+      const folder = resolve(args[0] ?? '');
+      const parts = readdirSync(folder, { recursive: true, encoding: 'utf8' })
+        .filter((name) => name.endsWith('.json'))
+        .sort()
+        .map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')) as Matrix);
+      const matrix = mergeMatrices(parts);
+      const corpus = publicCorpus();
+      for (const line of summary(matrix, corpus)) say(line);
+      writeFileSync(MATRIX, `${JSON.stringify(matrix, null, 1)}\n`);
+      const problems = storedMatrix();
+      for (const problem of problems.slice(0, 40)) say(problem);
+      return problems.length === 0;
     }
     case 'qualify': {
       const passed = await qualify();

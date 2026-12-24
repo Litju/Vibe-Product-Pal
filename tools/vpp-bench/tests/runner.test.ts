@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { inShard, type Matrix, type MatrixRow, mergeMatrices } from '../runner/matrix.ts';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -1022,5 +1023,46 @@ describe('the protected tasks', () => {
     );
     expect(loadHoldout(folder)).toMatchObject({ state: 'changed' });
     expect(sha256(stable({ b: 1, a: undefined }))).toBe(sha256(stable({ b: 1 })));
+  });
+});
+
+describe('the parts of a control run', () => {
+  const row = (task: string, control: string): MatrixRow => ({
+    task,
+    control,
+    kind: 'defect',
+    expected: 'FAIL',
+    outcome: 'FAIL',
+    notMet: [],
+    files: '',
+    ok: true,
+  });
+  const part = (rows: MatrixRow[], more: Partial<Matrix> = {}): Matrix => ({
+    schema: 'vppbench.matrix.v1',
+    evaluator: 'e',
+    images: { box: '1' },
+    tasks: { A: '1', B: '2' },
+    rows,
+    ...more,
+  });
+  it('are all of it, each control once', () => {
+    const all = Array.from({ length: 23 }, (_, index) => index);
+    const dealt = [1, 2, 3, 4].flatMap((shard) => all.filter(inShard(`${shard}/4`)));
+    expect(dealt.sort((left, right) => left - right)).toEqual(all);
+    for (const wrong of ['0/4', '5/4', '3', 'a/b']) expect(() => inShard(wrong)).toThrow('--shard');
+  });
+  it('are put together only when they are parts of the same run', () => {
+    const merged = mergeMatrices([part([row('B', 'x')]), part([row('A', 'y'), row('A', 'x')])]);
+    expect(merged.rows.map(({ task, control }) => `${task} ${control}`)).toEqual([
+      'A x',
+      'A y',
+      'B x',
+    ]);
+    expect(() => mergeMatrices([part([row('A', 'x')]), part([row('A', 'x')])])).toThrow(
+      'more than',
+    );
+    for (const other of [{ evaluator: 'f' }, { images: { box: '2' } }, { tasks: { A: '1' } }])
+      expect(() => mergeMatrices([part([]), part([], other)])).toThrow('different');
+    expect(() => mergeMatrices([])).toThrow('no part');
   });
 });

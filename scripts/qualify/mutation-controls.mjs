@@ -4,7 +4,7 @@
  * sees each of them and does not reject the original.
  *
  *   node scripts/qualify/mutation-controls.mjs --repo <export> --spec <spec.json>
- *        --mutations <defects.json> [--only <name,name>] [--json out.json] [--keep <folder>]
+ *        --mutations <defects.json> [--only <name,name>] [--shard 3/8] [--json out.json] [--keep <folder>]
  *
  * Every mutant is judged by the qualifier alone, so its code runs only in containers. A defect
  * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". Each names
@@ -89,10 +89,14 @@ const main = async () => {
   const vague = defects.filter(({ breaks }) => typeof breaks !== 'string');
   if (vague.length > 0)
     throw new Error(`these defects do not say what they break: ${vague.map(({ name }) => name)}`);
+  const [, part, parts] = /^(\d+)[/](\d+)$/u.exec(option('--shard') ?? '1/1') ?? [];
+  if (!(Number(part) >= 1 && Number(part) <= Number(parts)))
+    throw new Error('--shard takes a part and the number of parts, such as 3/8');
+  const mine = defects.filter((_, index) => index % Number(parts) === Number(part) - 1);
   const work = await mkdtemp(join(tmpdir(), 'vpp-mutants-'));
   const rows = [];
   try {
-    for (const mutation of [null, ...defects]) {
+    for (const mutation of [null, ...mine]) {
       const name = mutation?.name ?? 'baseline';
       if (only && !only.includes(name)) continue;
       const folder = join(work, name);
