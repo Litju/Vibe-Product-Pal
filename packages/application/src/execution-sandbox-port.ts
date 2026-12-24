@@ -123,7 +123,10 @@ export interface RunningApp {
   readonly sandboxId: string;
   readonly sessionId: string;
   readonly url: string;
-  /** The exact source it was started from, prepared changes included. */
+  /**
+   * The exact source it serves, prepared changes included. A built app keeps the source it was
+   * started from. A development server follows every edit; during one this matches no source.
+   */
   readonly sourceFingerprint: string;
   readonly startedAt: string;
 }
@@ -151,6 +154,8 @@ export interface ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
+    /** When the person asked, in milliseconds. A stop that came later wins over this start. */
+    readonly askedAt?: number;
   }): Promise<{
     readonly status: string;
     readonly url?: string;
@@ -165,13 +170,19 @@ export interface ExecutionSandboxPort {
     readonly canonicalRevision: number;
     readonly workspaceFingerprint: string;
   }): Promise<AcceptanceTarget | null>;
-  /** The apps this project is running, newest last. Never opens a sandbox. */
+  /**
+   * The apps this project is running, newest last. Never opens a sandbox, and throws when it
+   * cannot be known: an empty list means that none runs.
+   */
   runningApps(projectId: string): Promise<readonly RunningApp[]>;
   /**
    * Stops every app this project is running and answers how many. Needs no revision, opens no
-   * sandbox, keeps prepared changes, and throws when an app could not be stopped.
+   * sandbox, keeps prepared changes, and throws when an app could not be stopped. A start that
+   * is under way is given up at once.
    */
   stopApps(projectId: string): Promise<number>;
+  /** Optional: whether the app `runningApps` no longer lists ended by itself. */
+  appCrashed?(projectId: string): Promise<boolean>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;
@@ -204,8 +215,13 @@ export interface ExecutionSandboxPort {
     readonly workspaceFingerprint: string;
     readonly files: readonly CanonicalSourceFile[];
   }): Promise<CleanroomQualificationResult>;
+  /** Ends every sandbox of the project, and throws when something of it still runs. */
   stopPrototypeSession(projectId: string): Promise<void>;
   destroy(handle: SandboxHandle): Promise<void>;
+  /** Optional: removes what a server that ended without cleaning up left on this computer. */
+  reapAbandoned?(): Promise<void>;
+  /** Optional: ends everything this process opened, because it is about to end itself. */
+  close?(): Promise<void>;
 }
 
 export const normalizeSandboxPath = (value: string): string => {

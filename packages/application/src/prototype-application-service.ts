@@ -52,6 +52,7 @@ import {
   RunningAppService,
   type AppObservation,
   type ObserveRunningAppCommand,
+  type RunningAppFailure,
   type RunningAppResult,
   type RunningAppStatus,
 } from './running-app-service';
@@ -483,8 +484,8 @@ export class PrototypeApplicationService {
     { readonly source: string; readonly results: Map<CheckTask, SandboxTaskResult> }
   >();
 
-  /** Starts that have not finished yet. A stop waits for them, so it always has the last word. */
-  private readonly starting = new Map<string, Set<Promise<unknown>>>();
+  /** Starts that have not finished yet. A stop gives them up, so it always has the last word. */
+  private readonly starting = new Map<string, Set<AppStart>>();
   private readonly running: RunningAppService;
 
   public constructor(
@@ -502,8 +503,41 @@ export class PrototypeApplicationService {
   public async stopRunningApps(
     projectId: string,
   ): Promise<RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>> {
-    await Promise.allSettled(this.starting.get(projectId) ?? []);
-    return this.running.stop(projectId);
+    const starts = [...(this.starting.get(projectId) ?? [])];
+    for (const start of starts) start.stopped = true;
+    const first = await this.running.stop(projectId);
+    // One that had not reached the sandbox yet refuses by itself. The others may have finished
+    // while the first stop was under way, so what they left is stopped as well.
+    const launched = starts.filter(({ launched }) => launched);
+    if (!first.success || launched.length === 0) return first;
+    await Promise.allSettled(launched.map(({ ended }) => ended));
+    const second = await this.running.stop(projectId);
+    return second.success
+      ? {
+          success: true,
+          data: { status: 'stopped', stopped: first.data.stopped + second.data.stopped },
+        }
+      : second;
+  }
+
+  /** Stops the app and ends every sandbox of a project that is about to be deleted. */
+  public async removeSandboxes(
+    projectId: string,
+  ): Promise<{ readonly success: true } | RunningAppFailure> {
+    const stopped = await this.stopRunningApps(projectId);
+    if (!stopped.success) return stopped;
+    try {
+      await this.execution.stopPrototypeSession(projectId);
+      return { success: true };
+    } catch (caught) {
+      return {
+        success: false,
+        error: {
+          code: 'SANDBOX_UNAVAILABLE',
+          message: caught instanceof Error ? caught.message : 'The sandbox did not end.',
+        },
+      };
+    }
   }
 
   public runningApp(
@@ -940,21 +974,22 @@ export class PrototypeApplicationService {
     input: PrototypeCommandContext,
     action: 'start' | 'restart',
   ): Promise<PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>> {
-    const start = this.withWorkspace(input, async (workspace) =>
-      this.success(
+    const askedAt = Date.now();
+    const start: AppStart = { stopped: false, launched: false, ended: Promise.resolve() };
+    const work = this.withWorkspace(input, async (workspace) => {
+      if (start.stopped)
+        return failure('CONFLICT', 'The app was stopped before it started. Start it again.');
+      start.launched = true;
+      return this.success(
         workspace,
-        await this.execution.preview({
-          sandbox: workspace.sandbox,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          action,
-        }),
-      ),
-    );
+        await this.execution.preview({ ...bindingOf(workspace), action, askedAt }),
+      );
+    });
+    start.ended = work;
     const waiting = this.starting.get(input.projectId) ?? new Set();
     this.starting.set(input.projectId, waiting.add(start));
     try {
-      return await start;
+      return await work;
     } finally {
       waiting.delete(start);
       if (waiting.size === 0) this.starting.delete(input.projectId);
@@ -1430,6 +1465,13 @@ export class PrototypeApplicationService {
       if (this.projectLocks.get(projectId) === current) this.projectLocks.delete(projectId);
     }
   }
+}
+
+interface AppStart {
+  stopped: boolean;
+  /** Whether the sandbox was asked. Until then nothing can be running. */
+  launched: boolean;
+  ended: Promise<unknown>;
 }
 
 interface CanonicalWorkspace extends Omit<PrototypeWorkspaceView, 'sandboxSessionId'> {

@@ -14,6 +14,7 @@ import {
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
 } from '../src';
+import { holdOwnerLock } from '../src/owner-lock';
 import { readinessProbeScript, waitForHttpReady } from '../src/preview-profile';
 
 /**
@@ -42,6 +43,8 @@ class FakeRuntime implements ContainerRuntime {
 const engineAnswers = (args: readonly string[]): Partial<ContainerRuntimeResult> | undefined => {
   if (args[0] === 'version') return { stdout: 'linux\n' };
   if (args[0] === 'image') return { stdout: 'sha256:abc\n' };
+  if (args[0] === 'run' && args.some((arg) => /^vpp-sbx-\w+-network-/u.test(arg)))
+    return { stdout: '{"egressBlocked":true,"hostBlocked":true}\n' };
   if (args.some((arg) => arg.includes('-containment-')))
     return { stdout: '{"uid":1000,"rootReadonly":true,"egressBlocked":true}\n' };
   if (args.includes('--read-only') && args.some((arg) => arg.endsWith(':/workspace:ro')))
@@ -265,6 +268,37 @@ describe('containment self-check (probe)', () => {
     }
   });
 
+  it('measures the network an app gets, and fails when this computer answers on it', async () => {
+    const probeWith = async (
+      answer: Partial<ContainerRuntimeResult>,
+      on: (args: readonly string[]) => boolean,
+    ) => {
+      const runtime = new FakeRuntime((args) => (on(args) ? answer : engineAnswers(args)));
+      return { runtime, probe: await new ContainerExecutionSandboxPort(runtime).probe() };
+    };
+    const joined = (args: readonly string[]) =>
+      args[0] === 'run' && args.some((arg) => /^vpp-sbx-\w+-network-/u.test(arg));
+    const open = await probeWith(
+      { stdout: '{"egressBlocked":true,"hostBlocked":false}\n' },
+      joined,
+    );
+    expect(open.probe).toMatchObject({ ok: false });
+    expect(open.probe.detail).toMatch(/hostBlocked=false/u);
+    const created = open.runtime.calls.find(
+      ([command, action]) => command === 'network' && action === 'create',
+    )!;
+    expect(created).toContain('--internal');
+    expect(created).toContain('com.docker.network.bridge.gateway_mode_ipv4=isolated');
+    expect(open.runtime.calls).toContainEqual(['network', 'rm', created.at(-1)]);
+
+    const old = await probeWith(
+      { exitCode: 1, stderr: 'unknown gateway mode' },
+      ([command, action]) => command === 'network' && action === 'create',
+    );
+    expect(old.probe).toMatchObject({ ok: false });
+    expect(old.probe.detail).toMatch(/Docker 28/u);
+  });
+
   it('says what to do when the engine is down or the image was never prepared', async () => {
     const down = await new ContainerExecutionSandboxPort(
       new FakeRuntime(() => ({ exitCode: 1, stderr: 'cannot connect' })),
@@ -347,6 +381,35 @@ describe('orphan reaping', () => {
     expect(runtime.calls).toContainEqual(['rm', '-f', 'deadc1']);
     expect(runtime.calls).toContainEqual(['volume', 'rm', '-f', 'vpp-sbx-aaaaaaaa-x-work-1']);
     expect(runtime.calls.some((args) => args.includes('livec1'))).toBe(false);
+  });
+
+  it('is not fooled by a process number that another program has now', async () => {
+    const label = (instance: string, lock: string) =>
+      `com.vibeproductpal.owner=vpp-sandbox,com.vibeproductpal.instance=${instance},com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerlock=${lock}`;
+    const unique = `t${process.pid}`;
+    expect(await holdOwnerLock(`${unique}held`)).toBe(true);
+    const runtime = new FakeRuntime((args) =>
+      args[0] === 'ps'
+        ? {
+            stdout: [
+              `held|${label(`${unique}held`, process.platform)}`,
+              `reused|${label(`${unique}gone`, process.platform)}`,
+              `elsewhere|${label(`${unique}wsl`, 'another-system')}`,
+            ].join('\n'),
+          }
+        : undefined,
+    );
+    expect(await new ContainerExecutionSandboxPort(runtime).reapAbandonedResources()).toBe(1);
+    expect(runtime.calls.filter(([command]) => command === 'rm')).toEqual([['rm', '-f', 'reused']]);
+  });
+
+  it('labels what it creates with the lock it holds', async () => {
+    const runtime = new FakeRuntime(engineAnswers);
+    await syncedPort(runtime);
+    const volume = runtime.calls.find(
+      ([kind, action]) => kind === 'volume' && action === 'create',
+    )!;
+    expect(volume).toContain(`com.vibeproductpal.ownerlock=${process.platform}`);
   });
 });
 

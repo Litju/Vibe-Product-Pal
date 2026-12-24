@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RemoteSandboxFactory } from '@vibeproductpal/infrastructure';
 import { LocalFileProjectRepository } from '@vibeproductpal/infrastructure/local-file-project-repository';
 import { canonicalProjectFingerprint } from '@vibeproductpal/application';
 import { createProject } from '@vibeproductpal/domain';
@@ -13,6 +14,17 @@ import {
   createDesktopServerPlatform,
   DESKTOP_PRINCIPAL_SUBJECT,
 } from '../src/server/platform/desktop-server-platform';
+
+import { createWebServerPlatform } from '../src/server/platform/web-server-platform';
+import { resetServerPlatform, serverPlatform } from '../src/server/platform';
+import { prototypeApplicationServiceForRequest } from '../src/server/services';
+
+const create = vi.hoisted(() =>
+  vi.fn(async (_input: unknown) => {
+    throw new Error('no request is made');
+  }),
+);
+vi.mock('@vercel/sandbox', () => ({ Sandbox: { create } }));
 
 const directories: string[] = [];
 
@@ -50,6 +62,56 @@ describe('server platform selection', () => {
     expect(configuredServerPlatformId(environment({ VPP_SERVER_PLATFORM: 'anything-else' }))).toBe(
       'web',
     );
+  });
+});
+
+describe('the browser of the hosted web version', () => {
+  const remote: RemoteSandboxFactory = {
+    create: async () => {
+      throw new Error('This test opens no sandbox.');
+    },
+    running: async () => [],
+  };
+  const availability = (
+    values: Readonly<Record<string, string>>,
+    factory: RemoteSandboxFactory | null = remote,
+  ) =>
+    createWebServerPlatform(environment({ NODE_ENV: 'production', ...values }))
+      .appBrowser(factory)
+      .availability();
+
+  it('is a viewer sandbox once its image is named, and otherwise says that there is none', async () => {
+    const none = { available: false, reason: expect.stringMatching(/servers without a browser/u) };
+    expect(await availability({})).toEqual(none);
+    expect(await availability({ VPP_APP_VIEWER_SNAPSHOT_ID: ' ' })).toEqual(none);
+    expect(await availability({ VPP_APP_VIEWER_SNAPSHOT_ID: 'snap_1' }, null)).toEqual(none);
+    expect(await availability({ VPP_APP_VIEWER_SNAPSHOT_ID: 'snap_1' })).toEqual({
+      available: true,
+      browser: 'remote-viewer',
+    });
+  });
+
+  it('opens the viewer with the token of the request', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('VERCEL_TEAM_ID', 'team');
+    vi.stubEnv('VERCEL_PROJECT_ID', 'project');
+    resetServerPlatform();
+    const appBrowser = vi.spyOn(serverPlatform(), 'appBrowser');
+    prototypeApplicationServiceForRequest('request-token');
+    const factory = appBrowser.mock.calls[0]![0]!;
+    const asked = { name: 'v', timeoutMs: 1, ports: [], vcpus: 1, tags: {} };
+    await expect(
+      factory.create({ ...asked, networkPolicy: 'deny-all', snapshotId: 'snap_1' }),
+    ).rejects.toThrow('no request is made');
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token: 'request-token',
+        source: { type: 'snapshot', snapshotId: 'snap_1' },
+        networkPolicy: 'deny-all',
+      }),
+    );
+    vi.unstubAllEnvs();
+    resetServerPlatform();
   });
 });
 

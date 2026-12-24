@@ -48,6 +48,53 @@ describe('stopping a running app', () => {
     expect(sandbox.apps).toEqual([]);
   });
 
+  it('gives up a start that waits behind other work, without waiting for that work', async () => {
+    const { service, sandbox } = await createFixture();
+    let finishChecks!: () => void;
+    const checking = new Promise<void>((resolve) => (finishChecks = resolve));
+    const executeTask = sandbox.executeTask.bind(sandbox);
+    sandbox.executeTask = async (input) => {
+      await checking;
+      return executeTask(input);
+    };
+    const checks = service.executePrototype({ ...context('check'), task: { task: 'typecheck' } });
+    const starting = service.previewPrototype({ ...context('queued'), action: 'start' });
+    expect(await service.stopRunningApps(projectId)).toMatchObject({ success: true });
+    finishChecks();
+    await checks;
+    expect(await starting).toMatchObject({ success: false, error: { code: 'CONFLICT' } });
+    expect(sandbox.calls).not.toContain('preview:start');
+    expect(await service.previewPrototype({ ...context('again'), action: 'start' })).toMatchObject({
+      success: true,
+    });
+  });
+
+  it('answers unknown, not stopped, when the sandbox does not say', async () => {
+    const { service, sandbox } = await createFixture();
+    sandbox.runningApps = async () => {
+      throw new Error('The sandbox service did not answer.');
+    };
+    expect(await service.runningApp(projectId)).toEqual({
+      success: true,
+      data: { status: 'unknown', reason: 'The sandbox service did not answer.' },
+    });
+  });
+
+  it('ends the sandboxes of a project only once its app has stopped', async () => {
+    const { service, sandbox } = await createFixture();
+    const ended: string[] = [];
+    sandbox.stopPrototypeSession = async () => void ended.push('session');
+    const stopApps = sandbox.stopApps.bind(sandbox);
+    sandbox.stopApps = async () => {
+      throw new Error('The app is still running.');
+    };
+    expect(await service.removeSandboxes(projectId)).toMatchObject({ success: false });
+    expect(ended).toEqual([]);
+    sandbox.stopApps = stopApps;
+    expect(await service.removeSandboxes(projectId)).toEqual({ success: true });
+    expect(ended).toEqual(['session']);
+  });
+
   it('reports an app that would not stop instead of calling it stopped', async () => {
     const { service, sandbox } = await createFixture();
     sandbox.stopApps = async () => {

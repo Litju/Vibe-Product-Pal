@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET as listProjects, POST as createProject } from '../app/api/projects/route';
 import {
@@ -6,6 +6,7 @@ import {
   PATCH as changeProject,
 } from '../app/api/projects/[projectId]/route';
 import { POST as postBrainstorm } from '../app/api/projects/[projectId]/commands/brainstorm/route';
+import { serverPlatform } from '../src/server/platform';
 import { resetWebDevelopmentState } from '../src/server/services';
 
 /**
@@ -149,5 +150,40 @@ describe('projects directory routes', () => {
       params(projectId),
     );
     expect(refused.status).toBe(400);
+  });
+
+  describe('deleting a project whose app runs', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('stops the app and ends its sandboxes first, and keeps the project when that fails', async () => {
+      const projectId = await newProject();
+      const sandbox = serverPlatform().executionSandbox!();
+      const order: string[] = [];
+      const stop = vi.spyOn(sandbox, 'stopApps').mockImplementation(async () => {
+        throw new Error('The app container is still running.');
+      });
+      vi.spyOn(sandbox, 'stopPrototypeSession').mockImplementation(async (id) => {
+        order.push(`ended ${id === projectId}`);
+      });
+      const refused = await deleteProject(
+        request(`/api/projects/${projectId}`, 'DELETE'),
+        params(projectId),
+      );
+      expect(refused.status).toBe(503);
+      expect((await refused.json()).error.message).toMatch(/not deleted.*still running/u);
+      expect((await entries()).map((entry) => entry.projectId)).toContain(projectId);
+
+      stop.mockImplementation(async () => {
+        order.push('stopped');
+        return 1;
+      });
+      const deleted = await deleteProject(
+        request(`/api/projects/${projectId}`, 'DELETE'),
+        params(projectId),
+      );
+      expect(deleted.status).toBe(200);
+      expect(order).toEqual(['stopped', 'ended true']);
+      expect((await entries()).map((entry) => entry.projectId)).not.toContain(projectId);
+    });
   });
 });

@@ -132,7 +132,10 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
-/** `ended` is an app that was running and no longer is, without anyone pressing Stop. */
+/**
+ * `ended` is an app that was running and no longer is, without anyone pressing Stop. `unknown`
+ * is when the server cannot say whether one runs, so stopping it is still offered.
+ */
 export type AppPreviewStatus =
   | 'idle'
   | 'preparing'
@@ -140,6 +143,7 @@ export type AppPreviewStatus =
   | 'running'
   | 'stopping'
   | 'failed'
+  | 'unknown'
   | 'ended';
 
 /** The running app, as the server reported it. `outOfDate` once the source changed under it. */

@@ -1,7 +1,7 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pruneRuntimeState } from './runtime-state.mjs';
+import { pruneRuntimeState, RUN_IN_USE_MS } from './runtime-state.mjs';
 
 // Eve keeps what it remembers of conversations under the folder it is started in, whatever
 // its environment says. A desktop names one in the person's data directory. Up to 1.1.0 that
@@ -11,7 +11,13 @@ const named = process.env.VPP_RUNTIME_DIRECTORY?.trim() ?? '';
 if (named !== '' && isAbsolute(named)) {
   await mkdir(named, { recursive: true });
   process.chdir(named);
-  await pruneRuntimeState(join(named, '.eve', '.workflow-data')).catch(() => undefined);
+  const conversations = join(named, '.eve', '.workflow-data');
+  await pruneRuntimeState(conversations).catch(() => undefined);
+  // A program can stay open for weeks, so the limits also hold while it runs.
+  setInterval(
+    () => void pruneRuntimeState(conversations, { inUseMs: RUN_IN_USE_MS }).catch(() => undefined),
+    RUN_IN_USE_MS,
+  ).unref();
   for (const left of [
     join('.eve', '.workflow-data'),
     join('.eve', 'sandbox-cache', 'just-bash', 'sessions'),

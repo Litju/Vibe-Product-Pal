@@ -298,6 +298,51 @@ describe.runIf(installed)('a visit to a running app', { timeout: 90_000 }, () =>
     expect((await visit(fine)).page.outline).toContain('Fine');
   });
 
+  it('moves within a page that has its routes behind a hash without waiting for a load', async () => {
+    const origin = await serve((_request, response) =>
+      response
+        .setHeader('content-type', 'text/html')
+        .end(
+          page(
+            '<h1 id="h">Home</h1><script>onhashchange = () => { h.textContent = "At " + location.hash; };</script>',
+          ),
+        ),
+    );
+    const started = Date.now();
+    const report = await visit(origin, {
+      steps: steps(
+        ['#/rooms', '#/people', '#/rooms'].map((hash) => ({
+          action: 'navigate',
+          path: `/${hash}`,
+        })),
+      ),
+      screenshot: false,
+    });
+    expect(report.steps.map(({ ok }) => ok)).toEqual([true, true, true]);
+    expect(report.page.outline).toContain('At #/rooms');
+    expect(Date.now() - started).toBeLessThan(15_000);
+  });
+
+  it('reports the steps that were done when the rest no longer fits in the visit', async () => {
+    const origin = await serve((request, response) => {
+      if (request.url === '/slow.png') setTimeout(() => response.end(), 5_500);
+      else
+        response
+          .setHeader('content-type', 'text/html')
+          .end(page('<h1>Slow</h1><img src="/slow.png">'));
+    });
+    const report = await visit(origin, {
+      steps: steps(
+        Array.from({ length: 12 }, (_, index) => ({ action: 'navigate', path: `/${index}` })),
+      ),
+    });
+    expect(report.steps.filter(({ ok }) => ok).length).toBeGreaterThanOrEqual(3);
+    expect(report.steps.at(-1)).toMatchObject({ ok: false });
+    expect(report.steps.length).toBeLessThan(12);
+    expect(report.image).toBeDefined();
+    expect(report.page.outline).toContain('Slow');
+  });
+
   it('gives up on an app that never lets go', async () => {
     const origin = await serve((_request, response) =>
       response

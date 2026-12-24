@@ -28,6 +28,7 @@ import {
   WHAT_BLOCKS_CLICK,
   type PageFacts,
 } from './page-functions';
+import { line } from './printable';
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -52,6 +53,8 @@ const KEYS: Readonly<
 /** A frame at most this large stays lossless; small text then reads best. */
 const LOSSLESS_BYTES = 250_000;
 const QUIET_MS = 300;
+/** Kept for the report, so slow steps never cost the evidence of the ones before them. */
+const REPORT_MS = 8_000;
 /** Methods that only read. Anything else asks the app to change something. */
 const READING = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -61,11 +64,6 @@ interface SentRequest {
   answer: string;
 }
 
-/** One bounded, printable line of something the app wrote. */
-const line = (value: unknown): string =>
-  redactSandboxOutput(String(value).replace(/[\p{Cc}\p{Cf}\s]+/gu, ' '))
-    .trim()
-    .slice(0, APP_BROWSER_LIMITS.maxEntryCharacters);
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const within = async <T>(work: Promise<T>, ms: number, message: string): Promise<T> => {
@@ -97,12 +95,14 @@ class Visit {
   private loads = 0;
   private httpStatus: number | null = null;
   private address = 'about:blank';
+  private until: number;
 
   public constructor(
     private readonly tab: AppBrowserTab,
     private readonly input: AppBrowserVisit,
     private readonly deadline: number,
   ) {
+    this.until = deadline - REPORT_MS;
     tab.onEvent((method, params) => this.note(method, params));
   }
 
@@ -117,6 +117,7 @@ class Visit {
       steps.push(result);
       if (!result.ok) break;
     }
+    this.until = this.deadline;
     return this.report(steps);
   }
 
@@ -277,7 +278,7 @@ class Visit {
   }
 
   private timeLeft(): number {
-    return this.deadline - Date.now();
+    return this.until - Date.now();
   }
 
   /** Waits until the page has nothing on the way and has painted, within a limit. */
@@ -296,13 +297,14 @@ class Visit {
     if (inside === null) return 'That address is outside the app.';
     const loads = this.loads;
     this.pending.clear();
-    const { errorText } = (await this.send('Page.navigate', {
+    const { errorText, loaderId } = (await this.send('Page.navigate', {
       url: `${this.input.origin}${inside}`,
-    })) as { readonly errorText?: string };
+    })) as { readonly errorText?: string; readonly loaderId?: string };
     if (errorText !== undefined && errorText !== '')
       return `The page did not open: ${line(errorText)}`;
-    const until = Date.now() + APP_BROWSER_LIMITS.stepMs - 1_000;
-    while (this.loads === loads && Date.now() < until) await pause(50);
+    const until = Date.now() + Math.min(APP_BROWSER_LIMITS.stepMs - 1_000, this.timeLeft());
+    // Moving within the page, such as to "#/rooms", loads nothing, so no load will be reported.
+    while (loaderId !== undefined && this.loads === loads && Date.now() < until) await pause(50);
     await this.settle();
     return null;
   }
@@ -368,7 +370,11 @@ class Visit {
     const refusedBefore = this.refusedRequests.size;
     let problem: string | null;
     try {
-      problem = await within(this.act(step), APP_BROWSER_LIMITS.stepMs, 'The page did not answer.');
+      problem = await within(
+        this.act(step),
+        Math.min(APP_BROWSER_LIMITS.stepMs, this.timeLeft()),
+        'The page did not answer.',
+      );
       await this.settle();
     } catch (caught) {
       problem = caught instanceof Error ? caught.message : 'The step failed.';

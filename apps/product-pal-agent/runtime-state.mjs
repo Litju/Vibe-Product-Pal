@@ -11,6 +11,8 @@ export const RUNTIME_STATE_LIMITS = {
   maxBytes: 300 * 1024 * 1024,
   maxAgeMs: 14 * 24 * 60 * 60_000,
 };
+/** While the runtime works, a run used this recently may be in use and is never removed. */
+export const RUN_IN_USE_MS = 60 * 60_000;
 /** A run is named wrun_<id>, and its stream strm_<id>_user. */
 const RUN = /(?:wrun|strm)_([0-9A-Z]{26})/u;
 /** Small index files that name their run inside, not in their own name. */
@@ -30,11 +32,11 @@ const filesUnder = async (directory) => {
 
 /**
  * Removes whole runs, the ones used longest ago first, until the rest is within the limits.
- * Called before the runtime starts, so nothing is in use.
+ * Before the runtime starts nothing is in use; while it runs, `inUseMs` says what may be.
  */
 export const pruneRuntimeState = async (
   root,
-  { now = Date.now(), limits = RUNTIME_STATE_LIMITS } = {},
+  { now = Date.now(), limits = RUNTIME_STATE_LIMITS, inUseMs = 0 } = {},
 ) => {
   const runs = new Map();
   for (const path of await filesUnder(root)) {
@@ -57,10 +59,10 @@ export const pruneRuntimeState = async (
   let bytes = 0;
   let removed = 0;
   for (const run of [...runs.values()].sort((left, right) => right.usedAt - left.usedAt)) {
+    const age = now - run.usedAt;
     if (
-      now - run.usedAt <= limits.maxAgeMs &&
-      kept < limits.maxRuns &&
-      bytes + run.bytes <= limits.maxBytes
+      age < inUseMs ||
+      (age <= limits.maxAgeMs && kept < limits.maxRuns && bytes + run.bytes <= limits.maxBytes)
     ) {
       kept += 1;
       bytes += run.bytes;
