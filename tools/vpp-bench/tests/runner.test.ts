@@ -452,6 +452,19 @@ describe('the person', () => {
     expect(reply.done).toBe(true);
     for (const fact of idea!.facts) expect(reply.text).toContain(fact.say);
   });
+  it('does not give away a contradiction to a question on something else', () => {
+    for (const id of ['VPP-IDEA-002', 'VPP-IDEA-004']) {
+      const task = publicCorpus().tasks.find((one) => one.id === id)!.idea!;
+      const { ask: _ask, ...silent } = task.conflict!;
+      for (const conflict of [task.conflict!, silent]) {
+        const person = new Person({ ...task, conflict });
+        expect(person.answer('Shall the logo be green?').text).not.toContain(conflict.say);
+      }
+      expect(new Person(task).answer('Do these wishes contradict each other?').text).toContain(
+        task.conflict!.say,
+      );
+    }
+  });
   it('gives the same answers every time', () => {
     const talk = () => {
       const person = new Person(idea!);

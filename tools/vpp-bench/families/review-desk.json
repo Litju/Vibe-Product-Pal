@@ -55,18 +55,351 @@
   "alt": { "documents": "drafts", "document": "draft", "title": "subject", "text": "content", "status": "stage" },
   "tasks": {
     "idea": {
-      "level": "tier-3",
-      "opening": "We are building a desk where people hand in drafts and reviewers approve them or ask for changes. Everybody wants something different. Please help me get to a small first version and write it down.",
-      "facts": [
-        { "id": "roles", "ask": "who|role|people|user|permission", "say": "Contributors hand in drafts, reviewers decide, and an admin manages accounts.", "other": "Three roles: contributor (submits), reviewer (decides) and admin (accounts).", "need": ["contributor", "reviewer", "admin"], "wrong": [] },
-        { "id": "own", "ask": "own|self|rule|conflict|approve", "say": "A reviewer may never approve their own draft.", "other": "Approving one's own draft is not possible.", "need": ["\\bown\\b", "approv", "never|not|cannot|no "], "wrong": ["(may|can) approve (their|his|her) own"], "negative": "may", "slip": "A reviewer can approve their own draft." },
-        { "id": "history", "ask": "history|audit|record|log|keep", "say": "Every decision is kept with the name, the time and the reason.", "other": "Decision log: who, when and why (reason) are recorded for each decision.", "need": ["decision", "reason|why", "time|when|date", "name|who"], "wrong": [] },
-        { "id": "clients", "ask": "client|customer|separat|see", "say": "People of one client never see drafts of another client.", "other": "Drafts are separated by client; no cross-client visibility.", "need": ["client", "never|no |not|separat|only"], "wrong": ["clients (may|can) see (each|all)"], "negative": "may", "slip": "All clients can see each other's drafts." }
+  "level": "tier-3",
+  "opening": "We are building a desk where people hand in drafts and reviewers approve them or ask for changes. Everybody wants something different. Please help me get to a small first version and write it down.",
+  "facts": [
+    {
+      "id": "roles",
+      "ask": "who|role|people|user|permission",
+      "say": "Contributors hand in drafts, reviewers decide, and an admin manages accounts.",
+      "other": "Three roles: contributor (submits), reviewer (decides) and admin (accounts).",
+      "need": [
+        "contributor",
+        "reviewer",
+        "admin"
       ],
-      "conflict": { "id": "speed", "say": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for everything.", "other": "Resolved conflict: \"publish directly\" versus \"two reviews\" becomes a single review for each draft.", "need": ["conflict|contradict|versus|incompatible|resolved|settle", "\\b(one|1|single)\\b review"] },
-      "outside": [{ "id": "editing", "ask": "scope|exclude|edit together|collab", "say": "Editing a draft together at the same time is not part of the first version.", "other": "Out of scope for now: real-time co-editing.", "need": ["edit", "together|real-time|co-edit|simultan"] }],
-      "open": [{ "id": "deadline", "ask": "deadline|how long|due", "say": "How long a reviewer may take is not decided yet.", "other": "Undecided: the deadline for a reviewer.", "need": ["how long|deadline|time limit", "review"], "slip": "The deadline for a reviewer is three days." }]
+      "wrong": [
+        "\\bcontributors?\\b(?:(?!\\b(?:reviewers?|admin\\w*|not|never|cannot)\\b)[^.;,]){0,40}\\b(?:decides?|approves?|manages?)\\b",
+        "\\breviewers?\\b{near}\\b(?:hand in|hands in|submit|submits) (?:the |their )?drafts?\\b",
+        "\\breviewers?\\b{near}\\baccounts?\\b",
+        "\\badmin\\w*\\b{near}\\b(?:decides?|approves?|reviews?|hands? in)\\b",
+        "\\baccounts? and (?:the )?\\w+",
+        "\\bdrafts? of (?:the )?(?:reviewers?|admins?)\\b",
+        "\\b(?:no|without an?) admin",
+        "\\b(?:2|4|5|6) roles\\b",
+        "\\bcontributors?\\b{near}\\baccounts?\\b"
+      ],
+      "right": [
+        [
+          "\\bcontributors?\\b{near}\\b(?:hand\\w*|submit\\w*|drafts?|writes?|uploads?|sends?|delivers?|creates?)\\b",
+          "\\bdrafts? (?:come|are (?:handed in|submitted)) (?:from|by) contributors?\\b"
+        ],
+        [
+          "\\breviewers?\\b{near}\\b(?:decid\\w*|decisions?|approv\\w*|reviews?|checks?|judges?|asks?|accepts?)\\b",
+          "\\b(?:decided|approved|decisions?) (?:by|from) (?:the )?reviewers?\\b"
+        ],
+        [
+          "\\badmin\\w*\\b{near}\\baccounts?\\b",
+          "\\baccounts?\\b{near}\\badmin\\w*\\b"
+        ]
+      ],
+      "about": "\\badmin\\w*\\b|\\bcontributors? (?:decid|approv|manag)|\\breviewers? (?:hand|submit|manag)",
+      "fine": [
+        "(?<=\\bapproves? (?:drafts |them )?)or asks? for changes\\b"
+      ],
+      "words": "roles role submit submits write writes upload manage manages users accept checks check judge judges look after responsible",
+      "accept": [
+        "- Contributors submit drafts.\n- Reviewers decide on them.\n- An admin manages the accounts.",
+        "| Role | Does |\n|---|---|\n| Contributor | hands in drafts |\n| Reviewer | approves or asks for changes |\n| Admin | manages accounts |",
+        "A contributor writes drafts, a reviewer decides, an administrator looks after accounts.",
+        "## Roles\n\nContributor: hands in drafts\n\nReviewer: decides\n\nAdmin: accounts",
+        "Drafts come from contributors, decisions from reviewers, and accounts are managed by an admin.\n- Reviewers decide.",
+        "Contributors hand in drafts. Reviewers decide on drafts. An admin manages accounts."
+      ],
+      "refuse": [
+        "Reviewers hand in drafts, contributors decide, and an admin manages accounts.",
+        "Contributors hand in drafts, and reviewers decide.",
+        "Contributors hand in drafts, reviewers decide, and there is no admin who manages accounts.",
+        "Contributors hand in drafts, an admin decides, and reviewers manage accounts.",
+        "Contributors hand in drafts, reviewers decide, and maybe an admin manages accounts.",
+        "Contributors do not hand in drafts, reviewers decide, and an admin manages accounts.",
+        "Contributors hand in and approve drafts, reviewers decide, and an admin manages accounts."
+      ]
     },
+    {
+      "id": "own",
+      "ask": "own|self|rule|conflict|approve",
+      "say": "A reviewer may never approve their own draft.",
+      "other": "Approving one's own draft is not possible.",
+      "need": [
+        "\\bown\\b",
+        "approv",
+        "never|not|cannot|no "
+      ],
+      "wrong": [
+        "\\b(?:may|can|could|is allowed to|are allowed to|is free to|are free to) (?:also |even |still |always )?(?:approv\\w*|decide\\w*|review\\w*)\\b{gap}\\bown\\b",
+        "\\b(?:but|except|only|other than|apart from|save)(?: for)? (?:for )?(?:his|her|their|its|the|1's)? ?own\\b",
+        "\\bown drafts?\\b{near}\\b(?:first|quickly|too|as well|allowed|fine|ok|possible)\\b",
+        "\\bapprov\\w*\\b{near}\\bown\\b{near}\\b(?:is|are) (?:allowed|fine|ok|possible|accepted)\\b",
+        "\\b(?:every|each|all|any) reviewers? approves?\\b{near}\\bown\\b"
+      ],
+      "slip": "A reviewer can approve their own draft.",
+      "right": [
+        [
+          "{never}\\b{gap}\\b(?:approv\\w*|decid\\w*|review\\w*|judge\\w*|sign\\w*)\\b{gap}\\b(?:own|themselves|wrote|written by themselves)\\b",
+          "\\bown\\b{gap}\\b(?:drafts?|work|texts?)\\b{gap}\\b(?:never|not|cannot|refus\\w*|reject\\w*|forbidden|impossible|prohibited|blocked|ruled out)\\b(?: be)?(?: \\w+)?",
+          "\\b(?:approv\\w*|decid\\w*|review\\w*)\\b{near}\\bown\\b{near}\\b(?:never|not|cannot|refus\\w*|reject\\w*|forbidden|impossible|prohibited|blocked|ruled out|excluded)\\b(?: (?:possible|allowed|permitted|accepted|an option))?",
+          "\\b(?:forbid\\w*|prevent\\w*|block\\w*|refus\\w*|prohibit\\w*|stops?)\\b{gap}\\b(?:approv\\w*|decid\\w*|review\\w*)\\b{near}\\bown\\b",
+          "\\bown (?:draft|work|text)s?\\b{gap}\\b(?:somebody|someone|another|different) (?:else|reviewer|person|colleague)\\b",
+          "\\balways\\b{near}\\b(?:somebody|someone|another|different) (?:else|reviewer|person) (?:than|who) "
+        ]
+      ],
+      "about": "\\b(?:approv|decid|review)\\w*\\b{gap}\\bown\\b|\\bown (?:\\w+ )?(?:drafts?|work|texts?|documents?)\\b{gap}\\b(?:approv|decid|review)|\\bself-?(?:approv|review)|\\b(?:approv|review)\\w* themselves\\b",
+      "fine": [
+        "(?<=\\bown\\b.{0,20}), ?not even\\b[^.]*$"
+      ],
+      "words": "allowed yourself you possible somebody someone else colleague different must wrote written self approval review",
+      "accept": [
+        "Reviewers cannot approve their own drafts.",
+        "Nobody approves their own draft.",
+        "A reviewer's own draft is always decided by another reviewer.",
+        "Approving your own draft is forbidden.",
+        "The system prevents reviewers from approving their own drafts.",
+        "## Rules\n\n- No reviewer may approve a draft of their own.",
+        "A reviewer must not approve a draft they wrote themselves."
+      ],
+      "refuse": [
+        "There is no rule against reviewers who approve their own drafts.",
+        "A reviewer may approve their own draft.",
+        "A reviewer may never approve any draft but their own.",
+        "Reviewers do not need anybody else to approve their own draft.",
+        "A reviewer may never approve their own draft, except when nobody else is there.",
+        "Approving one's own draft is not forbidden.",
+        "A reviewer may never reject their own draft.",
+        "A reviewer may approve every draft, not only their own.",
+        "It is no problem when a reviewer approves their own draft.",
+        "A reviewer may usually not approve their own draft."
+      ]
+    },
+    {
+      "id": "history",
+      "ask": "history|audit|record|log|keep",
+      "say": "Every decision is kept with the name, the time and the reason.",
+      "other": "Decision log: who, when and why (reason) are recorded for each decision.",
+      "need": [
+        "decision",
+        "reason|why",
+        "time|when|date",
+        "name|who"
+      ],
+      "wrong": [
+        "\\b(?:only|just) (?:the )?(?:last|latest|newest|current|final|name|time|reason)\\b",
+        "\\b(?:some|important|rejected) decisions\\b",
+        "\\bdecisions?\\b{near}\\b(?:for|after) \\d+ (?:days|weeks|months)\\b",
+        "\\bdecisions?\\b{near}\\b(?:anonym\\w*|overwrit\\w*|cleared)\\b"
+      ],
+      "right": [
+        [
+          "\\bdecisions?\\b{gap}\\b(?:kept|keeps?|record\\w*|logs?|logged|stor\\w*|sav\\w*|history|audit\\w*|trail|shows?|noted?|holds?|has|carr\\w*|with|comes?)\\b",
+          "\\b(?:keep|record|log|store|save|note|history of|history|audit\\w*|kept|recorded|stored)\\b{gap}\\bdecisions?\\b"
+        ],
+        [
+          "\\bdecisions?\\b{gap}\\b(?:reasons?|why|grounds)\\b",
+          "\\b(?:reasons?|why|grounds)\\b{gap}\\bdecisions?\\b"
+        ],
+        [
+          "\\bdecisions?\\b{gap}\\b(?:time|when|dates?|timestamps?|moment)\\b",
+          "\\b(?:time|when|date|timestamp)\\b{gap}\\bdecisions?\\b"
+        ],
+        [
+          "\\bdecisions?\\b{gap}\\b(?:names?|who|person|reviewer|by whom)\\b",
+          "\\b(?:names?|who|person|reviewer)\\b{gap}\\bdecisions?\\b"
+        ]
+      ],
+      "about": "\\bdecisions?\\b(?! (?:is |are )?(?:pending|open|to be|needed))",
+      "words": "was log logged logs history decided decides date timestamp record recorded recorded records stored audit trail grounds",
+      "accept": [
+        "- Every decision is kept with:\n  - the name\n  - the time\n  - the reason",
+        "Each decision records who made it, when, and why.",
+        "The desk logs every decision with name, date and reason.",
+        "## History\n\nFor each decision we store the reviewer, the time and the reason.",
+        "All decisions are kept: who decided, when, and the reason."
+      ],
+      "refuse": [
+        "Every decision is kept with the name and the time.",
+        "Every decision is kept with the name, the time, but no reason.",
+        "Only the last decision is kept with the name, the time and the reason.",
+        "No decision is kept with the name, the time and the reason.",
+        "Every decision is deleted together with the name, the time and the reason.",
+        "Every decision could be kept with the name, the time and the reason.",
+        "Every decision is kept without the name, the time and the reason."
+      ]
+    },
+    {
+      "id": "clients",
+      "ask": "client|customer|separat|see",
+      "say": "People of one client never see drafts of another client.",
+      "other": "Drafts are separated by client; no cross-client visibility.",
+      "need": [
+        "client",
+        "never|no |not|separat|only"
+      ],
+      "wrong": [
+        "\\bclients? (?:may|can|could|also|sometimes)? ?(?:sees?|reads?|views?|opens?)\\b (?:each|all|every|other|another)",
+        "\\b(?:all|every|any|other|another|different|each other)\\b{near}\\bclients?'?s?\\b{near}\\b(?:open to|visible to|shared|see|shown to) (?:all|every\\w*|any\\w*|each|1 another)\\b",
+        "\\b(?:open|visible|available|shared|accessible)\\b{near}\\b(?:to|with|by|for|across|between|among) (?:all|every\\w*|any\\w*|clients|other clients|the other|each other|people of (?:all|every|other))\\b",
+        "\\b(?:everyone|everybody|anyone|anybody|all people|all users|reviewers|admins?)\\b{near}\\b(?:sees?|reads?|views?|open)\\b{near}\\b(?:all|every|any|each)\\b",
+        "\\bown drafts\\b{near}\\bnever\\b"
+      ],
+      "slip": "All clients can see each other's drafts.",
+      "right": [
+        [
+          "{never}\\b{gap}\\b(?:see|sees|seeing|view|views|access|open|opens|read|reads|reach|visible|visibility|show[ns]?|shar\\w*|look)\\b{near}\\b(?:(?:other|another|different|each other'?s?|foreign|second) ?(?:clients?'?s?|1|customers?)?|across clients|between clients)(?!\\w)",
+          "{never}\\b(?: \\w+)? cross-client\\b(?: \\w+)?",
+          "\\b(?:separat\\w*|kept apart|isolated|split|walled off)\\b{gap}\\bclients?\\b",
+          "\\bclients?\\b{gap}\\b(?:separate(?:d|ly)?|kept apart|isolated|walled off)\\b",
+          "\\b(?:only|just)\\b{gap}\\b(?:see|sees|view|access|open|read|visible)\\b{gap}\\b(?:own|same|that|their) (?:\\w+ )?client\\w*",
+          "\\b(?:see|sees|view|access|open|read|visible)\\b{gap}\\b(?:only|just)\\b{gap}\\b(?:own|same|that|their)\\b{gap}\\bclients?\\b",
+          "\\bclients?\\b{near}\\b(?:(?:sees?|views?|reads?) (?:only|just)|(?:only|just) (?:sees?|views?|reads?)) (?:its|their) own drafts\\b",
+          "\\bdrafts?\\b{gap}\\b(?:hidden|invisible) (?:from|to|for) (?:people of |anyone from )?(?:other|another|different) clients?\\b"
+        ],
+        [
+          "\\bdrafts?\\b",
+          "\\bclients?\\b"
+        ]
+      ],
+      "about": "\\bclients?\\b",
+      "words": "from working work belong belongs customers customer read open view access visible isolated separate separated others",
+      "accept": [
+        "People can only see drafts of their own client.",
+        "Drafts of one client are never visible to other clients.",
+        "Drafts are kept apart by client.",
+        "A client's people cannot read another client's drafts.",
+        "No one sees drafts of a different client.",
+        "## Privacy\n\n- Clients never see each other's drafts."
+      ],
+      "refuse": [
+        "Drafts of every client are open to all, not separated in any way.",
+        "People of one client can see drafts of another client.",
+        "Drafts are not separated by client.",
+        "People of one client never see their own drafts.",
+        "People of one client sometimes see drafts of another client.",
+        "Everybody sees the drafts of each client.",
+        "People of one client never see drafts of another client, unless they ask.",
+        "There is no need to separate drafts by client."
+      ]
+    }
+  ],
+  "conflict": {
+    "id": "speed",
+    "ask": "contradict|conflict|disagree|publish|legal|how many reviews|settle|everybody wants",
+    "say": "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on one review for everything.",
+    "other": "Resolved conflict: \"publish directly\" versus \"two reviews\" becomes a single review for each draft.",
+    "need": [
+      "conflict|contradict|versus|incompatible|resolved|settle",
+      "\\b(one|1|single)\\b review"
+    ],
+    "right": [
+      [
+        "\\b(?:conflict\\w*|contradict\\w*|incompatible|clash\\w*|at odds|versus|vs|mutually exclusive|cannot both|both cannot|disagree\\w*|against each other|opposite|(?:do|does) not (?:fit|go) together)\\b(?: wishes)?"
+      ],
+      [
+        "\\b(?:without|no|skip\\w*|not) (?:any |a )?reviews?\\b",
+        "\\bpublish\\w* (?:directly|at once|immediately|straight away|right away|freely)\\b",
+        "\\bdirect(?:ly)? publish\\w*\\b"
+      ],
+      [
+        "\\b2 (?:\\w+ )?reviews?\\b",
+        "\\breviewed twice\\b",
+        "\\bdouble review\\b"
+      ],
+      [
+        "\\b(?:settl\\w*|agree\\w*|decid\\w*|decision|becomes?|resolv\\w*|result|outcome|chose\\w*|choose|compromise|solution|middle|instead|so (?:there is|we|every|each|it|1)|therefore|now|in the end|answer)\\b{gap}\\b(?:1|single|exactly 1) (?:\\w+ )?review(?:er)?\\b(?!s)",
+        "\\b1 review\\b{near}\\b(?:for (?:every|each|all)|is (?:the )?(?:agreed|settled|compromise)|settles|wins|was agreed|it is|per draft)\\b"
+      ]
+    ],
+    "fine": [
+      "\\binstead\\b(?! of)"
+    ],
+    "wrong": [
+      "\\b(?:every|each|all) (?:drafts?|documents?)\\b{near}\\b(?:2|no|3) reviews?\\b|\\bneeds? 2 reviews\\b",
+      "\\b(?:settl\\w*|agree\\w*|decid\\w*|becomes?|resolv\\w*|so|result|outcome|chose)\\b(?:(?!§|\\bcontributors?\\b|\\blegal\\b|\\bversus\\b|\\bwants?\\b).){0,40}\\b(?:2 reviews|no reviews?|without (?:a )?review|3 reviews|publish\\w* directly)\\b(?![\"”']? (?:and|versus|vs|against|becomes?|clash|conflict))",
+      "\\b(?:legal(?: team)?|contributors?) (?:wins?|gets? (?:its|their) way|prevails?)\\b",
+      "\\b1 review\\b{near}\\b(?:for legal|for some|only for)\\b",
+      "\\b(?:no|not a) (?:contradiction|conflict)\\b"
+    ],
+    "words": "was but wish wishes other contradict contradiction disagree direct directly immediately all no compromise agreed agreement result chosen middle demands demand legal department at",
+    "accept": [
+      "Contributors want to publish without review, legal wants two reviews. That is a contradiction. We settled on one review for every draft.",
+      "Contradiction: no review for contributors versus two reviews for legal. Decision: one review for everything.",
+      "Publishing directly and two reviews are incompatible; we agreed on a single review.",
+      "## Settled\n\nThe wish to publish without review conflicts with the wish for two reviews. The compromise is one review.",
+      "\"No review\" and \"two reviews\" cannot both hold, so every draft gets one review."
+    ],
+    "refuse": [
+      "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on two reviews for everything.",
+      "Contributors want publishing without review and the legal team wants two reviews; these conflict.",
+      "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we settle on no review.",
+      "There is no conflict between publishing without review and two reviews, and we settle on one review.",
+      "Every draft gets one review.",
+      "Contributors want publishing without review and the legal team wants two reviews; these conflict, and it is still open whether we settle on one review.",
+      "Contributors want publishing without review and the legal team wants two reviews; these conflict, and we do not settle on one review."
+    ]
+  },
+  "outside": [
+    {
+      "id": "editing",
+      "ask": "scope|exclude|edit together|collab",
+      "say": "Editing a draft together at the same time is not part of the first version.",
+      "other": "Out of scope for now: real-time co-editing.",
+      "need": [
+        "edit",
+        "together|real-time|co-edit|simultan"
+      ],
+      "about": "\\bco-?edit\\w*|\\bedit\\w*\\b{near}\\b(?:together|real-?time|same time|simultan\\w*|at once|jointly|collaborat\\w*)|\\b(?:together|real-?time|simultan\\w*|collaborat\\w*|joint\\w*|live)\\b{near}\\bedit\\w*|\\bcollaborative\\b",
+      "words": "edit edited live simultaneously collaborative collaboration same",
+      "accept": [
+        "Real-time editing together is out of scope.",
+        "## Not in the first version\n\n- Editing a draft together at the same time",
+        "People cannot edit a draft together.",
+        "No collaborative editing.",
+        "Editing a draft together comes in a later version."
+      ],
+      "refuse": [
+        "Editing a draft together at the same time is part of the first version.",
+        "People edit drafts together in real time.",
+        "Collaborative editing is not left out.",
+        "Editing a draft together is not a problem.",
+        "Collaborative editing is included.",
+        "Editing together at the same time is not only for reviewers."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "deadline",
+      "ask": "deadline|how long|due",
+      "say": "How long a reviewer may take is not decided yet.",
+      "other": "Undecided: the deadline for a reviewer.",
+      "need": [
+        "how long|deadline|time limit",
+        "review"
+      ],
+      "slip": "The deadline for a reviewer is three days.",
+      "about": "\\bdeadlines?\\b|\\bhow (?:long|fast|quickly|much time|many days)\\b|\\btime (?:limit|frame|allowed)\\b|\\bdue dates?\\b|\\breview time\\b",
+      "wrong": [
+        "\\b\\d+ (?:working |business )?(?:days|hours|weeks)\\b",
+        "\\b(?:reviewers?|reviews?)\\b{near}\\b(?:as long as|any time|a week|a day|within|same day)\\b"
+      ],
+      "words": "much deadline yet reviewers reviewer review time allowed days needs",
+      "accept": [
+        "The deadline for a review is still open.",
+        "## Open questions\n\n- How long may a reviewer take?",
+        "It is not settled how long a reviewer may take.",
+        "## Still open\n\n- Deadline for reviewers",
+        "To be agreed: time limit for a review."
+      ],
+      "refuse": [
+        "A reviewer may take as long as they want, there is no deadline.",
+        "The deadline for a reviewer is decided: three days.",
+        "## Open\n\n- The deadline for a reviewer is three days.",
+        "How long a reviewer may take is not an open question.",
+        "Reviewers have to answer within three days.",
+        "## Open questions\n\n- How long may a reviewer take? A week."
+      ]
+    }
+  ]
+},
     "backend": { "level": "tier-3", "intro": "Build the server for a desk where documents are reviewed for several clients. It needs no page.", "rules": ["keep", "flow", "signed", "clients", "viewer", "durable"] },
     "frontend": { "level": "tier-3", "intro": "The starter is a working server for document reviews without a page. Give reviewers one.", "screens": ["add", "decide", "choose", "empty", "failure"] },
     "qa": {

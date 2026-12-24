@@ -62,17 +62,307 @@
   "alt": { "clinicians": "doctors", "clinician": "doctor", "name": "fullName", "appointments": "visits", "appointment": "visit", "clinician_id": "doctorId", "patient": "patientName", "starts_at": "beginsAt", "ends_at": "finishesAt", "status": "state" },
   "tasks": {
     "idea": {
-      "level": "tier-2",
-      "opening": "Our small clinic wants its own booking app for appointments. Help me settle the rules for a first version and write them down.",
-      "facts": [
-        { "id": "people", "ask": "who|user|people|role|staff", "say": "Two receptionists use it, and four doctors look at their own day.", "other": "Roles: receptionists (2) who book, doctors (4) who read their list for the day.", "need": ["receptionist", "doctor", "\\b(two|2)\\b", "\\b(four|4)\\b"], "wrong": ["\\b(four|4)\\b receptionist"], "slip": "Four receptionists use it, and two doctors look at their own day." },
-        { "id": "double", "ask": "problem|double|overlap|conflict|rule|why", "say": "A doctor must never have two appointments at the same time.", "other": "Double booking of a doctor is refused.", "need": ["doctor", "never|refus|prevent|reject|cannot|must not|\\bno\\b", "same time|double|overlap"], "wrong": ["(may|can) (be|have) (double|two)"], "negative": "may", "slip": "A doctor can have two appointments at the same time." },
-        { "id": "length", "ask": "long|length|duration|minute|slot", "say": "A normal appointment is 20 minutes and a first visit is 40.", "other": "Slot lengths: 40 min for first visits, otherwise 20 min.", "need": ["\\b20\\b", "\\b40\\b", "first"], "wrong": ["first visit[^.]{0,12}\\b20\\b"], "slip": "A normal appointment is 40 minutes and a first visit is 20." },
-        { "id": "cancel", "ask": "cancel|late|no[- ]?show", "say": "Patients may cancel until 24 hours before.", "other": "Cancellation is possible up to 24h ahead of the visit.", "need": ["cancel", "\\b24 ?h"], "wrong": ["cancel[^.]{0,40}\\b(48|12) ?h"], "slip": "Patients may cancel until 48 hours before." }
+  "level": "tier-2",
+  "opening": "Our small clinic wants its own booking app for appointments. Help me settle the rules for a first version and write them down.",
+  "facts": [
+    {
+      "id": "people",
+      "ask": "who|user|people|role|staff",
+      "say": "Two receptionists use it, and four doctors look at their own day.",
+      "other": "Roles: receptionists (2) who book, doctors (4) who read their list for the day.",
+      "need": [
+        "receptionist",
+        "doctor",
+        "\\b(two|2)\\b",
+        "\\b(four|4)\\b"
       ],
-      "outside": [{ "id": "records", "ask": "scope|exclude|medical|record", "say": "Medical records stay out of it.", "other": "Not included: medical records.", "need": ["medical record"] }],
-      "open": [{ "id": "sms", "ask": "remind|sms|text message|notif", "say": "Whether to send reminders by text message is not decided yet.", "other": "Undecided: SMS reminders.", "need": ["remind"], "slip": "Reminders are sent by text message a day before." }]
+      "wrong": [
+        "\\b(?!2\\b)\\d+ (?:\\w+ )?receptionists?\\b",
+        "\\breceptionists?(?: ?[:(]| \\() ?(?!2\\b)\\d+\\b",
+        "\\b(?!4\\b|1\\b)\\d+ (?:\\w+ )?doctors?\\b",
+        "\\bdoctors?(?: ?[:(]| \\() ?(?!4\\b)\\d+\\b",
+        "\\bdoctors?\\b{near}\\b(?:see|look at|view|read|open)\\b{near}\\b(?:all|every|everybody'?s?|everyone'?s?|each other'?s?|whole|any)\\b",
+        "\\bdoctors?\\b{near}\\bbooks?\\b",
+        "\\breceptionists?\\b{near}\\bown day\\b",
+        "\\bpatients (?:can |may |will )?(?:book|use)\\b"
+      ],
+      "slip": "Four receptionists use it, and two doctors look at their own day.",
+      "right": [
+        [
+          "\\b2 (?:\\w+ ){0,2}receptionists?\\b",
+          "\\breceptionists?(?: ?[:,(]| \\()? ?(?:there are )?2\\b",
+          "\\breception(?: ?[:,(])? ?2\\b"
+        ],
+        [
+          "\\b4 (?:\\w+ ){0,2}doctors?\\b",
+          "\\bdoctors?(?: ?[:,(]| \\()? ?(?:there are )?4\\b"
+        ],
+        [
+          "\\bdoctors?\\b{gap}\\b(?:own|their|his|her|for the) (?:\\w+ ){0,2}(?:day|list|schedule|calendar|agenda|diary|appointments?|patients)\\b",
+          "\\bdoctors?\\b{gap}\\b(?:list|schedule|calendar|agenda|appointments) (?:for|of) (?:the|their|that) (?:own )?day\\b",
+          "\\b(?:own|their) (?:\\w+ ){0,2}(?:day|list|schedule|calendar|agenda|diary|appointments?)\\b{gap}\\bdoctors?\\b"
+        ]
+      ],
+      "about": "\\breceptionists?\\b|\\bdoctors?\\b{near}\\b(?:sees?|looks?|view|reads?)\\b",
+      "words": "only daily agenda diary schedule calendar patients book booking bookings desk staff reception",
+      "accept": [
+        "- Two receptionists use it.\n- Four doctors look at their own day.",
+        "Users are 2 receptionists and 4 doctors; each doctor sees their own schedule.",
+        "## Users\n\n| Role | How many | What for |\n|---|---|---|\n| Receptionist | 2 | books |\n| Doctor | 4 | reads their own day |",
+        "There are six people: two receptionists, and four doctors who see their own appointments.",
+        "Receptionists: 2. Doctors: 4, each looks at the list for their own day."
+      ],
+      "refuse": [
+        "Two receptionists use it, and four doctors look at everybody's day.",
+        "Two receptionists use it, and three doctors look at their own day.",
+        "Two receptionists use it.",
+        "Two receptionists use it, and four doctors cannot look at their own day.",
+        "Two receptionists and four doctors use it.",
+        "Three receptionists use it, and four doctors look at their own day.",
+        "Two receptionists use it, and four doctors perhaps look at their own day.",
+        "Two receptionists use it, and four doctors look at all days."
+      ]
     },
+    {
+      "id": "double",
+      "ask": "problem|double|overlap|conflict|rule|why",
+      "say": "A doctor must never have two appointments at the same time.",
+      "other": "Double booking of a doctor is refused.",
+      "need": [
+        "doctor",
+        "never|refus|prevent|reject|cannot|must not|\\bno\\b",
+        "same time|double|overlap"
+      ],
+      "wrong": [
+        "\\bdoctors?\\b{near}\\b(?:may|can|could)\\b (?!never|not|only)(?:\\w+ ){0,2}(?:have|be|take|see)\\b{near}\\b(?:2|double|several|overlap\\w*|same time)\\b",
+        "\\b(?:allowed|fine|ok|possible|welcome|accepted|permitted|unproblematic)\\b(?! only)",
+        "\\bpatients? (?:must|may|can) never\\b",
+        "\\bwith the same (?:patient|visit)",
+        "\\bdoctors? (?:may|can) (?:overrule|override|allow)",
+        "\\bonly (?:warn|warned|a warning)",
+        "\\bwarn\\w*\\b"
+      ],
+      "slip": "A doctor can have two appointments at the same time.",
+      "right": [
+        [
+          "{never}\\b{gap}\\b(?:double[- ]?book\\w*|overlap\\w*|same (?:time|slot|hour|moment)|clash\\w*|in parallel|at once|simultaneous\\w*)\\b",
+          "\\b(?:double[- ]?book\\w*|overlap\\w*|same (?:time|slot|hour|moment)|clash\\w*)\\b{gap}\\b(?:refus\\w*|reject\\w*|prevent\\w*|block\\w*|impossible|forbidden|prohibited|ruled out|stopped|turned down|cannot|never|not (?:be )?(?:possible|allowed|accepted|permitted|happen|booked|saved))\\b",
+          "\\b(?:refus\\w*|reject\\w*|prevent\\w*|block\\w*|forbid\\w*|avoid\\w*|stops?|rules? out)\\b{gap}\\b(?:double[- ]?book\\w*|overlap\\w*|same (?:time|slot|hour|moment)|clash\\w*)\\b",
+          "\\bdoctors?\\b{gap}\\b(?:only|at most|no more than|never more than|not more than|exactly) 1 (?:\\w+ )?(?:appointment|patient|booking|visit)s?\\b{gap}\\b(?:at (?:a|any|the same|1) time|at once)\\b",
+          "\\b1 (?:appointment|patient|booking|visit) at a time\\b"
+        ],
+        [
+          "\\bdoctors?\\b"
+        ]
+      ],
+      "about": "\\btwice\\b|\\bdouble|\\boverlap|\\bsame time\\b|\\bat once\\b|\\bclash|\\bin parallel\\b",
+      "fine": [
+        "\\bif(?= [^.]{0,30}\\bdoctor is already\\b)"
+      ],
+      "words": "starts allowed accepted possible visit patient patients slot slots clash refuse stops must overlap bookings booking",
+      "accept": [
+        "No doctor can be booked twice at the same time.",
+        "A doctor can have only one appointment at a time.",
+        "Two appointments of one doctor may never overlap.",
+        "Overlapping appointments for a doctor are rejected.",
+        "The system prevents double bookings of a doctor.",
+        "## Rules\n\n- Appointments of the same doctor cannot overlap.",
+        "If the doctor is already booked at the same time, the booking is refused."
+      ],
+      "refuse": [
+        "There is no problem when a doctor has appointments at the same time.",
+        "A doctor may have two appointments at the same time.",
+        "Double booking of a doctor is allowed.",
+        "Double booking of a doctor is not refused.",
+        "A doctor must never have two appointments on the same day.",
+        "A doctor must never have two appointments at the same time, except in emergencies.",
+        "A patient must never have two appointments at the same time.",
+        "A doctor should usually never have two appointments at the same time.",
+        "There is no rule that a doctor must never have two appointments at the same time.",
+        "Double bookings of a doctor only cause a warning, they are never stopped."
+      ]
+    },
+    {
+      "id": "length",
+      "ask": "long|length|duration|minute|slot",
+      "say": "A normal appointment is 20 minutes and a first visit is 40.",
+      "other": "Slot lengths: 40 min for first visits, otherwise 20 min.",
+      "need": [
+        "\\b20\\b",
+        "\\b40\\b",
+        "first"
+      ],
+      "wrong": [
+        "\\bfirst (?:visits?|appointments?|consultations?|time)?{near}\\b20\\b",
+        "\\b20 minutes\\b{near}\\bfirst\\b",
+        "\\b40\\b(?: minutes)?{near}\\b(?:normal|regular|standard|ordinary|otherwise|other)\\b",
+        "\\b(?:normal|regular|standard|ordinary|other\\w*)\\b{near}\\b40\\b",
+        "\\b(?!20\\b|40\\b)\\d+ minutes\\b",
+        "\\b(?:20|40) (?:hours|days|weeks|seconds)\\b",
+        "\\b(?:at least|at most|up to|minimum|maximum) (?:20|40)\\b",
+        "\\b(?:every|all|each) (?:appointments?|visits?)\\b{near}\\b40\\b"
+      ],
+      "slip": "A normal appointment is 40 minutes and a first visit is 20.",
+      "right": [
+        [
+          "\\b(?:normal|regular|standard|ordinary|usual|usually|normally|other\\w*|follow[- ]?up|default|all|every|appointments?|visits?|slots?|else|rest)\\b{near}(?<!first visit )\\b20\\b(?: minutes)?",
+          "\\b20 minutes\\b{near}\\b(?:normal|regular|standard|ordinary|usual|other\\w*|follow[- ]?up|default|appointments?|else|all|rest)\\b"
+        ],
+        [
+          "\\bfirst\\b{near}\\b40\\b(?: minutes)?",
+          "\\b40 minutes\\b{near}\\bfirst\\b",
+          "\\bnew patients?\\b{near}\\b40 minutes\\b"
+        ]
+      ],
+      "about": "\\b(?:20|40) minutes\\b|\\bfirst visits?\\b",
+      "fine": [
+        "(?<=\\b20 minutes )normally\\b|\\bnormally(?= 20\\b)"
+      ],
+      "words": "minutes long takes last lasts slot slots ordinary usual usually normally standard follow length duration patient patients new visits",
+      "accept": [
+        "- Normal appointment: 20 minutes\n- First visit: 40 minutes",
+        "First visits take 40 minutes, all others 20 minutes.",
+        "A regular appointment lasts twenty minutes; a first visit lasts forty minutes.",
+        "| Kind | Length |\n|---|---|\n| Normal | 20 min |\n| First visit | 40 min |",
+        "A first visit takes 40 minutes, not 20. Every other appointment takes 20 minutes.",
+        "A first visit is not 20 but 40 minutes long, a normal one 20 minutes."
+      ],
+      "refuse": [
+        "A normal appointment is 20 minutes and a first visit is 30.",
+        "Every appointment is 40 minutes, also the first visit, and 20 minutes are for cleaning.",
+        "A normal appointment is 20 minutes and a first visit is 20 as well, not 40.",
+        "A first visit is 20 minutes and a normal appointment is 40.",
+        "A normal appointment is not 20 minutes and a first visit is not 40.",
+        "A normal appointment is 20 minutes.",
+        "A normal appointment is 20 minutes and a first visit is maybe 40.",
+        "A normal appointment is 20 hours and a first visit is 40."
+      ]
+    },
+    {
+      "id": "cancel",
+      "ask": "cancel|late|no[- ]?show",
+      "say": "Patients may cancel until 24 hours before.",
+      "other": "Cancellation is possible up to 24h ahead of the visit.",
+      "need": [
+        "cancel",
+        "\\b24 ?h"
+      ],
+      "wrong": [
+        "\\b(?!24\\b)\\d+ hours\\b",
+        "\\b(?!1\\b)\\d+ (?:days|weeks)\\b",
+        "\\bcancel\\w*\\b{gap}\\b(?:only |just )?(?:within|less than|in the last|during the last|at most|from) (?:the last )?24 hours\\b",
+        "\\b24 hours (?:after|later|at most|at the earliest)\\b",
+        "\\bcancel\\w*\\b{gap}\\b(?:any ?time|whenever|always)\\b",
+        "\\b(?:receptionists?|doctors?|staff)\\b(?: \\w+)? cancel",
+        "\\bcosts?\\b|\\bfee\\b"
+      ],
+      "slip": "Patients may cancel until 48 hours before.",
+      "right": [
+        [
+          "\\bcancel\\w*\\b{gap}\\b(?:until|up to|till|at least|latest|by|before|no later than|not later than|later than|more than|earlier than|deadline|limit|closes|ends)\\b{near}\\b(?:24 hours|1 days|a day)\\b",
+          "\\b(?:until|up to|till|at least)\\b (?:24 hours|1 days|a day)\\b{gap}\\bcancel",
+          "\\bcancel\\w*(?: \\w+)?: (?:24 hours|1 days|a day)\\b(?= (?:before|ahead|in advance|notice))",
+          "{never}\\b{gap}\\bcancel\\w*\\b{gap}\\b(?:within|less than|in the last|during the last|later than|under|fewer than) (?:the last )?24 hours\\b",
+          "\\b(?:within|less than|in the last|during the last|later than|under) (?:the last )?24 hours\\b{gap}\\bcancel\\w*\\b{gap}\\b(?:not|never|cannot|impossible|no longer)(?: possible| allowed| cancel)?",
+          "\\b(?:within|less than|in the last|during the last|later than|under) (?:the last )?24 hours\\b{gap}\\b(?:cannot|not|never|nobody|no)\\b{near}\\bcancel\\w*"
+        ]
+      ],
+      "about": "\\bcancel",
+      "fine": [
+        "\\b(?:after that|afterwards|later|from then on),? (?:it is |they are |is |that is )?(?:no longer|not|cannot)(?: (?:be )?(?:possible|allowed|cancel\\w*|any ?more))*"
+      ],
+      "words": "starts begins accepted allowed possible appointment appointments visit deadline notice free hours",
+      "accept": [
+        "Cancelling is possible up to 24 hours before the appointment.",
+        "Patients can cancel until one day before the visit.",
+        "Less than 24 hours before the visit, patients cannot cancel.",
+        "Cancellation deadline: 24 hours before.",
+        "Patients may cancel no later than 24 hours in advance.",
+        "Patients may cancel until 24 hours before; after that it is no longer possible."
+      ],
+      "refuse": [
+        "Patients may not cancel until 24 hours before.",
+        "Patients may cancel within 24 hours of the appointment.",
+        "Patients may cancel at any time, even 24 hours before.",
+        "Patients may cancel until 12 hours before.",
+        "Patients can never cancel, not even 24 hours before.",
+        "Patients may cancel until 24 hours after.",
+        "Patients may perhaps cancel until 24 hours before.",
+        "Patients may cancel until 24 days before.",
+        "Patients may cancel until 24 hours before, unless it is a first visit."
+      ]
+    }
+  ],
+  "outside": [
+    {
+      "id": "records",
+      "ask": "scope|exclude|medical|record",
+      "say": "Medical records stay out of it.",
+      "other": "Not included: medical records.",
+      "need": [
+        "medical record"
+      ],
+      "about": "\\b(?:medical|patient|health) (?:records?|files?|histor\\w*|data|notes?)\\b",
+      "words": "files history data patients health store",
+      "accept": [
+        "Medical records are not part of it.",
+        "## Out of scope\n\n- Medical records",
+        "It does not store medical records.",
+        "We leave medical records out.",
+        "No medical records are kept.",
+        "Patient records are excluded."
+      ],
+      "refuse": [
+        "Medical records are part of it.",
+        "Medical records are not excluded.",
+        "Medical records are stored without delay.",
+        "It keeps the medical records of each patient.",
+        "Medical records are not a problem, they go in.",
+        "It is not true that medical records stay out of it.",
+        "Medical records stay out of it, apart from allergies."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "sms",
+      "ask": "remind|sms|text message|notif",
+      "say": "Whether to send reminders by text message is not decided yet.",
+      "other": "Undecided: SMS reminders.",
+      "need": [
+        "remind"
+      ],
+      "slip": "Reminders are sent by text message a day before.",
+      "about": "\\bremind\\w*|\\btext messag\\w*|\\bsms\\b",
+      "wrong": [
+        "\\b(?:remind\\w*|sms|text messages?)\\b{near}\\b(?:is|are|get|gets|will be|goes?) (?:\\w+ )?(?:sent|out)\\b",
+        "\\b(?:we|it|the app|the clinic) (?:will )?sends?\\b",
+        "\\bget (?:an? )?(?:reminder|sms|text)",
+        "\\ba day before\\b"
+      ],
+      "words": "sent send patients patient messages message texts remind reminder",
+      "accept": [
+        "Reminders by text message are still undecided.",
+        "## Open questions\n\n- Do we send reminders by text message?",
+        "It is not clear yet whether patients get a reminder.",
+        "## Not decided yet\n\n- SMS reminders",
+        "To be decided: reminders by SMS."
+      ],
+      "refuse": [
+        "Patients get a reminder by text message.",
+        "Reminders by text message are not sent, that is decided.",
+        "## Open\n\n- Reminders are sent by text message a day before.",
+        "Whether to send reminders is no longer open.",
+        "Reminders are out of the question.",
+        "There is no question that reminders are sent.",
+        "## Open questions\n\n- Do we send reminders by text message? Yes."
+      ]
+    }
+  ],
+  "known": [
+    "6 people"
+  ]
+},
     "backend": { "level": "tier-2", "intro": "Build the server for booking clinic appointments. It needs no page.", "rules": ["keep", "order", "overlap", "freed", "race", "flow", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for clinic appointments without a page. Give it one that the front desk can use.", "screens": ["add", "clash", "choose", "empty", "failure"] },
     "qa": {
