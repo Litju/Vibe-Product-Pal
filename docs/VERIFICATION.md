@@ -25,8 +25,11 @@ The first check is the app's claim about itself. Only the second one proves a re
 **Run checks** on a full-stack app ends with the step `requirements`. It starts a second copy of the
 app with an empty database, observes it over HTTP from outside, restarts it, and, where the
 computer has a browser, opens each planned screen, follows a link to it, and fills in and sends each
-planned form. What a form saved is read back over HTTP and not from the page. A form is failed only
-for what the app was seen to do. When the rows cannot be read back, the browser gives up, or a form
+planned form. A screen must differ from what the app shows for an address nobody planned, once the
+repeated address is left out of both. What a form saved is read back over HTTP and not from the
+page. Where the accepted design lists that data by a text that was entered, the new row must be on
+that screen or on a later page of its list. Where no planned screen would show it, only the saving is
+judged and the result says so. A form is failed only for what the app was seen to do. When the rows cannot be read back, the browser gives up, or a form
 has several buttons and the one that was used sent nothing, it is not observed. The result is
 `AcceptanceEvidence` (`packages/domain/src/verification.ts`), bound to the source fingerprint, the
 plan fingerprint and a finished run. Evidence for anything else proves nothing.
@@ -34,7 +37,10 @@ plan fingerprint and a finished run. Evidence for anything else proves nothing.
 The headline counts only this evidence, for example "Checks passed · 23 of 25 requirements
 verified". What `tests/run.ts` prints about requirements is kept as the app's own claim and is
 never counted. The step fails when an observation or any other step of it failed, and also when
-this computer cannot run the copy at all.
+this computer cannot run the copy at all. An app that does not build or start is a failed result. A
+sandbox that gave way is a result of its own (exit code 2) that says nothing about the app. A step
+that did not fail can still have left something unseen: its output then begins with "Not fully
+verified" and says how many requirements nothing is known about.
 
 Run checks does not prove everything the qualifier does. The account screens, session expiry and
 invitation expiry are listed as not observed, and so is a form that no planned screen shows whole.
@@ -69,7 +75,13 @@ for, or for a requirement with priority `must`, fails the step
 inventory exactly once, with canonical paths, right hashes and right sizes. The manifest,
 provenance and accepted Product must agree on the project, the snapshots and the source
 fingerprint, and the files must be the accepted source byte for byte. The plan inside the export
-must equal `--spec`. A clean-source export has no metadata, so it needs `--source-fingerprint`.
+must equal `--spec`, and its `specFingerprint` is worked out again from the snapshots, the data model,
+the exported design and versioned requirements. The fingerprint does not cover the predicates, traces
+and gaps: they follow from the accepted System, which an export does not carry in full. A complete
+export without a plan is refused. A clean-source export has no metadata, so it needs
+`--source-fingerprint`, and the verdict says `plan not-compared`. Every file must be valid UTF-8
+without NUL, so no two trees can share a fingerprint. Credentials are looked for with the product's
+own rules.
 This shows that the folder is consistent. It is not a signature: someone who rewrites every file
 and all metadata together is caught only by `--spec` or a fingerprint from elsewhere.
 
@@ -80,7 +92,13 @@ secret. The same probe is first run in an open container, to show that it can se
 Install reaches only the npm registry. Scripts run with no network. The served app has its
 source mounted read-only and is on a network without a gateway. The repository's `typecheck`
 and `test` scripts run in a separate copy, so they cannot change the app that is judged. The
-browser goes through a proxy that reaches only the app.
+browser goes through a proxy that reaches only the app. Service workers are bypassed, and what the
+evaluator reads back it asks for itself, with the browser's cookies but without the page.
+
+**Screens and forms.** The same rules as in Run checks decide whether a screen is there and whether a
+saved row is shown. Where the export carries no design, only the saving is judged. Among several
+forms with the needed fields, the one that adds a row counts. Pages that poll or stream are looked at
+once they have settled, after 10 seconds at most.
 
 **Evidence.** Every step is a receipt with its command, exit code, duration and status. A step
 whose prerequisite did not pass is `not-run`. `packages/application/src/acceptance/coverage.mjs` names the receipts
@@ -194,9 +212,12 @@ worker, 52 to 57 s with two workers and enough memory.
 The qualifier exits 0 only when every receipt passed, 1 when a step failed or was not
 run, and 2 when it could not judge, for example without a container engine.
 
-It exits 3 with the verdict INVALID when only the container engine gave way, for example because
-it did not answer in time. Such a run is no pass and says nothing about the app. One real failure
-in the same run makes it FAILED.
+It exits 3 with the verdict INVALID when only the evaluation itself gave way: the container engine, the
+disposable PostgreSQL, the browser, the clean-up, or the npm registry during the install. Such a run is
+no pass and says nothing about the app. One real failure in the same run makes it FAILED. What counts
+is what the engine says about a container, never what the app printed or which code it chose to end
+with. When an install fails, the evaluator asks the registry itself before it blames either side.
+Text from the app is printed without control characters and behind a `|`.
 
 ## What a pass does not prove
 
@@ -212,6 +233,10 @@ in the same run makes it FAILED.
   prove that links lead to each screen and that a filled form sends its values. The
   qualifier repeats both in a real browser against the real server.
 - A form predicate is proved only when some screen has a form for that entity.
+- The page's own scripts run beside the ones that read the page. A page that replaces built-in DOM
+  functions could misreport what it shows, but not what the server holds.
+- When the engine stops in the middle of the API checks, a step is INVALID only if the engine is still
+  gone right after it.
 - The qualifier's sample values are simple. An invariant that only fails for
   unusual data can pass.
 - What the plan leaves no way to try is not proved. A receipt that passed names the probes it had

@@ -1,4 +1,5 @@
 import {
+  parseDesignSceneArtifact,
   parseProductPrototypeArtifact,
   type ProductPrototypeArtifactV1,
 } from '@vibeproductpal/contracts';
@@ -12,6 +13,8 @@ import {
   workspaceChangesToDiff,
   workspaceLanguageFor,
   type AcceptanceEvidence,
+  type ImplementationSpecV1,
+  type PredicateObservation,
   type JsonValue,
   type ProductSourceFileV1,
   claimedCoverageFrom,
@@ -34,6 +37,7 @@ import {
   type CanonicalProjectService,
 } from './canonical-project-service';
 import {
+  type AcceptanceTarget,
   type CanonicalSourceFile,
   type ExecutionSandboxPort,
   type SandboxDiagnostics,
@@ -373,6 +377,12 @@ const productSource = (
     files: parsed.value.source.files.map(({ path, content }) => ({ path, content })),
   };
 };
+
+const messageOf = (caught: unknown): string =>
+  caught instanceof Error ? caught.message : 'It gave no reason.';
+/** What the sandbox adapters say when the app was built or started and did not work. */
+const APP_DID_NOT_RUN =
+  /^(?:Preview build failed:|The build failed:|Preview did not answer |The app did not answer\.)/u;
 
 type StringMap = Readonly<Record<string, string>>;
 const parseManifest = (
@@ -894,7 +904,28 @@ export class PrototypeApplicationService {
     if (spec === undefined)
       return { ...base, ok: false, exitCode: 2, output: 'This app was not built from a plan.' };
     const startedAt = this.options.now();
-    const target = (await this.execution.openAcceptance?.(bindingOf(workspace))) ?? null;
+    const unproven = { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' as const };
+    let target: AcceptanceTarget | null;
+    try {
+      target = (await this.execution.openAcceptance?.(bindingOf(workspace))) ?? null;
+    } catch (caught) {
+      const detail = messageOf(caught);
+      return (await this.isAppFault(detail))
+        ? {
+            ...base,
+            ok: false,
+            exitCode: 1,
+            output: `FAILED: the app does not start, so none of its requirements hold.\n${detail}`,
+            requirements: unproven,
+          }
+        : {
+            ...base,
+            ok: false,
+            exitCode: 2,
+            output: `Not checked: the sandbox could not run a copy of the app. This says nothing about the app.\n${detail}`,
+            requirements: unproven,
+          };
+    }
     if (target === null)
       return {
         ...base,
@@ -902,36 +933,52 @@ export class PrototypeApplicationService {
         exitCode: 2,
         output:
           'Not checked: this computer cannot run the app where it can be observed from outside. Set up Docker to check the requirements.',
-        requirements: { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' },
+        requirements: unproven,
       };
     let run;
     let failures: readonly string[] = [];
+    let restartFault: string | null = null;
+    const notes: string[] = [];
     try {
-      const { browser } = this.options;
-      const screens =
-        browser !== undefined && (await browser.availability()).available
-          ? await observeScreens({
-              spec,
-              url: target.url,
-              browser,
-              ...(spec.dataModel.access === undefined
-                ? {}
-                : { account: await signUpAccount(target.url, 'screens') }),
-            })
-          : [];
-      const seen = new Set(screens.map(({ predicateId }) => predicateId));
-      const { complete, observations, ...rest } = await observeRequirements({ spec, target });
-      failures = rest.failures;
+      const screens = await this.observeWithBrowser(workspace, spec, target.url);
+      const seen = new Set(screens.observations.map(({ predicateId }) => predicateId));
+      const { complete, observations, ...rest } = await observeRequirements({
+        spec,
+        target: {
+          url: target.url,
+          restart: async () => {
+            try {
+              return await target.restart();
+            } catch (caught) {
+              restartFault = messageOf(caught);
+              throw caught;
+            }
+          },
+        },
+      });
+      failures = [...screens.failures, ...rest.failures];
       run = {
         complete,
         observations: [
-          ...observations.filter(({ predicateId }) => !seen.has(predicateId)),
-          ...screens,
+          ...observations
+            .filter(({ predicateId }) => !seen.has(predicateId))
+            .map((observation) =>
+              screens.unseen !== null &&
+              observation.status === 'not-observed' &&
+              /^ui-(?:screen|navigation|form-submit):/u.test(observation.predicateId)
+                ? { ...observation, detail: screens.unseen }
+                : observation,
+            ),
+          ...screens.observations,
         ],
       };
     } finally {
-      await target.close();
+      // What was seen stays true when the copy could not be cleared away.
+      await target.close().catch((caught: unknown) => {
+        notes.push(`The observed copy of the app could not be removed: ${messageOf(caught)}`);
+      });
     }
+    const interrupted = restartFault !== null && !(await this.isAppFault(restartFault));
     const evidence: AcceptanceEvidence = {
       format: 'vpp-acceptance.v1',
       environment: target.environment,
@@ -944,19 +991,80 @@ export class PrototypeApplicationService {
     const failed = run.observations.filter(({ status }) => status === 'failed');
     const unseen = run.observations.filter(({ status }) => status === 'not-observed');
     const requirements = provenCoverageFrom(spec, evidence, sourceFingerprint);
+    const ok = run.complete && failed.length === 0 && failures.length === 0;
+    // Only the restart gave way, so there is nothing to hold against the app.
+    const onlyInterrupted = interrupted && failed.length === 0 && failures.length === 1;
+    const headline = `${requirements.passed} of ${requirements.total} requirements were observed to hold.`;
     return {
       ...base,
-      ok: run.complete && failed.length === 0 && failures.length === 0,
-      exitCode: run.complete && failed.length === 0 && failures.length === 0 ? 0 : 1,
+      ok,
+      exitCode: ok ? 0 : onlyInterrupted ? 2 : 1,
       output: [
-        `${requirements.passed} of ${requirements.total} requirements were observed to hold.`,
+        unseen.length === 0
+          ? headline
+          : `Not fully verified: ${headline} ${unseen.length} could not be observed, and nothing is known about ${unseen.length === 1 ? 'it' : 'them'}.`,
         ...(run.complete ? [] : ['The evaluation ended early, so none of it counts.']),
+        ...(interrupted ? ['The sandbox did not start the app again. The app may be sound.'] : []),
         ...failed.map(({ predicateId, detail }) => `FAILED ${predicateId}: ${detail}`),
         ...failures.map((line) => `failed step ${line}`),
         ...unseen.map(({ predicateId, detail }) => `not observed ${predicateId}: ${detail}`),
+        ...notes,
       ].join('\n'),
       requirements,
     };
+  }
+
+  /**
+   * Whether the app is why its copy did not run. The sandbox says so in its own first words, before
+   * anything the app printed, and that counts only while the sandbox itself still works.
+   */
+  private async isAppFault(message: string): Promise<boolean> {
+    if (!APP_DID_NOT_RUN.test(message)) return false;
+    return (await this.execution.probe().catch(() => null))?.ok === true;
+  }
+
+  /** Screens and forms, where this computer has a browser. `unseen` says why there are none. */
+  private async observeWithBrowser(
+    workspace: Workspace,
+    spec: ImplementationSpecV1,
+    url: string,
+  ): Promise<{
+    readonly observations: readonly PredicateObservation[];
+    readonly failures: readonly string[];
+    readonly unseen: string | null;
+  }> {
+    const none = { observations: [], failures: [], unseen: null };
+    const { browser } = this.options;
+    const usable = await browser?.availability().catch(() => null);
+    if (browser === undefined || usable?.available !== true) return none;
+    let account;
+    if (spec.dataModel.access !== undefined)
+      try {
+        account = await signUpAccount(url, 'screens');
+      } catch (caught) {
+        const why = messageOf(caught);
+        return {
+          ...none,
+          failures: [`sign up for the screens: ${why}`],
+          unseen: `Nobody could sign up to look at it: ${why}`,
+        };
+      }
+    const design = workspace.record.project.arenas.Design.acceptedSnapshots.find(
+      ({ id }) => id === spec.upstream.designSnapshotId,
+    );
+    const parsed = design === undefined ? null : parseDesignSceneArtifact(design.payload);
+    try {
+      const observations = await observeScreens({
+        spec,
+        url,
+        browser,
+        ...(parsed?.ok === true ? { design: parsed.value } : {}),
+        ...(account === undefined ? {} : { account }),
+      });
+      return { ...none, observations };
+    } catch (caught) {
+      return { ...none, unseen: `The browser gave up: ${messageOf(caught)}` };
+    }
   }
 
   public async previewPrototype(

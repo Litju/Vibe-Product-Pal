@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 /**
@@ -235,6 +236,27 @@ export const planMismatch = (spec, exported) => {
   return [...new Set([...Object.keys(spec), ...Object.keys(exported)])]
     .filter((key) => stable(spec[key]) !== stable(exported[key]))
     .map((key) => `${key} differs between the given plan and the export's own plan`);
+};
+
+/** Keys in code-unit order at every depth, no spaces: the form the product hashes. */
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (!isRecord(value)) return JSON.stringify(value);
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+};
+
+/**
+ * The fingerprint this plan must have, worked out as deriveImplementationSpec does. It covers the
+ * snapshots, the data model, the design and versioned requirements. The predicates, traces and
+ * gaps follow from the accepted System, which an export does not carry, so they are not in it.
+ */
+export const specFingerprintOf = (spec, design) => {
+  const { upstream, dataModel, requirements } = spec;
+  const versioned = requirements.some(({ version }) => version !== undefined);
+  return createHash('sha256')
+    .update(canonical({ upstream, dataModel, design, ...(versioned ? { requirements } : {}) }))
+    .digest('hex');
 };
 
 /** The whole specification, exactly as written, with every problem found in it. */

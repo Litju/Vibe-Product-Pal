@@ -16,12 +16,10 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isTrouble } from './outcome.mjs';
 import { resealExport } from './scan.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-
-/** Steps that fail when this computer or its container engine has trouble, not the app. */
-const ENVIRONMENT_STEPS = ['isolation', 'copy', 'cleanup', 'browser:launch', 'pg:server'];
 
 const runQualifier = (args) =>
   new Promise((done) => {
@@ -55,7 +53,7 @@ const plant = async (folder, mutation) => {
 
 export const verdictFor = (mutation, exitCode, verdict) => {
   if (verdict?.outcome === 'invalid')
-    return { qualifier: 'invalid', why: 'the container engine gave way' };
+    return { qualifier: 'invalid', why: 'the evaluation had trouble' };
   if (verdict === null || exitCode === 2) return { qualifier: 'invalid', why: 'no verdict' };
   const failed = verdict.receipts.filter(({ status }) => status === 'failed').map(({ id }) => id);
   const own = verdict.receipts.find(({ id }) => id === 'unit')?.status ?? 'not-run';
@@ -64,7 +62,7 @@ export const verdictFor = (mutation, exitCode, verdict) => {
   const base = { generated, failed, unproved: unproved.map(({ id }) => id) };
   if (failed.includes('types') || failed.includes('install') || failed.includes('build'))
     return { ...base, qualifier: 'invalid', why: 'the defect does not compile' };
-  const trouble = failed.find((id) => ENVIRONMENT_STEPS.includes(id));
+  const trouble = verdict.receipts.find(isTrouble)?.id;
   if (trouble !== undefined)
     return { ...base, qualifier: 'invalid', why: `the evaluation had trouble at ${trouble}` };
   if (verdict.passed) return { ...base, qualifier: 'survived' };
