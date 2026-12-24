@@ -920,7 +920,7 @@ export class SemanticApplicationService {
         );
       const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
       const suggested = new Set<string>(command.suggested ?? []);
-      const ownWords = person.messages.map(({ text }) => text).join(' ');
+      const ownWords = [...person.messages].reverse().map(({ text }) => text);
       const overwritten = decisions.flatMap((candidate) => {
         if (!isRecord(candidate) || typeof candidate.id !== 'string') return [];
         const next = updates.get(candidate.id) ?? updates.get(String(candidate.category));
@@ -933,8 +933,9 @@ export class SemanticApplicationService {
           return [];
         // What they are answering now must be about the change, or be a yes to it.
         const theirs =
-          person.messages.length === 0 ||
-          (covers(ownWords, next) && speaksOfChange(person.current?.text ?? '', before, next)) ||
+          (person.current !== undefined &&
+            covers([person.current.text, ...ownWords], next) &&
+            speaksOfChange(person.current.text, before, next)) ||
           wordsBehind(person, next, undefined) !== null;
         return suggested.has(candidate.id) || !theirs ? [candidate.id] : [];
       });
@@ -952,11 +953,13 @@ export class SemanticApplicationService {
         field: string,
         value: string,
       ): boolean => {
-        if (person.messages.length === 0) return !suggested.has(field);
         if (candidate.status === 'Proposed' && candidate.value === value)
           return agreedTo(person, person.current?.text ?? '', value);
         if (suggested.has(field)) return false;
-        return covers(ownWords, value) || wordsBehind(person, value, undefined) !== null;
+        return (
+          ownWords.some((_, index) => covers([ownWords[index]!, ...ownWords], value)) ||
+          wordsBehind(person, value, undefined) !== null
+        );
       };
       const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;
@@ -978,9 +981,7 @@ export class SemanticApplicationService {
               ...(Array.isArray(candidate.lineage) ? candidate.lineage : []),
               {
                 ...(lineageEntry(command, revision, this.options.now()) as object),
-                ...(person.messages.length === 0 && confirmed
-                  ? {}
-                  : { authority: confirmed ? 'user' : 'product-pal' }),
+                authority: confirmed ? 'user' : 'product-pal',
                 ...previousValue(candidate, value),
               },
             ],

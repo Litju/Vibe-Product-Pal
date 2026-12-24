@@ -180,6 +180,22 @@ describe('prose rules and what enforces them', () => {
     expect(differs((it) => (it.initialState = 'Returned'))).toEqual(['state-model-001']);
   });
 
+  it('stays a gap when the named rule is about something else, or cannot do all of it', () => {
+    const claim = (rule: object) =>
+      gapsOf((draft) => Object.assign(draft.rules[0], rule)).gaps.map(({ sourceId }) => sourceId);
+    expect(
+      claim({
+        name: 'Late fee',
+        condition: 'A loan is late.',
+        effect: 'Five euros are added.',
+        enforcedBy: ['loan.flow'],
+      }),
+    ).toEqual(['rule-001']);
+    expect(
+      claim({ effect: 'A third loan there is refused and the member is told by email.' }),
+    ).toEqual(['rule-001']);
+  });
+
   it('stays a gap when nothing is named', () => {
     const { gaps } = gapsOf((draft) => delete draft.rules[0].enforcedBy);
     expect(gaps.map(({ sourceId }) => sourceId)).toEqual(['rule-001']);

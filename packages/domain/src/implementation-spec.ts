@@ -3,6 +3,7 @@ import { sha256CanonicalJson } from './artifacts';
 import {
   parseSystemDataModel,
   enforcementTargets,
+  type EntityInvariant,
   type EntityOperation,
   type SystemDataModel,
   type SystemEntity,
@@ -233,6 +234,64 @@ export const asksForAccessControl = (statement: string): boolean =>
             !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
         ),
     );
+
+/** What a generated app cannot do by itself, because it reaches no service and runs nothing later. */
+const OUTSIDE_THE_APP: readonly (readonly [RegExp, string])[] = [
+  [
+    /\b(?:(?:sms|e-?mails?|text(?: messages?)?|push|whatsapp) (?:\w+ )?(?:reminders?|notifications?|alerts?|receipts?|invoices?|messages?)|(?:send|sends|sent|sending|remind\w*|notif\w*|alert\w*|told|tells?|receives?|gets?)\b[^.;]{0,60}\b(?:sms|e-?mails?|text messages?|push notifications?|whatsapp)|(?:e-?mail|text|sms)s? (?:the|them|him|her|every|all|a|an) \w+)\b/giu,
+    'send messages',
+  ],
+  [
+    /\b(?:(?:online|card|credit card) payments?|pay(?:s|ing)? (?:online|by card|with a card)|stripe|paypal|charg\w+ (?:\w+ ){0,2}cards?)\b/giu,
+    'take payments',
+  ],
+  [
+    /\b(?:(?:upload|attach)\w* (?:\w+ ){0,4}(?:files?|photos?|pictures?|images?|documents?|receipts?|pdfs?|scans?)|(?:file|photo|picture|image|document) uploads?)\b/giu,
+    'keep uploaded files',
+  ],
+  [
+    /\b(?:every (?:night|morning|day|week|month|hour)|nightly|automatically (?:every|each|after|once|when \w+ (?:days?|weeks?|months?) (?:pass|have)))\b/giu,
+    'do something at a set time',
+  ],
+  [
+    /\b(?:sync\w*|integrat\w+|import\w*|export\w*) (?:\w+ ){0,3}(?:with|to|from|into) (?:google|outlook|slack|excel|quickbooks|salesforce|teams|calendar|another (?:app|system|service))\b/giu,
+    'talk to another service',
+  ],
+];
+const wantedOutside = (statement: string): readonly string[] =>
+  OUTSIDE_THE_APP.filter(([pattern]) =>
+    statement
+      .split(/[.;!?\n]/u)
+      .some((sentence) =>
+        [...sentence.matchAll(pattern)].some(
+          (match) =>
+            !RULED_OUT_BEFORE.test(sentence.slice(0, match.index)) &&
+            !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
+        ),
+      ),
+  ).map(([, name]) => name);
+
+const beginnings = (text: string): readonly string[] =>
+  (text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).map((word) => word.slice(0, 4));
+/** Said by nearly every rule and requirement, so sharing one of these shows nothing. */
+const EVERYWHERE = new Set(
+  beginnings('that this with from must only when then have been will each'),
+);
+/** Whether a sentence and a rule of the data model are about the same thing, beyond its entity. */
+const aboutTheRule = (prose: string, entity: SystemEntity, rule: EntityInvariant): boolean => {
+  const { message, kind: _kind, id, ...parts } = rule;
+  void _kind;
+  const names = entity.fields
+    .filter(({ name }) => JSON.stringify(parts).includes(`"${name}"`))
+    .flatMap(({ name, label }) => [name, label]);
+  const own = new Set(beginnings(`${entity.name} ${entity.label} ${entity.plural}`));
+  const about = new Set(
+    beginnings([message, id, JSON.stringify(parts), ...names].join(' ').replace(/_/gu, ' ')),
+  );
+  return beginnings(prose).some(
+    (word) => about.has(word) && !own.has(word) && !EVERYWHERE.has(word),
+  );
+};
 
 /** Ways to sign in or recover an account that no generated app has. */
 const UNSUPPORTED_SIGN_IN: readonly (readonly [RegExp, string])[] = [
@@ -655,7 +714,15 @@ export const deriveImplementationSpec = (
     gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
   for (const requirement of requirements) {
     const criteria = requirement.criteria?.length ?? 0;
-    if (requirement.type === 'nonfunctional')
+    // A plan from before versioned requirements keeps the specification it was approved with.
+    const outside = requirement.version === undefined ? [] : wantedOutside(requirement.statement);
+    if (outside.length > 0)
+      gap(
+        'requirement',
+        requirement.id,
+        `"${requirement.title}" needs the app to ${outside.join(' and ')}. No generated app does that, so this part is not built.`,
+      );
+    else if (requirement.type === 'nonfunctional')
       gap(
         'requirement',
         requirement.id,
@@ -675,6 +742,12 @@ export const deriveImplementationSpec = (
         'requirement',
         `${requirement.id}-criteria`,
         `"${requirement.title}" has ${criteria} acceptance ${criteria === 1 ? 'check' : 'checks'} written in the plan. The generated tests follow the data model, not that wording, so go through ${criteria === 1 ? 'it' : 'them'} by hand.`,
+      );
+    else if (requirement.version !== undefined)
+      gap(
+        'requirement',
+        `${requirement.id}-unchecked`,
+        `"${requirement.title}" is tied to generated parts, but the plan does not say how to tell that it works. Nothing here shows that it is met.`,
       );
     if (access !== undefined) {
       const open = openAccessRequests(requirement, model, access);
@@ -713,6 +786,18 @@ export const deriveImplementationSpec = (
       hasServer &&
       targets.length > 0 &&
       targets.every((target) => enforcementTargets(model).includes(target)) &&
+      wantedOutside(prose).length === 0 &&
+      // Naming a rule is a claim. One about something else enforces nothing of what is written.
+      targets.every((target) => {
+        const [name, id] = target.split('.');
+        const entity = model.entities.find((item) => item.name === name);
+        const rule = entity?.invariants.find((item) => item.id === id);
+        return (
+          entity === undefined ||
+          rule === undefined ||
+          aboutTheRule(`${item.name}. ${prose}`, entity, rule)
+        );
+      }) &&
       // Access rules answer only prose about who may do what, and only what they really limit.
       (!targets.includes('access') ||
         (access !== undefined &&
@@ -728,7 +813,7 @@ export const deriveImplementationSpec = (
     gap(
       'system',
       rule.id,
-      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced. Name the one that covers it, or add one.`,
+      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced. Name the one that says the same, or add one.`,
     );
   for (const constraint of system.constraints.filter((item) => !enforced(item)))
     gap(

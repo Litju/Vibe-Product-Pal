@@ -133,7 +133,9 @@ const planChangesFor = (project: ProductProject): unknown => {
   const product = project.arenas.Product.workingState?.payload;
   const spec = isRecord(product) ? product.implementation : undefined;
   const current = systemPayloadForAcceptedBrief(project);
-  if (!isImplementationSpec(spec) || !current.ok) return null;
+  if (!isImplementationSpec(spec)) return null;
+  // Not knowing is not the same as being current.
+  if (!current.ok) return { unknown: current.error.message };
   const { changed, added } = outdatedRequirements(
     spec,
     current.value.brainstormAuthority.acceptedDecisions,

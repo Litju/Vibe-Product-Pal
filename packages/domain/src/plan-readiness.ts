@@ -20,7 +20,8 @@ export type PlanFindingCode =
   | 'ASSUMPTION_AS_FACT'
   | 'ORPHANED_CRITERION'
   | 'NOT_CONFIRMED_BY_PERSON'
-  | 'LINE_NOT_SETTLED';
+  | 'LINE_NOT_SETTLED'
+  | 'REQUEST_LEFT_OUT';
 
 export interface PlanFinding {
   readonly code: PlanFindingCode;
@@ -218,6 +219,20 @@ export const planReadiness = (payload: unknown): PlanReadiness => {
         'warning',
         'ORPHANED_CRITERION',
         `The check ${quoted(item)} belongs to ${target}, which was removed.`,
+        [item.id],
+      );
+  }
+  // Product Pal made these changes on the strength of a quote, so both are shown once more.
+  for (const item of discovery.items) {
+    const by = item.retired ?? (item.content.scope === 'mvp' ? undefined : item.stamp);
+    const asked = [...item.history, item].some(
+      (version) => discoveryAuthorityOf(version) === 'user',
+    );
+    if (item.kind === 'requirement' && asked && by?.quote !== undefined)
+      add(
+        'warning',
+        'REQUEST_LEFT_OUT',
+        `${quoted(item)} ${item.retired !== undefined ? 'was removed' : 'is not in the first version'}, on the words "${by.quote}".`,
         [item.id],
       );
   }

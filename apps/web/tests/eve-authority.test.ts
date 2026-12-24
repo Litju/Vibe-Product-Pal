@@ -14,6 +14,7 @@ import {
   projectFingerprintFor,
   semanticApplicationService,
   finishProductPalTurn,
+  productPalMemory,
   eveBindingFor,
   projectAuthorityService,
   openWebProject,
@@ -33,6 +34,23 @@ const completeBrief = {
   constraints: 'Use existing infrastructure',
   successCriteria: 'The brief reaches Structure intact',
   notes: 'No open decisions',
+};
+
+/** The browser saves what the person wrote before a turn starts, so their words are on record. */
+const personWrites = async (projectId: string, turnId: string) => {
+  const saved = await canonicalProjectService.updateProductPal(
+    projectId,
+    (current) =>
+      productPalMemory.appendTurn(current, {
+        turnId,
+        projectId,
+        arena: 'brainstorm',
+        actor: 'user',
+        content: Object.values(completeBrief).flat().join('. '),
+        status: 'completed',
+      }).persistence,
+  );
+  if (!saved.ok) throw new Error(saved.error.message);
 };
 
 const originalEnvironment = { ...process.env };
@@ -278,6 +296,7 @@ describe('Eve user-principal authority', () => {
     expect(await incomplete.json()).toMatchObject({ code: 'INCOMPLETE_PRODUCT_BRIEF' });
     expect((await openWebProject(projectId)).project.activeArena).toBe('Brainstorm');
 
+    await personWrites(projectId, 'navigation-message');
     const mutation = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -448,6 +467,7 @@ describe('Eve user-principal authority', () => {
       ]),
     });
     expect(editable.arenas.System.workingState).toEqual(preserved);
+    await personWrites(projectId, 'reopen-and-save');
     expect((await tool('brainstorm_update', 'save', { changes: completeBrief })).status).toBe(200);
     expect((await tool('navigate_arena', 'advance', { target: 'System' })).status).toBe(200);
     const repaired = (await openWebProject(projectId)).project;
@@ -568,6 +588,7 @@ describe('Eve user-principal authority', () => {
       messageId: 'system-approval-message',
       boundAt: '2026-08-12T00:00:00.000Z',
     });
+    await personWrites(projectId, 'system-approval-message');
     const brief = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',

@@ -415,6 +415,17 @@ export const applyDiscoveryChanges = (
         `The person said "${id}" ("${before.text}"), so only their words can change it. Ask them first.`,
       );
     if (change.type === 'retire') {
+      const open =
+        ['contradiction', 'question', 'assumption'].includes(kind) &&
+        before.resolution === undefined;
+      const moot = before.links?.some(
+        (link) => items.find((other) => other.id === link)?.retired !== undefined,
+      );
+      if (open && !byPerson && moot !== true)
+        return bad(
+          path,
+          `"${id}" ("${before.text}") is still open, so removing it would only hide it. Ask the person and resolve it, or revise its words.`,
+        );
       items[position] = { ...item, retired: stamp };
       changed.push({ id, kind, action: 'removed' });
       if (kind !== 'requirement') continue;

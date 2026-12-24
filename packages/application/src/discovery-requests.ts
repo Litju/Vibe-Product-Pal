@@ -3,6 +3,7 @@ import {
   DISCOVERY_KINDS,
   activeDiscoveryItems,
   discoveryAuthorityOf,
+  discoveryDefaultsFor,
   discoveryFieldsFor,
   planReadiness,
   readPlanDiscovery,
@@ -16,16 +17,17 @@ import {
 } from '@vibeproductpal/domain';
 import {
   agreedTo,
-  agrees,
-  covers,
+  asksTo,
   doesNotKnow,
   normalizedText,
+  saidIn,
   speaksOf,
   speaksOfChange,
   wordsBehind,
   wordsSince,
   type FoundQuote,
   type PersonWords,
+  type Weakening,
 } from './person-words';
 
 /** The names Product Pal uses for the eight brief lines. */
@@ -159,6 +161,23 @@ const fieldsFrom = (
   };
 };
 
+/** What a request does to an item besides its words, when that makes less of it. */
+const weakeningsIn = (
+  request: RequestedContent,
+  before: Partial<DiscoveryContent>,
+): readonly { readonly field: 'scope' | 'priority'; readonly how: Weakening }[] => {
+  const { scope, priority } = request;
+  const rank = ['could', 'should', 'must'];
+  return [
+    ...(scope === undefined || scope === 'mvp' || scope === before.scope
+      ? []
+      : [{ field: 'scope' as const, how: scope === 'out' ? ('remove' as const) : scope }]),
+    ...(priority !== undefined && rank.indexOf(priority) < rank.indexOf(before.priority ?? '')
+      ? [{ field: 'priority' as const, how: 'lower' as const }]
+      : []),
+  ];
+};
+
 /**
  * Turns a request into domain changes, deciding who stands behind each one.
  *
@@ -260,6 +279,22 @@ export const planDiscoveryChanges = (
         : byPerson || found !== null
           ? 'user'
           : 'product-pal';
+    // Their words stand behind the text. What the model adds to it has to be in them too.
+    const added =
+      found === null || authority !== 'user'
+        ? []
+        : [
+            ...weakeningsIn(content, discoveryDefaultsFor(entry.kind))
+              .filter(({ how }) => !asksTo(context.person, found, text, how))
+              .map(({ field }) => field),
+            ...(content.detail === undefined || behind(content.detail, said) !== null
+              ? []
+              : (['detail'] as const)),
+          ];
+    if (added.length > 0)
+      notes.push(
+        `"${text}": left out ${added.join(', ')}, because the person did not say that. Ask them, then revise it.`,
+      );
     const known = existing(entry.kind, text);
     const linked = links(textList(entry.links), text);
     if (known !== undefined) {
@@ -283,7 +318,9 @@ export const planDiscoveryChanges = (
         kind: entry.kind,
         key: `@${index}`,
         content: {
-          ...content,
+          ...Object.fromEntries(
+            Object.entries(content).filter(([key]) => !(added as readonly string[]).includes(key)),
+          ),
           ...(reason === undefined ? {} : { reason }),
           text,
           ...(linked.length === 0 ? {} : { links: linked }),
@@ -317,7 +354,7 @@ export const planDiscoveryChanges = (
       else if (
         !byPerson &&
         (found === null ||
-          !(agreedTo(context.person, found.quote, value) || covers(found.message, value)))
+          !(agreedTo(context.person, found.quote, value) || saidIn(context.person, found, value)))
       )
         problems.push(
           `To confirm "${entry.id}", show it to the person, and put their exact words of agreement from their latest message in "said".`,
@@ -336,17 +373,26 @@ export const planDiscoveryChanges = (
     const latest = item.confirmation ?? item.stamp;
     const found = byPerson ? null : wordsSince(context.person, latest.instructionReference, said);
     const text = textOf(entry.text);
+    const weaker: readonly Weakening[] =
+      entry.action === 'remove'
+        ? ['remove']
+        : weakeningsIn(entry, item.content).map(({ how }) => how);
     // New wording is theirs only when they wrote it, or said yes to a message that had it.
     const proven =
       byPerson ||
       (found !== null &&
         (text === undefined
-          ? // A new priority or scope, or a removal: their words must name the thing itself.
-            speaksOf(found, item.content.text) ||
-            agreedTo(context.person, found.quote, item.content.text)
-          : (covers(found.message, text) &&
+          ? speaksOf(found, item.content.text) ||
+            agreedTo(context.person, found.quote, item.content.text) ||
+            weaker.length > 0
+          : (saidIn(context.person, found, text) &&
               speaksOfChange(found.message, item.content.text, text)) ||
-            agreedTo(context.person, found.quote, text)));
+            agreedTo(context.person, found.quote, text)) &&
+        // Less of what they asked for takes words that ask for less, not only words about it.
+        weaker.every((how) => asksTo(context.person, found, item.content.text, how)) &&
+        (entry.detail === undefined ||
+          saidIn(context.person, found, entry.detail) ||
+          agreedTo(context.person, found.quote, entry.detail)));
     if (entry.action === 'confirm') {
       // The person cannot have agreed, in the same message, to something written after it.
       const early =
@@ -357,7 +403,7 @@ export const planDiscoveryChanges = (
           early ||
           !(
             agreedTo(context.person, found.quote, item.content.text) ||
-            covers(found.message, item.content.text)
+            saidIn(context.person, found, item.content.text)
           ))
       )
         problems.push(
@@ -380,7 +426,10 @@ export const planDiscoveryChanges = (
         !byPerson &&
         (found === null ||
           doesNotKnow(found.quote) ||
-          !(covers(found.message, resolution) || agreedTo(context.person, found.quote, resolution)))
+          !(
+            saidIn(context.person, found, resolution) ||
+            agreedTo(context.person, found.quote, resolution)
+          ))
       )
         problems.push(
           found !== null || (said !== undefined && doesNotKnow(said))
@@ -398,7 +447,7 @@ export const planDiscoveryChanges = (
     }
     if (owned && !proven) {
       problems.push(
-        `The person said ${id}: "${item.content.text}". Only they can change it: put their exact words from a later message in "said", or ask them first.`,
+        `The person said ${id}: "${item.content.text}". Only they can change it: put their exact words from a later message that ask for this change in "said", or ask them first.`,
       );
       continue;
     }
