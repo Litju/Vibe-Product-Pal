@@ -71,6 +71,35 @@ export const wayTo = (
   return null;
 };
 
+/** The fields by which a rule groups rows, or tells them apart. */
+const groupedBy = (rule: EntityInvariant): readonly string[] =>
+  rule.kind === 'unique-together'
+    ? rule.fields
+    : rule.kind === 'limit' || rule.kind === 'no-overlap'
+      ? rule.scope
+      : [];
+
+/**
+ * Optional text that such a rule looks at. Blank text says no more than nothing, so it is stored
+ * as null: otherwise "", " " and null would each be a group of their own.
+ */
+export const blankAsNull = (entity: Pick<SystemEntity, 'fields' | 'invariants'>): EntityField[] =>
+  entity.fields.filter(
+    ({ name, type, required }) =>
+      type === 'text' &&
+      !required &&
+      entity.invariants.some((rule) => groupedBy(rule).includes(name)),
+  );
+
+/** Whether the range of a no-overlap rule has no `ordered` rule to put its start before its end. */
+export const unorderedRange = (
+  entity: Pick<SystemEntity, 'invariants'>,
+  { start, end }: Extract<EntityInvariant, { readonly kind: 'no-overlap' }>,
+): boolean =>
+  !entity.invariants.some(
+    (rule) => rule.kind === 'ordered' && rule.left === start && rule.right === end,
+  );
+
 /** The value a new row starts with, when the plan fixes one. */
 export const startOf = (entity: Pick<SystemEntity, 'fields' | 'invariants'>, name: string) => {
   const flow = entity.invariants.find((rule) => rule.kind === 'transitions' && rule.field === name);

@@ -79,6 +79,17 @@ const databaseFault = (error: unknown): DatabaseFault | null => {
   return null;
 };
 
+/** The database ends one of two requests that wait for each other and undoes it, so it can run again. */
+export const retried = async <T>(work: () => PromiseLike<T>): Promise<T> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt === 3 || !['40P01', '40001'].includes(databaseFault(error)?.code ?? '')) throw error;
+    }
+  }
+};
+
 const fieldMessages = (constraint: string, message: string): FieldErrors => {
   const fields: FieldErrors = {};
   for (const name of constraintFields[constraint] ?? []) fields[name] = message;
@@ -102,6 +113,11 @@ export const databaseError = (error: unknown, method: string): ApiError | null =
       return new ApiError(422, 'VALIDATION_FAILED', rule ?? 'A value breaks a business rule.', fieldMessages(fault.constraint, rule ?? 'breaks a business rule'));
     case '23502':
       return new ApiError(422, 'VALIDATION_FAILED', 'A required value is missing.', fieldMessages(fault.constraint, 'is required'));
+    case '40P01':
+    case '40001':
+      return new ApiError(409, 'CONFLICT', 'Someone else changed this at the same time. Try again.');
+    case '22021':
+      return new ApiError(422, 'VALIDATION_FAILED', 'Text contains a character that cannot be stored.');
     case '22001':
     case '22003':
     case '22007':

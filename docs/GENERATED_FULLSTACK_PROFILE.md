@@ -74,7 +74,13 @@ Errors always look like `{"error":{"code","message","fields"?}}`:
 | 409    | `CONFLICT`          | Unique, delete-restrict, `no-overlap` or `transitions` failure |
 | 422    | `VALIDATION_FAILED` | Field validation, `ordered`, or a reference to a missing row   |
 
-`fields` maps a field name to one message. Unknown body fields are a `422`.
+`fields` maps a field name to one message. Unknown body fields are a `422`. So is required text of
+only spaces; other text is stored with the spaces it came with. Text with a NUL character, which
+PostgreSQL cannot store, is a `422` without `fields`.
+
+On a PostgreSQL server, a delete and a change of a row that points at the deleted one can wait for
+each other. The database then undoes one of the two, and the server runs it again, three times at
+most. After that it answers `409`, and the person can try again.
 
 Invariants are enforced on the server for create **and** update, against the
 merged row. `no-overlap` runs inside a transaction that first takes
@@ -95,6 +101,21 @@ generated suite and checked from outside. These kinds exist:
 | `required-when`   | An optional field is filled in while an enum holds one of these values            | 422          |
 | `locked-when`     | While an enum holds one of these values, nothing else changes, and no one deletes | 409          |
 | `limit`           | At most `max` rows with the same scope, counted under a table lock                | 409          |
+
+Fields left empty count as one value. Three open loans without a branch are three loans of the same
+group, and two rows that both leave the same `unique-together` field empty share it. Blank text says
+no more than nothing: the server stores it as `null` in an optional text field that a
+`unique-together` rule or the scope of a `limit` or `no-overlap` rule names, so `""`, `" "`, `null` and
+a field left out are the same there. The database does its part with `UNIQUE NULLS NOT DISTINCT`,
+which needs PostgreSQL 15 or newer. Any other optional text is stored as it was sent.
+
+A `no-overlap` range has to end after it starts. When no `ordered` rule says so, the rule itself
+answers `422` and names the end field.
+
+Seed rows go into the database directly, so a new data model is refused when one of its rows breaks a
+rule of the same model. The message names the row and the rule. `locked-when` is the one kind that
+seed rows cannot break, and for `transitions` the state only has to be one a row can get to. A model
+that was saved before this check still opens (`packages/domain/src/seed-rules.ts`).
 
 System rules, constraints and failure modes are prose. Each may name what enforces it in
 `enforcedBy`: rules of the data model as `entity.rule_id`, or `access`. A name the model does not

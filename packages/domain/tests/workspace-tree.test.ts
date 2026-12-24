@@ -484,6 +484,42 @@ describe('applyWorkspaceOperations', () => {
     ]);
   });
 
+  it('renames a file or its folder by case only', () => {
+    const base = [...files, { path: 'src/Foo.ts', content: 'foo' }];
+    const rename = (to: string, tree = base) =>
+      applyWorkspaceOperations(tree, [
+        { type: 'rename', path: 'src/Foo.ts', to, baseSha256: sha256Text('foo') },
+      ]);
+    for (const to of ['src/foo.ts', 'src/FOO.ts', 'SRC/Foo.ts']) {
+      const result = rename(to);
+      if (!result.ok) throw new Error(result.error.message);
+      expect(result.value.files).toHaveLength(base.length);
+      expect(result.value.changed).toHaveLength(2);
+      expect(result.value.changed).toEqual(
+        expect.arrayContaining([
+          { path: 'src/Foo.ts', before: 'foo', after: null },
+          { path: to, before: null, after: 'foo' },
+        ]),
+      );
+    }
+    // Another file that differs only by case is still in the way.
+    const twice = rename('src/FOO.ts', [...base, { path: 'src/foo.ts', content: 'other' }]);
+    expect(!twice.ok && twice.error.code).toBe('PATH_COLLISION');
+  });
+
+  it('refuses names that become another name on disk', () => {
+    for (const path of [
+      'src/COM1 .ts',
+      'src/aux  .ts',
+      'NUL ./x.ts',
+      'src/a\ud800.ts',
+      'src/\udc00a.ts',
+    ])
+      rejectedWith(path, 'INVALID_PATH');
+    expect(validateWorkspacePath('src/\u{1f600}.ts').ok).toBe(true);
+    expect(validateWorkspacePath('src/COM1 notes.ts').ok).toBe(true);
+  });
+
   it('treats reserved names the same in any case, as Windows does', () => {
     for (const path of ['Data/x.ts', 'DIST/x.ts', '.VPP/x.json', '.Git/x.ts', 'src/Dist/x.ts'])
       rejectedWith(path, 'RESERVED_PATH');

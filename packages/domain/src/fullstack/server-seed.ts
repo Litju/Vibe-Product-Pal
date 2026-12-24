@@ -1,3 +1,4 @@
+import { blankAsNull } from '../rule-support';
 import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
 import { swap } from './access-server';
 import { jsLiteral, jsString } from './naming';
@@ -29,9 +30,15 @@ const rowLiteral = (
   scoped: boolean,
 ): string => {
   const cells: string[] = scoped ? ['...owner'] : [];
+  const blanks = blankAsNull(entity);
   for (const field of entity.fields) {
     // The table type asks for a required column even when the database has a default for it.
     const value = row[field.name] ?? (scoped && field.required ? field.defaultValue : undefined);
+    const stored = value ?? field.defaultValue;
+    if (blanks.includes(field) && typeof stored === 'string' && stored.trim() === '') {
+      cells.push(jsString(field.name) + ': null');
+      continue;
+    }
     if (value === undefined) continue;
     cells.push(jsString(field.name) + ': ' + renderValue(field, value, plurals));
   }

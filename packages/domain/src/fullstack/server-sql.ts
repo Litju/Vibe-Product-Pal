@@ -65,6 +65,12 @@ const fieldChecks = (field: EntityField): string[] => {
   return checks;
 };
 
+/** Whether a unique-together rule names a field that may be empty. Empty then counts as one value. */
+const mayBeEmpty = (
+  entity: SystemEntity,
+  { fields }: Extract<EntityInvariant, { kind: 'unique-together' }>,
+): boolean => entity.fields.some(({ name, required }) => !required && fields.includes(name));
+
 const orderedCheck = (invariant: Extract<EntityInvariant, { kind: 'ordered' }>): string =>
   quoteIdent(invariant.left) + ' < ' + quoteIdent(invariant.right);
 
@@ -126,7 +132,7 @@ const createTable = (entity: SystemEntity, scoped: boolean): string => {
       lines.push(
         'CONSTRAINT ' +
           quoteIdent(constraintNames.uniqueTogether(entity.plural, invariant.id)) +
-          ' UNIQUE (' +
+          (mayBeEmpty(entity, invariant) ? ' UNIQUE NULLS NOT DISTINCT (' : ' UNIQUE (') +
           [...(scoped ? ['organization_id'] : []), ...invariant.fields].map(quoteIdent).join(', ') +
           ')',
       );
@@ -306,7 +312,8 @@ const tableFor = (entity: SystemEntity, scoped: boolean): string => {
           [...(scoped ? ['organization_id'] : []), ...invariant.fields]
             .map((name) => 'table.' + name)
             .join(', ') +
-          ')',
+          ')' +
+          (mayBeEmpty(entity, invariant) ? '.nullsNotDistinct()' : ''),
       );
   for (const field of entity.fields)
     if (field.type === 'reference')
