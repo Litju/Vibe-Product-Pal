@@ -735,6 +735,20 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
             c.check(!seen.items.some((item) => item.id === row.id), 'a colleague lists the row');
             c.equal(seen.total, seen.items.length, 'the total must not count hidden rows');
           }
+          // Pointing at a hidden row would show that it exists, and put things into it.
+          for (const child of hidden ? entities : []) {
+            const link = child.fields.find((field) => field.references === entity.name);
+            if (link === undefined || !contractFor(access, child).may(limitedRole, 'create'))
+              continue;
+            const body = await bodyFor(child, limitedRole, colleague);
+            const point = (target) =>
+              colleague.browser.send('POST', `/api/${child.plural}`, {
+                body: { ...body, [link.name]: target },
+              });
+            const pointing = await point(row.id);
+            refused(c, pointing, 422, `a colleague points a ${child.name} at it`);
+            c.equal(pointing.json, (await point(2147483000)).json, 'as if it did not exist');
+          }
           const away = hidden ? 404 : 403;
           if (has('update') && patch !== null && contract.limited(limitedRole, 'update')) {
             if (contract.may(limitedRole, 'update')) {
@@ -782,6 +796,17 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
           c.check(way !== undefined, 'a guarded value must be reachable');
           let probed = 0;
           for (const [role, [person]] of colleagues) {
+            if (!has('update') && contract.may(role, 'create')) {
+              // Rows that never change get the value when they are added, or not at all.
+              const body = {
+                ...(await bodyFor(entity, role, person)),
+                [guard.field]: guard.values[0],
+              };
+              const reply = await person.browser.send('POST', path, { body });
+              const wanted = guard.roles.includes(role) ? 201 : 403;
+              c.equal(reply.status, wanted, `${role} adds a row that is ${guard.values[0]}`);
+              probed += 1;
+            }
             if (!contract.may(role, 'update')) continue;
             const row = contract.may(role, 'create')
               ? await rowOf(entity, role, person)

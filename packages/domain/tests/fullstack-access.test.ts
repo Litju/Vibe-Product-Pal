@@ -107,6 +107,48 @@ describe('an app with an access contract', () => {
     }
   });
 
+  it('refuses a reference to a row the person cannot see', () => {
+    const [slot] = calendar.entities;
+    const member = ['admin', 'member'];
+    const linked: SystemDataModel = {
+      entities: [
+        slot!,
+        {
+          ...slot!,
+          name: 'note',
+          plural: 'notes',
+          invariants: [],
+          fields: [
+            {
+              name: 'slot_id',
+              label: 'Slot',
+              type: 'reference',
+              required: true,
+              references: 'slot',
+              onDelete: 'restrict',
+            },
+          ],
+        },
+      ],
+      access: {
+        ...calendar.access!,
+        entities: [
+          {
+            entity: 'slot',
+            allow: { list: member, read: member, create: member },
+            ownRows: { roles: ['member'], operations: ['read'] },
+          },
+          { entity: 'note', allow: { list: member, read: member, create: member } },
+        ],
+      },
+    };
+    expect(parseSystemDataModel(linked).ok).toBe(true);
+    const route = routeFileTs(linked.entities[1]!, linked);
+    expect(route).toContain('await checkReferences(tx, auth, values);');
+    expect(route).toContain('eq(slotsTable.created_by, auth.userId)');
+    expect(routeFileTs(linked.entities[0]!, linked)).not.toContain('checkReferences');
+  });
+
   it('has a rule for each route the specification names, and guards before any of them', () => {
     for (const { method, path } of spec.endpoints)
       expect(file('server/auth/policy.ts')).toContain(`"${method} ${path}": [`);
