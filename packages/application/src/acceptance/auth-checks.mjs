@@ -134,8 +134,8 @@ export const signUpClient = async (base, tag) => (await signUp(base, `client-${t
 
 /** Signs up an account whose email and password can be typed into the app's own form. */
 export const signUpAccount = async (base, name) => {
-  await signUp(base, name);
-  return { email: emailOf(name), password: PASSWORD };
+  const { client } = await signUp(base, name);
+  return { email: emailOf(name), password: PASSWORD, client };
 };
 
 const signIn = async (base, name, password = PASSWORD, browser = new Browser(base)) => {

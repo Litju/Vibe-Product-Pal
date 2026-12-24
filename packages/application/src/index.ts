@@ -30,4 +30,5 @@ export * from './app-browser';
 export * from './running-app-service';
 export * from './prototype-application-service';
 export { observeRequirements } from './acceptance/observe.mjs';
+export { signUpAccount } from './acceptance/auth-checks.mjs';
 export { observeScreens } from './acceptance/observe-screens';

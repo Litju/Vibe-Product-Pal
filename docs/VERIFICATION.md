@@ -24,7 +24,8 @@ The first check is the app's claim about itself. Only the second one proves a re
 
 **Run checks** on a full-stack app ends with the step `requirements`. It starts a second copy of the
 app with an empty database, observes it over HTTP from outside, restarts it, and, where the
-computer has a browser, opens each planned screen and follows a link to it. The result is
+computer has a browser, opens each planned screen, follows a link to it, and fills in and sends each
+planned form. What a form saved is read back over HTTP and not from the page. The result is
 `AcceptanceEvidence` (`packages/domain/src/verification.ts`), bound to the source fingerprint, the
 plan fingerprint and a finished run. Evidence for anything else proves nothing.
 
@@ -33,9 +34,10 @@ verified". What `tests/run.ts` prints about requirements is kept as the app's ow
 never counted. The step fails when an observation or any other step of it failed, and also when
 this computer cannot run the copy at all.
 
-Run checks does not prove everything the qualifier does. Forms, the account screens, session
-expiry and invitation expiry are listed as not observed, so an app with a form is never shown as
-fully verified there. Only the qualifier covers them.
+Run checks does not prove everything the qualifier does. The account screens, session expiry and
+invitation expiry are listed as not observed, and so is a form that no planned screen shows whole.
+Without a browser on the computer, no screen and no form is observed. Only the qualifier covers
+these.
 
 The last result of each check is stored with the project: exit code, duration, time, the
 fingerprint of the exact source and the fingerprint of the plan. It is shown after a reload,

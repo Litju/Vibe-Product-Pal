@@ -167,8 +167,9 @@ export class Sampler {
     switch (field.type) {
       case 'text': {
         const tail = ` ${this.tag}-${slot}`;
-        const room = Math.max(1, (field.maxLength ?? 60) - tail.length);
-        return field.label.slice(0, room) + tail;
+        const most = field.maxLength ?? 60;
+        // The end is what makes it unique, so a short field loses the beginning.
+        return (field.label.slice(0, Math.max(0, most - tail.length)) + tail).slice(-most).trim();
       }
       case 'integer':
       case 'number': {

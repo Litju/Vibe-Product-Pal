@@ -101,6 +101,10 @@ System rules, constraints and failure modes are prose. Each may name what enforc
 have is refused. Prose that names nothing stays an `ImplementationGap`, so a person sees that it is
 not enforced.
 
+A state model needs no such name. It counts as built when an entity has a `transitions` rule with the
+same state names, the same start and the same changes. Any difference is reported as a gap. Control
+flows are not generated and are always a gap.
+
 ## Generator entry points
 
 All live in `packages/domain/src/fullstack/`, are pure and deterministic, and
