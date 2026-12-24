@@ -7,7 +7,10 @@ import {
   serviceFailure,
 } from '../../../../src/server/api-helpers';
 import { isAuthorizedResponse, requireProjectAccess } from '../../../../src/server/auth';
-import { projectDirectoryService } from '../../../../src/server/services';
+import {
+  projectDirectoryService,
+  prototypeApplicationServiceForRequest,
+} from '../../../../src/server/services';
 import type { ProjectDirectoryResult, ProjectSummary } from '@vibeproductpal/application';
 
 export const runtime = 'nodejs';
@@ -73,7 +76,13 @@ export async function PATCH(
   }
 }
 
-/** Deletes a project permanently. Only its owner can. */
+/** Ending sandboxes of a hosted project takes a request to each of them. */
+export const maxDuration = 120;
+
+/**
+ * Deletes a project permanently. Only its owner can. Its app and sandboxes end first: once the
+ * project is gone, nobody could find or stop them, so a failure keeps the project.
+ */
 export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ projectId: string }> },
@@ -83,10 +92,19 @@ export async function DELETE(
   if (invalid !== null) return invalid;
   const access = await requireProjectAccess(request, projectId);
   if (isAuthorizedResponse(access)) return access;
+  const principal = { subject: access.principal.subject };
   try {
-    const deleted = await projectDirectoryService.delete(projectId, {
-      subject: access.principal.subject,
-    });
+    const refused = await projectDirectoryService.mayDelete(projectId, principal);
+    if (refused !== null) return directoryResponse(refused);
+    const ended = await prototypeApplicationServiceForRequest(
+      request.headers.get('x-vercel-oidc-token') ?? undefined,
+    ).removeSandboxes(projectId);
+    if (!ended.success)
+      return serviceFailure(
+        `The project was not deleted, because its app could not be stopped. ${ended.error.message}`,
+        503,
+      );
+    const deleted = await projectDirectoryService.delete(projectId, principal);
     return deleted.ok
       ? NextResponse.json({ success: true, projectId })
       : directoryResponse(deleted);

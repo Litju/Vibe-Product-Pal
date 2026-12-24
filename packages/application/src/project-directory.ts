@@ -190,14 +190,24 @@ export class ProjectDirectoryService {
       return { ...current, archivedAt: this.options.now() };
     });
 
-  public delete = async (
+  /** Null when this person may delete the project, otherwise why not. */
+  public mayDelete = async (
     projectId: string,
     principal: AuthenticatedPrincipal,
-  ): Promise<ProjectDirectoryResult<true>> => {
+  ): Promise<ProjectDirectoryResult<never> | null> => {
     const role = await this.repository.projectRole(projectId, principal.subject);
     if (role === null) return fail('PROJECT_NOT_FOUND', 'That project could not be found.');
     if (role !== 'owner')
       return fail('PROJECT_FORBIDDEN', 'Only the project owner can delete a project.');
+    return null;
+  };
+
+  public delete = async (
+    projectId: string,
+    principal: AuthenticatedPrincipal,
+  ): Promise<ProjectDirectoryResult<true>> => {
+    const refused = await this.mayDelete(projectId, principal);
+    if (refused !== null) return refused;
     const deleted = await this.repository.deleteProject(projectId);
     return deleted.ok
       ? { ok: true, value: true }

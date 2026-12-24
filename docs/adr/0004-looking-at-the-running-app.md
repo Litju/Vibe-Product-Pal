@@ -33,7 +33,9 @@ is possible but was not tried, so nothing here claims it.
 ### What a picture is bound to
 
 `VisualContext` gained the source `running-app` and an `app` binding: origin, sandbox, run and
-source fingerprint. A run id is new on every start. The app, the saved source and the project
+source fingerprint. A run id is new on every start. A built app keeps the fingerprint it was
+started from. A development server shows every edit at once, so its fingerprint is that of the
+files as they are now, and matches nothing while an edit is being written. The app, the saved source and the project
 revision are read before and after a visit. If any of them changed, everything that was seen is
 discarded with `APP_CHANGED`. `source: 'other'` says that the app was not started from the
 saved source: it is a prepared change or an older version.
@@ -46,7 +48,8 @@ rule drops a blank drawing of any other step instead of sending it.
 
 `prototype_browser` has `observe` and `act`. Steps are navigate, click, fill, select and
 press. An element is named by role and name or by label. There is no way to send a script. A
-visit has at most 12 steps, 8 seconds each and 45 seconds in all; text, lists and pictures are
+visit has at most 12 steps, 8 seconds each and 45 seconds in all, of which the last 8 are kept
+for the report, so slow steps never cost the evidence of those before them; text, lists and pictures are
 cut to fixed sizes (`APP_BROWSER_LIMITS`). Each visit starts in an empty browser. What the app
 keeps in its own database stays, so an `act` really uses the app, and needs an editor.
 

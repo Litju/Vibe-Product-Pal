@@ -38,6 +38,7 @@ export class AppBrowserWindows {
     { readonly window: BrowserWindow; readonly origin: string; readonly timer: NodeJS.Timeout }
   >();
   private nextWindow = 0;
+  private closed = false;
 
   public constructor(
     private readonly server: ServerChannel,
@@ -49,7 +50,9 @@ export class AppBrowserWindows {
     });
   }
 
+  /** For good: the person's window is gone, and a new hidden one would keep the program alive. */
   public closeAll(): void {
+    this.closed = true;
     for (const id of [...this.windows.keys()]) this.close(id);
   }
 
@@ -90,6 +93,7 @@ export class AppBrowserWindows {
 
   private async open(request: Extract<AppBrowserRequest, { type: 'open' }>): Promise<number> {
     const { origin, width, height } = request;
+    if (this.closed) throw new Error('This program is closing.');
     if (!isRunningAppOrigin(origin, this.ownOrigins))
       throw new Error('Only an app running on this computer can be looked at.');
     if (this.windows.size >= MAX_WINDOWS) throw new Error('Too many windows are open.');

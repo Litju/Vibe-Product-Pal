@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { workspaceFingerprintFor, type CanonicalSourceFile } from '@vibeproductpal/application';
 import {
   RemoteProductionSandboxBackend,
+  RemoteSandboxGoneError,
   validateRemoteDiffPromotion,
   type RemoteSandboxFactory,
   type RemoteSandboxMachine,
@@ -34,10 +35,46 @@ class FakeMachine implements RemoteSandboxMachine {
   public readonly commands: Parameters<RemoteSandboxMachine['run']>[0][] = [];
   public readonly directories: string[] = [];
   public stopped = false;
+  public labels: Readonly<Record<string, string>> = {};
+  public pending = false;
+  public expiresAt = Date.now() + 45 * 60_000;
+  /** The process that serves an app, as `/proc` would show it. */
+  public process: { readonly run: string | undefined; answers: boolean } | null = null;
+  /** A process that no signal ends. */
+  public stuck = false;
+  /** Called with each command before it runs, so a test can act in the middle of a start. */
+  public onRun: (command: Parameters<RemoteSandboxMachine['run']>[0]) => Promise<void> | void =
+    () => undefined;
   public constructor(
     public readonly id: string,
     private readonly ports: readonly number[] = [],
   ) {}
+  public async alive() {
+    return !this.stopped;
+  }
+  public async tags() {
+    this.assertRunning();
+    return this.labels;
+  }
+  public async setTags(tags: Readonly<Record<string, string>>) {
+    this.assertRunning();
+    expect(Object.keys(tags).length).toBeLessThanOrEqual(5);
+    for (const value of Object.values(tags)) expect(value.length).toBeLessThanOrEqual(256);
+    this.labels = tags;
+  }
+  private assertRunning() {
+    if (this.stopped) throw new RemoteSandboxGoneError();
+  }
+  private script(source: string): number {
+    if (source.includes('SIGTERM')) {
+      if (this.process === null) return 3;
+      if (this.stuck) return 1;
+      this.process = null;
+      return 0;
+    }
+    if (this.process === null) return 3;
+    return this.process.answers && source.includes(`VPP_APP_RUN=${this.process.run}`) ? 0 : 4;
+  }
   public async writeFiles(entries: readonly { readonly path: string; readonly content: string }[]) {
     for (const entry of entries) this.stored.set(entry.path, entry.content);
   }
@@ -57,8 +94,16 @@ class FakeMachine implements RemoteSandboxMachine {
     readonly cwd: string;
     readonly timeoutMs: number;
     readonly detached?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
   }) {
+    this.assertRunning();
     this.commands.push(input);
+    await this.onRun(input);
+    if (input.signal?.aborted === true) throw new Error('aborted');
+    if (input.detached === true) this.process = { run: input.env?.VPP_APP_RUN, answers: true };
+    if (input.cmd === 'node' && input.args[0] === '-e')
+      return { exitCode: this.script(input.args[1] ?? ''), output: async () => '' };
     const lockDir = input.args.find((argument) => argument.startsWith('--lockfile-dir='));
     if (input.cmd === 'pnpm' && input.args[0] === 'install' && lockDir !== undefined) {
       const directory = posix.resolve(input.cwd, lockDir.slice('--lockfile-dir='.length));
@@ -112,21 +157,15 @@ class FakeFactory implements RemoteSandboxFactory {
   public async create(input: Parameters<RemoteSandboxFactory['create']>[0]) {
     this.inputs.push(input);
     const machine = new FakeMachine(`remote-${this.machines.length + 1}`, input.ports);
+    machine.labels = input.tags;
     this.machines.push(machine);
     return machine;
   }
-  /** Sandboxes other server instances opened, by name. */
-  public readonly elsewhere = new Map<string, { readonly exitCode: number; runs: number }>();
   public readonly prefixes: string[] = [];
+  /** Every server instance sees the sandboxes of all of them. */
   public async running(namePrefix: string) {
     this.prefixes.push(namePrefix);
-    return [...this.elsewhere].map(([id, sandbox]) => ({
-      id,
-      run: async () => {
-        sandbox.runs += 1;
-        return sandbox.exitCode;
-      },
-    }));
+    return this.machines.filter(({ stopped }) => !stopped);
   }
 }
 
@@ -317,39 +356,6 @@ describe('RemoteProductionSandboxBackend', () => {
     });
   });
 
-  it('stops the app here and in sandboxes other server instances opened, creating none', async () => {
-    const factory = new FakeFactory();
-    const backend = new RemoteProductionSandboxBackend(factory);
-    const source = files();
-    const revision = {
-      canonicalRevision: 1,
-      workspaceFingerprint: workspaceFingerprintFor(source),
-    };
-    const identity = { projectId: 'project-stop', sessionId: 'session-1' };
-    const sandbox = await backend.ensurePrototypeSession(identity);
-    await backend.syncCanonicalWorkspace({ sandbox, ...identity, ...revision, files: source });
-    await backend.preview({ sandbox, ...revision, action: 'start' });
-    expect(await backend.runningApps('project-stop')).toMatchObject([
-      { sandboxId: sandbox.id, sourceFingerprint: revision.workspaceFingerprint },
-    ]);
-    expect(await backend.runningApps('another')).toEqual([]);
-
-    factory.elsewhere.set('remote-1', { exitCode: 0, runs: 0 });
-    factory.elsewhere.set('serving', { exitCode: 0, runs: 0 });
-    factory.elsewhere.set('idle', { exitCode: 3, runs: 0 });
-    expect(await backend.stopApps('project-stop')).toBe(2);
-    expect(factory.elsewhere.get('remote-1')!.runs).toBe(0);
-    expect(await backend.runningApps('project-stop')).toEqual([]);
-    expect(factory.machines).toHaveLength(1);
-    expect(factory.machines[0]!.stopped).toBe(false);
-    // The prefix finds this project's sandboxes and nobody else's.
-    const name = (factory.inputs[0] as { readonly name: string }).name;
-    expect(name.startsWith(factory.prefixes[0]!)).toBe(true);
-
-    factory.elsewhere.set('broken', { exitCode: 1, runs: 0 });
-    await expect(backend.stopApps('project-stop')).rejects.toThrow(/did not stop/u);
-  });
-
   it('keeps generated pnpm locks outside the source diff and clears them on canonical sync', async () => {
     const factory = new FakeFactory();
     const backend = new RemoteProductionSandboxBackend(factory);
@@ -478,7 +484,7 @@ describe('RemoteProductionSandboxBackend', () => {
       expect.arrayContaining([
         expect.objectContaining({
           networkPolicy: 'deny-all',
-          tags: { owner: 'vpp', purpose: 'prototype' },
+          tags: { owner: 'vpp', purpose: 'prototype', session: 'pal-session' },
         }),
         expect.objectContaining({
           networkPolicy: 'deny-all',
@@ -486,5 +492,196 @@ describe('RemoteProductionSandboxBackend', () => {
         }),
       ]),
     );
+  });
+});
+
+describe('the app of a project on several server instances', () => {
+  const source = files();
+  const revision = { canonicalRevision: 1, workspaceFingerprint: workspaceFingerprintFor(source) };
+  const identity = { projectId: 'project-stop', sessionId: 'session-1' };
+  const setup = async () => {
+    const factory = new FakeFactory();
+    const here = new RemoteProductionSandboxBackend(factory);
+    const there = new RemoteProductionSandboxBackend(factory);
+    const sandbox = await here.ensurePrototypeSession(identity);
+    await here.syncCanonicalWorkspace({ sandbox, ...identity, ...revision, files: source });
+    const start = (more: { readonly askedAt?: number } = {}) =>
+      here.preview({ sandbox, ...revision, action: 'start', ...more });
+    return { factory, here, there, sandbox, start, machine: factory.machines[0]! };
+  };
+
+  it('is seen and stopped from another instance, which opens no sandbox', async () => {
+    const { factory, here, there, sandbox, start, machine } = await setup();
+    await start();
+    const app = {
+      sandboxId: sandbox.id,
+      sessionId: 'session-1',
+      url: 'https://sandbox.example.test:4173',
+      sourceFingerprint: revision.workspaceFingerprint,
+    };
+    const [seen] = await there.runningApps('project-stop');
+    expect(seen).toMatchObject(app);
+    expect(await here.runningApps('project-stop')).toEqual([seen]);
+
+    expect(await there.stopApps('project-stop')).toBe(1);
+    expect(machine.process).toBeNull();
+    expect(await here.runningApps('project-stop')).toEqual([]);
+    expect(await here.appCrashed('project-stop')).toBe(false);
+    expect(await here.stopApps('project-stop')).toBe(0);
+    expect(factory.machines).toHaveLength(1);
+    expect(machine.stopped).toBe(false);
+    const { name } = factory.inputs[0] as { readonly name: string };
+    expect(name.startsWith(factory.prefixes[0]!)).toBe(true);
+  });
+
+  it('says so when an app would not stop, and when it cannot be known what runs', async () => {
+    const { there, start, machine } = await setup();
+    await start();
+    machine.stuck = true;
+    await expect(there.stopApps('project-stop')).rejects.toThrow(/did not stop/u);
+    machine.stuck = false;
+    machine.process!.answers = false;
+    await expect(there.runningApps('project-stop')).rejects.toThrow(/does not answer/u);
+    machine.process = null;
+    expect(await there.runningApps('project-stop')).toEqual([]);
+    expect(await there.appCrashed('project-stop')).toBe(true);
+  });
+
+  it.each([
+    ['while it installs', (cmd: string, args: readonly string[]) => args[0] === 'install'],
+    ['just before the launch', (cmd: string) => cmd === 'launch'],
+  ])('gives a start up when another instance is told to stop %s', async (_name, at) => {
+    const { there, start, machine } = await setup();
+    let stopped: number | null = null;
+    machine.onRun = async ({ cmd, args, detached }) => {
+      if (stopped !== null || !at(detached === true ? 'launch' : cmd, args)) return;
+      stopped = -1;
+      stopped = await there.stopApps('project-stop');
+    };
+    await expect(start()).rejects.toThrow(/stopped while it was starting/u);
+    expect(stopped).toBe(0);
+    expect(machine.process).toBeNull();
+    machine.onRun = () => undefined;
+    await expect(start({ askedAt: Date.now() + 1 })).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('is not fooled when writing its record covers the mark of a stop', async () => {
+    const { there, start, machine } = await setup();
+    const setTags = machine.setTags.bind(machine);
+    let once = true;
+    machine.setTags = async (tags) => {
+      if (once && tags.app !== undefined) {
+        once = false;
+        await there.stopApps('project-stop');
+      }
+      await setTags(tags);
+    };
+    await expect(start()).rejects.toThrow(/stopped while it was starting/u);
+    expect(await there.runningApps('project-stop')).toEqual([]);
+  });
+
+  it('gives a start up that was asked for before the stop and only reaches the sandbox after', async () => {
+    const { there, start } = await setup();
+    const askedAt = Date.now() - 5;
+    await there.stopApps('project-stop');
+    await expect(start({ askedAt })).rejects.toThrow(/stopped while it was starting/u);
+  });
+
+  it('marks a sandbox that is still being created', async () => {
+    const { there, start, machine } = await setup();
+    const askedAt = Date.now() - 5;
+    machine.pending = true;
+    const before = machine.commands.length;
+    expect(await there.stopApps('project-stop')).toBe(0);
+    expect(machine.commands).toHaveLength(before);
+    machine.pending = false;
+    await expect(start({ askedAt })).rejects.toThrow(/stopped while it was starting/u);
+  });
+
+  it('does not wait for an install when it is stopped on the same instance', async () => {
+    const { here, start, machine } = await setup();
+    let installing!: () => void;
+    const reached = new Promise<void>((resolve) => (installing = resolve));
+    machine.onRun = ({ args, signal }) => {
+      if (args[0] !== 'install') return;
+      installing();
+      // Runs for as long as nobody gives it up.
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+      );
+    };
+    const starting = start();
+    starting.catch(() => undefined);
+    await reached;
+    await here.stopApps('project-stop');
+    await expect(starting).rejects.toThrow(/stopped while it was starting/u);
+  });
+
+  it('ends the app before its folder is replaced', async () => {
+    const { here, sandbox, start, machine } = await setup();
+    await start();
+    const removedWhileRunning: string[] = [];
+    const remove = machine.remove.bind(machine);
+    machine.remove = async (path) => {
+      if (machine.process !== null) removedWhileRunning.push(path);
+      await remove(path);
+    };
+    await here.syncCanonicalWorkspace({ sandbox, ...identity, ...revision, files: source });
+    expect(removedWhileRunning).toEqual([]);
+    expect(machine.process).toBeNull();
+  });
+
+  it('forgets a sandbox that has ended, and never runs anything in it', async () => {
+    const { factory, here, sandbox, start, machine } = await setup();
+    await start();
+    machine.stopped = true;
+    expect(await here.runningApps('project-stop')).toEqual([]);
+    expect(await here.stopApps('project-stop')).toBe(0);
+    await expect(here.destroy(sandbox)).resolves.toBeUndefined();
+    const next = await here.ensurePrototypeSession(identity);
+    expect(next.id).not.toBe(sandbox.id);
+    // Its time is known from the start, so nobody has to ask.
+    factory.machines[1]!.expiresAt = Date.now() - 1;
+    expect((await here.ensurePrototypeSession(identity)).id).not.toBe(next.id);
+  });
+
+  it('ends every sandbox of a project, and says when one is left', async () => {
+    const { factory, there, machine } = await setup();
+    await there.ensurePrototypeSession({ ...identity, sessionId: 'agent' });
+    machine.stop = async () => {
+      throw new Error('the service did not answer');
+    };
+    await expect(there.stopPrototypeSession('project-stop')).rejects.toThrow(/did not answer/u);
+    expect(factory.machines[1]!.stopped).toBe(true);
+    delete (machine as { stop?: unknown }).stop;
+    await there.stopPrototypeSession('project-stop');
+    expect(factory.machines.every(({ stopped }) => stopped)).toBe(true);
+  });
+
+  it('says what a development server shows now, and builds its plan from the prepared source', async () => {
+    const { here, there, sandbox, start } = await setup();
+    await start();
+    const edit = (path: string, content: string) => ({
+      path,
+      expectedSha256: sha(source.find((file) => file.path === path)!.content),
+      content,
+    });
+    const shown = 'export default function App(){return <main>edited</main>}\n';
+    await here.editWorkingTree({ sandbox, ...revision, edits: [edit('src/App.tsx', shown)] });
+    const draft = source.map((file) =>
+      file.path === 'src/App.tsx' ? { ...file, content: shown } : file,
+    );
+    for (const instance of [here, there])
+      expect((await instance.runningApps('project-stop'))[0]!.sourceFingerprint).toBe(
+        workspaceFingerprintFor(draft),
+      );
+    await here.editWorkingTree({
+      sandbox,
+      ...revision,
+      edits: [edit('package.json', JSON.stringify({ scripts: { preview: 'vite preview' } }))],
+    });
+    await start();
+    const launched = (await here.runningApps('project-stop')).length;
+    expect(launched).toBe(1);
   });
 });

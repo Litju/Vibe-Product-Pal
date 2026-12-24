@@ -170,9 +170,22 @@ These are the only differences, and each one is deliberate:
 | Accounts            | Better Auth sign-in, per-account projects | Single user, no sign-in         |
 | Storage             | Neon Postgres                             | Local files in user data        |
 | Product Pal runtime | Runs alongside the deployment             | Bundled and started by the host |
-| Prototype builds    | Vercel Sandbox                            | Bounded local sandbox           |
+| Prototype builds    | Vercel Sandbox                            | Docker container (ADR 0001)     |
 | Seeing the app      | Not available: no browser on the servers  | Hidden window of the app        |
 | Filesystem access   | None                                      | Host capability, policy-gated   |
+
+### A running app on several servers
+
+A hosted request can reach a server instance that did not start the app. What runs is therefore
+kept where all of them can read it and the app cannot write it: in the tags of its sandbox (run,
+start time, port and source fingerprint, plus the time of the last stop). `runningApps` reads
+them and then asks the sandbox whether that run answers. It never resumes or opens a sandbox.
+
+- **A stop writes its mark first**, then ends the processes and makes sure they are gone. A
+  start looks for that mark before and after the launch, so it cannot finish behind a stop.
+- **An answer can be `unknown`.** The page then keeps the address it has and still offers Stop.
+- **One gap is left:** a stop that arrives in the moment before the first sandbox of a project
+  exists finds nothing to mark. The page asks again when such a start finishes, and shows the app.
 
 Everything above the port boundary — every arena, every command, every pixel —
 is identical.

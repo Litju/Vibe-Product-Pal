@@ -129,7 +129,10 @@ export const waitForHttpReady = async (
 };
 
 /** Same readiness rule, executed inside a sandbox that cannot be reached from the host. */
-export const readinessProbeScript = (port: number, plan: PreviewPlan): string => {
+export const readinessProbeScript = (
+  port: number,
+  plan: Pick<PreviewPlan, 'healthPath' | 'requireStatus200'>,
+): string => {
   const origin = `http://127.0.0.1:${port}`;
   const pageRule = [
     'const pageIsServed = async (origin) => {',

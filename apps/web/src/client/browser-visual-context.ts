@@ -13,9 +13,12 @@ export type RunningAppObserver = (projectId: string) => Promise<AppObservation |
 
 /** Says what a picture is, in this product's own words. Nothing the app wrote is in it. */
 const noteFor = (seen: Extract<AppObservation, { readonly available: true }>): string => {
-  const { app, blank, viewport } = seen;
+  const { app, blank, context, viewport } = seen;
+  const opened = `opened just now at its first page in a separate browser, ${viewport.width}x${viewport.height}. It does not show what the person has typed or opened in their own preview.`;
   return [
-    `The picture is the real running app, opened just now at its first page in a separate browser, ${viewport.width}x${viewport.height}. It does not show what the person has typed or opened in their own preview.`,
+    context === undefined
+      ? `No picture is attached. The report of the page is from the real running app, ${opened}`
+      : `The picture is the real running app, ${opened}`,
     app.source === 'saved'
       ? 'It runs the saved source.'
       : 'It was started from other source than what is saved now, so it needs a restart to be current.',

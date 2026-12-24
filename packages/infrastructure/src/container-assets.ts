@@ -21,6 +21,8 @@ export const SANDBOX_OWNER_LABEL = 'com.vibeproductpal.owner';
 export const SANDBOX_OWNER_VALUE = 'vpp-sandbox';
 export const SANDBOX_INSTANCE_LABEL = 'com.vibeproductpal.instance';
 export const SANDBOX_OWNER_PID_LABEL = 'com.vibeproductpal.ownerpid';
+/** The system the owner runs on, when it holds a lock that ends with it. See owner-lock.ts. */
+export const SANDBOX_OWNER_LOCK_LABEL = 'com.vibeproductpal.ownerlock';
 export const SANDBOX_HANDLE_LABEL = 'com.vibeproductpal.handle';
 export const SANDBOX_ROLE_LABEL = 'com.vibeproductpal.role';
 
@@ -110,6 +112,41 @@ socket.setTimeout(3000);
 socket.once('connect', () => done(false));
 socket.once('timeout', () => done(true));
 socket.once('error', () => done(true));
+`;
+
+/**
+ * The same question on the network an app gets. Docker gives an ordinary internal network an
+ * address on the computer itself, and through it an app could reach that computer's services.
+ * An answer of any kind, also a refusal, means that somebody is there.
+ */
+export const NETWORK_PROBE_SCRIPT = `
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const reach = (host, port) => new Promise((done) => {
+  const socket = net.connect({ host, port });
+  const end = (reached) => { socket.destroy(); done(reached); };
+  socket.setTimeout(3000);
+  socket.once('connect', () => end(true));
+  socket.once('timeout', () => end(false));
+  socket.once('error', (error) => end(error.code === 'ECONNREFUSED'));
+});
+const gateways = Object.values(os.networkInterfaces()).flat()
+  .filter((entry) => entry.family === 'IPv4' && !entry.internal)
+  .map((entry) => {
+    const mask = entry.netmask.split('.').map(Number);
+    const base = entry.address.split('.').map((part, index) => Number(part) & mask[index]);
+    base[3] += 1;
+    return base.join('.');
+  })
+  .filter((address) => !Object.values(os.networkInterfaces()).flat().some((entry) => entry.address === address));
+const routed = fs.readFileSync('/proc/net/route', 'utf8').split('\\n').slice(1)
+  .some((line) => line.split('\\t')[1] === '00000000');
+(async () => {
+  const outside = await reach('1.1.1.1', 443);
+  const host = (await Promise.all(gateways.map((address) => reach(address, 9)))).some(Boolean);
+  console.log(JSON.stringify({ egressBlocked: !outside && !routed, hostBlocked: gateways.length > 0 && !host }));
+})();
 `;
 
 /**
