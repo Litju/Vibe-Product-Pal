@@ -57,6 +57,8 @@ branches.
 - **Without a sandbox nothing runs.** The one exception is a person who sets
   `VPP_TRUSTED_LOCAL_EXECUTION=1` on their own computer: prototype source then runs
   there **without** containment. Use it only for code you trust.
+- **Looking at a hosted app** happens in a second microVM that has no secrets and
+  can reach only that app. What it reports is checked like any other untrusted input.
 - **An app ends with its project and its program.** It has a time limit that its
   own container or microVM enforces. Closing the desktop app stops it, deleting a
   project stops it first, and what a crash left behind is removed at the next start.

@@ -28,6 +28,7 @@ import {
   WHAT_BLOCKS_CLICK,
   type PageFacts,
 } from './page-functions';
+import { line } from './printable';
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -63,11 +64,6 @@ interface SentRequest {
   answer: string;
 }
 
-/** One bounded, printable line of something the app wrote. */
-const line = (value: unknown): string =>
-  redactSandboxOutput(String(value).replace(/[\p{Cc}\p{Cf}\s]+/gu, ' '))
-    .trim()
-    .slice(0, APP_BROWSER_LIMITS.maxEntryCharacters);
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const within = async <T>(work: Promise<T>, ms: number, message: string): Promise<T> => {

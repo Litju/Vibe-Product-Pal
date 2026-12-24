@@ -24,6 +24,7 @@ import { FailClosedExecutionSandboxPort } from '@vibeproductpal/infrastructure/f
 import {
   createVercelSandboxFactory,
   RemoteProductionSandboxBackend,
+  type RemoteSandboxFactory,
   type VercelSandboxCredentials,
 } from '@vibeproductpal/infrastructure/vercel-sandbox-adapter';
 import { parseProductPrototypeArtifact } from '@vibeproductpal/contracts';
@@ -46,15 +47,23 @@ const remoteCredentials = (requestOidcToken?: string): VercelSandboxCredentials 
     : null;
 };
 
+/** The hosted sandbox service, for this request. Null where it cannot be reached. */
+const remoteSandboxes = (requestOidcToken?: string): RemoteSandboxFactory | null => {
+  const credentials = remoteCredentials(requestOidcToken);
+  return credentials === null && process.env.VERCEL !== '1'
+    ? null
+    : createVercelSandboxFactory(credentials ?? undefined);
+};
+
 const makeExecutionPort = (requestOidcToken?: string) => {
   // Where prototype source runs is a host concern, so the active platform
   // answers it when it has an answer of its own.
   const hostSandbox = serverPlatform().executionSandbox?.();
   if (hostSandbox !== undefined) return hostSandbox;
-  const credentials = remoteCredentials(requestOidcToken);
-  return credentials === null && process.env.VERCEL !== '1'
+  const remote = remoteSandboxes(requestOidcToken);
+  return remote === null
     ? new FailClosedExecutionSandboxPort()
-    : new RemoteProductionSandboxBackend(createVercelSandboxFactory(credentials ?? undefined));
+    : new RemoteProductionSandboxBackend(remote);
 };
 
 export interface WebWorkspaceResponse {
@@ -128,7 +137,7 @@ const prototypeService = (): PrototypeApplicationService =>
   (defaultPrototypeService ??= new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(),
-    { now: fixedNow, browser: serverPlatform().appBrowser() },
+    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes()) },
   ));
 
 // Vercel Functions receive the short-lived OIDC token on each request rather
@@ -146,7 +155,7 @@ export const prototypeApplicationServiceForRequest = (
   const service = new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(token),
-    { now: fixedNow, browser: serverPlatform().appBrowser() },
+    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes(token)) },
   );
   requestPrototypeServices.set(token, service);
   if (requestPrototypeServices.size > 4) {

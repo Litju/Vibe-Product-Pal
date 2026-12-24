@@ -171,7 +171,7 @@ These are the only differences, and each one is deliberate:
 | Storage             | Neon Postgres                             | Local files in user data        |
 | Product Pal runtime | Runs alongside the deployment             | Bundled and started by the host |
 | Prototype builds    | Vercel Sandbox                            | Docker container (ADR 0001)     |
-| Seeing the app      | Not available: no browser on the servers  | Hidden window of the app        |
+| Seeing the app      | A viewer sandbox, if its image is set up  | Hidden window of the app        |
 | Filesystem access   | None                                      | Host capability, policy-gated   |
 
 ### A running app on several servers

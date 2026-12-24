@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** The SDK, reduced to what is used. No request is made. */
@@ -83,6 +84,26 @@ describe('the Vercel Sandbox factory', () => {
     made.session.stop.mockRejectedValueOnce(new sdk.APIError({ status: 410 }));
     await expect(machine.stop()).resolves.toBeUndefined();
     expect(made.runCommand).not.toHaveBeenCalled();
+  });
+
+  it('reads no more of a file than it is allowed to', async () => {
+    const made = sandbox('one');
+    let sent = 0;
+    const readFile = vi.fn(async () =>
+      Readable.from(
+        (function* () {
+          for (; sent < 1_000; sent += 1) yield Buffer.alloc(1_000, 'x');
+        })(),
+      ),
+    );
+    Object.assign(made.session, { readFile });
+    const machine = await create(made);
+    await expect(machine.readFile('/report', 10_000)).rejects.toThrow(/too large/u);
+    expect(sent).toBeLessThan(100);
+    readFile.mockImplementation(async () => Readable.from([Buffer.from('né'), Buffer.from('w')]));
+    expect(await machine.readFile('/report', 10_000)).toBe('néw');
+    readFile.mockResolvedValue(null as never);
+    expect(await machine.readFile('/report')).toBeNull();
   });
 
   it('finds running sandboxes on every page of the list, and only those', async () => {

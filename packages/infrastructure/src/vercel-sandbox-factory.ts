@@ -38,7 +38,8 @@ export interface RemoteSandboxMachine {
   /** Replaces all of them; at most five, of up to 256 characters each. */
   setTags(tags: RemoteTags): Promise<void>;
   writeFiles(files: readonly { readonly path: string; readonly content: string }[]): Promise<void>;
-  readFile(path: string): Promise<string | null>;
+  /** Null when there is no such file. Fails instead of reading more than the limit. */
+  readFile(path: string, maxBytes?: number): Promise<string | null>;
   remove(path: string): Promise<void>;
   mkdir(path: string): Promise<void>;
   run(input: {
@@ -136,8 +137,20 @@ const machineOf = (
     tags: async () => (await now()).tags ?? {},
     setTags: async (tags) => void (await guarded(sandbox.update({ tags: { ...tags } }))),
     writeFiles: (files) => guarded(session.writeFiles(files.map((entry) => ({ ...entry })))),
-    readFile: async (path) =>
-      (await guarded(session.readFileToBuffer({ path })))?.toString('utf8') ?? null,
+    readFile: async (path, maxBytes = Infinity) => {
+      const stream = await guarded(session.readFile({ path }));
+      if (stream === null) return null;
+      const parts: Buffer[] = [];
+      let bytes = 0;
+      // Leaving the loop closes the stream, so nothing past the limit is fetched.
+      for await (const chunk of stream) {
+        const part = Buffer.from(chunk);
+        bytes += part.length;
+        if (bytes > maxBytes) throw new Error('A file in the remote sandbox is too large.');
+        parts.push(part);
+      }
+      return Buffer.concat(parts).toString('utf8');
+    },
     remove: (path) => file('rm', ['-rf', '--', path]),
     mkdir: (path) => file('mkdir', ['-p', '--', path]),
     run: async (command) => {

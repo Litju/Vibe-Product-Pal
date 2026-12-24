@@ -4,9 +4,11 @@ import {
 } from '@vibeproductpal/infrastructure/neon-postgres-project-repository';
 import { getAuthenticatedPrincipal, type AuthenticatedPrincipal } from '@vibeproductpal/auth';
 import {
+  APP_VIEWER_SNAPSHOT_ENV,
   AppBrowser,
   InstalledChromeHost,
   NoBrowserHost,
+  RemoteAppBrowser,
   SelectedLocalExecutionSandboxPort,
 } from '@vibeproductpal/infrastructure';
 import type { ExecutionSandboxPort } from '@vibeproductpal/application';
@@ -81,7 +83,8 @@ export const createWebServerPlatform = (
   // Local work uses the same bounded local port the desktop host uses; hosted
   // production keeps the remote production sandbox and never sees this.
   let localSandbox: ExecutionSandboxPort | undefined;
-  // The hosted functions have no browser in them, and a picture is never made up for one.
+  // The hosted functions have no browser in them, and a picture is never made up for one. One
+  // that is opened elsewhere needs its saved image, which the owner builds and names.
   const appBrowser = new AppBrowser(
     isHostedProduction(environment)
       ? new NoBrowserHost(
@@ -90,7 +93,12 @@ export const createWebServerPlatform = (
       : new InstalledChromeHost(environment),
   );
   return {
-    appBrowser: () => appBrowser,
+    appBrowser: (remote) => {
+      const viewer = environment[APP_VIEWER_SNAPSHOT_ENV]?.trim() ?? '';
+      return isHostedProduction(environment) && viewer !== '' && remote
+        ? new RemoteAppBrowser(remote, viewer)
+        : appBrowser;
+    },
     id: 'web',
     repository,
     authenticate: async (headers: Headers) => getAuthenticatedPrincipal(headers),
