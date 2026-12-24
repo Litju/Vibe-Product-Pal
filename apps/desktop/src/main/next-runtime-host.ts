@@ -11,6 +11,8 @@ import { join } from 'node:path';
  */
 export interface NextRuntimeHandle {
   readonly origin: string;
+  /** The private channel to the server, when it runs as a child of this process. */
+  readonly channel?: ServerChannel | undefined;
   readonly shutdown: () => Promise<void>;
 }
 
@@ -75,7 +77,13 @@ export const waitUntilHealthy = async (
  * deliberately unavailable here: the RunAsNode fuse is off, and turning it on
  * to start our own server would weaken the packaged app's hardening.
  */
+export interface ServerChannel {
+  readonly post: (message: unknown) => void;
+  readonly onMessage: (listener: (message: unknown) => void) => void;
+}
+
 export interface ServerProcessHandle {
+  readonly channel?: ServerChannel;
   readonly kill: () => void;
   readonly onExit: (listener: () => void) => void;
 }
@@ -113,6 +121,7 @@ export const startPackagedNextRuntime = async (options: {
   }
   return {
     origin,
+    channel: child.channel,
     shutdown: async () => {
       if (exited) return;
       child.kill();
@@ -158,6 +167,10 @@ const forkUtilityServer = (
     child.stderr?.on('data', append);
   }
   return {
+    channel: {
+      post: (message) => child.postMessage(message),
+      onMessage: (listener) => child.on('message', listener),
+    },
     kill: () => {
       child.kill();
     },

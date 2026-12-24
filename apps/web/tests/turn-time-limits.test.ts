@@ -32,6 +32,18 @@ describe('the time limits a long step passes through', () => {
     expect(queue).toBeGreaterThan(chat);
   });
 
+  it('gives up on a picture of the app before the message itself is given up on', () => {
+    const seconds = (source: string, name: string) =>
+      Number(new RegExp(`${name} = ([0-9]+)_000`, 'u').exec(source)?.[1]);
+    const picture = seconds(read('src', 'client', 'web-vpp-shell.tsx'), 'APP_CAPTURE_TIMEOUT_MS');
+    const message = seconds(
+      read('src', 'product', 'components', 'ProductPalRail.tsx'),
+      'PRODUCT_PAL_UI_PERSISTENCE_TIMEOUT_MS',
+    );
+    expect(picture).toBeGreaterThan(0);
+    expect(picture + 3).toBeLessThan(message);
+  });
+
   it('keeps the turn reserved for as long as the chat may still be waiting', () => {
     expect(PRODUCT_PAL_TURN_LEASE_MS).toBeGreaterThan(chat + 30_000);
   });

@@ -25,7 +25,7 @@ import type {
   RuntimeTurnInput,
 } from '@vibeproductpal/contracts';
 import type { Arena, JsonValue } from '@vibeproductpal/domain';
-import type { VisualContext } from '@vibeproductpal/application';
+import type { VisualContext, VisualContextCaptureResult } from '@vibeproductpal/application';
 import {
   canonicalHostHeaders,
   canonicalRequestHeaders,
@@ -46,6 +46,7 @@ type ClientLike = Pick<Client, 'health'> & {
   };
 };
 
+type VisualCapture = Pick<VisualContextCaptureResult, 'context' | 'note' | 'page'>;
 type WebRuntimeTurnInput = RuntimeTurnInput & { readonly screenContext?: VisualContext };
 
 type NormalizedRuntimeEventWithoutSequence = {
@@ -113,6 +114,17 @@ const isRecoverableBindingFailure = (error: unknown): boolean => {
 const SESSION_STORAGE_PREFIX = 'vpp.web.eve.session.';
 const bindHeaders = canonicalRequestHeaders;
 const arenaFor = (value: string): Arena => (value === 'Prototype' ? 'Product' : (value as Arena));
+
+/** The picture was for the model. Every listener would otherwise keep a copy of it. */
+const withoutPicture = (output: JsonValue): JsonValue => {
+  if (output === null || typeof output !== 'object' || Array.isArray(output)) return output;
+  const record = output as { readonly [key: string]: JsonValue };
+  const { data } = record;
+  if (data === null || typeof data !== 'object' || Array.isArray(data) || !('image' in data))
+    return output;
+  const { image: _image, ...rest } = data as { readonly [key: string]: JsonValue };
+  return { ...record, data: rest };
+};
 
 const isBrowser = (): boolean => typeof window !== 'undefined';
 const storageKey = (projectId: string): string => `${SESSION_STORAGE_PREFIX}${projectId}`;
@@ -195,7 +207,7 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
   private readonly sessions = new Map<string, SessionState>();
   private readonly projectSessions = new Map<string, string>();
   private readonly statuses = new Map<string, ProductPalRuntimeStatus>();
-  private visualContext: VisualContext | undefined;
+  private visualCapture: VisualCapture | undefined;
 
   // withEve mounts the unnamed agent at /eve/v1/*; the official client adds
   // that route to its host, so same-origin Next.js usage must use an empty host.
@@ -210,8 +222,8 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
     }),
   ) {}
 
-  public setVisualContext = (context: VisualContext | undefined): void => {
-    this.visualContext = context;
+  public setVisualCapture = (capture: VisualCapture | undefined): void => {
+    this.visualCapture = capture;
   };
 
   public getStatus = async (projectId: string): Promise<ProductPalRuntimeStatus> => {
@@ -384,6 +396,9 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
         expectedWorkingRevision: boundInput.expectedWorkingRevision,
         workspaceFingerprint: boundInput.screenContext?.workspaceFingerprint ?? null,
         messageId: boundInput.messageId,
+        ...(this.visualCapture?.page === undefined
+          ? {}
+          : { runningAppPage: this.visualCapture.page as unknown as JsonValue }),
         ...(earlierConversation.length === 0
           ? {}
           : { earlierConversation: earlierConversation.map((turn) => ({ ...turn })) }),
@@ -518,8 +533,11 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
     // context is intentionally untrusted project data, while tool selection
     // still needs a stable active-arena signal for the single Product Pal
     // agent to avoid crossing canonical arena boundaries.
-    const routedMessage = `[Active arena: ${input.arena}]\n${input.message}`;
-    const visual = input.screenContext ?? this.visualContext;
+    const visual = input.screenContext ?? this.visualCapture?.context;
+    // Without this a missing or blank picture reads as an empty app. The person's words stay last.
+    const note = this.visualCapture?.note;
+    const about = note === undefined ? '' : `[About the picture: ${note}]\n`;
+    const routedMessage = `[Active arena: ${input.arena}]\n${about}${input.message}`;
     const parts: SendTurnInput['message'] = [{ type: 'text', text: routedMessage }];
     if (visual !== undefined)
       parts.push({ type: 'file', data: visual.imageBase64, mediaType: visual.mediaType });
@@ -752,7 +770,7 @@ export class BrowserEveProductPalSessionAdapter implements ProductPalSessionPort
           kind: 'eve-action-result',
           toolName: action.toolName,
           status: event.data.status,
-          output,
+          output: withoutPicture(output),
         };
         const request: ProductPalToolRequest = {
           toolCallId: callId,

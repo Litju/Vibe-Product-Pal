@@ -115,7 +115,8 @@ const materializeRuntimeDependencies = async (root) => {
 await rm(destination, { recursive: true, force: true });
 await mkdir(destination, { recursive: true });
 await cp(output, path.join(destination, '.output'), { recursive: true, verbatimSymlinks: true });
-await cp(host, path.join(destination, 'runtime-host.mjs'), { dereference: true });
+for (const file of ['runtime-host.mjs', 'runtime-state.mjs'])
+  await cp(path.join(agentRoot, file), path.join(destination, file), { dereference: true });
 await materializeRuntimeDependencies(path.join(destination, '.output'));
 
 const justBashSource = [

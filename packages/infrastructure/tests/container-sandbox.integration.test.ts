@@ -6,9 +6,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   workspaceFingerprintFor,
   type CanonicalSourceFile,
+  type ExecutionSandboxPort,
   type SandboxHandle,
 } from '@vibeproductpal/application';
-import { ContainerExecutionSandboxPort, DockerCliRuntime } from '../src';
+import {
+  ContainerExecutionSandboxPort,
+  DockerCliRuntime,
+  SelectedLocalExecutionSandboxPort,
+} from '../src';
 import { EGRESS_GATE_ALIAS, EGRESS_GATE_SCRIPT, RUNTIME_IMAGE_TAG } from '../src/container-assets';
 
 /**
@@ -39,9 +44,12 @@ const BASE_PACKAGE = {
 const LOCKFILE =
   "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n";
 
-const owners = new Map<string, ContainerExecutionSandboxPort>();
+const owners = new Map<string, ExecutionSandboxPort>();
 /** A session belongs to the port instance that created it. */
-const newHandle = async (name: string, owner = port): Promise<SandboxHandle> => {
+const newHandle = async (
+  name: string,
+  owner: ExecutionSandboxPort = port,
+): Promise<SandboxHandle> => {
   const handle = await owner.ensurePrototypeSession({
     projectId: `canary-${name}`,
     sessionId: randomUUID(),
@@ -569,6 +577,31 @@ const direct = new Promise((resolve) => {
         .invoke(['network', 'rm', network], { timeoutMs: 30_000 })
         .catch(() => undefined);
     }
+  });
+
+  it('keeps a running app through another setup of the computer, then stops it by project alone', async () => {
+    const selected = new SelectedLocalExecutionSandboxPort();
+    const sandbox = await newHandle('setup-again', selected);
+    const revision = await load(sandbox, fullstackFiles(), fullstackBase);
+    const preview = await selected.preview({ sandbox, ...revision, action: 'start' });
+    const before = await selected.runningApps(sandbox.projectId);
+    expect(before).toMatchObject([
+      { url: preview.url, sourceFingerprint: revision.workspaceFingerprint },
+    ]);
+
+    expect((await selected.prepare()).ok).toBe(true);
+    expect(await selected.runningApps(sandbox.projectId)).toEqual(before);
+    expect((await fetch(`${preview.url}/api/health`)).status).toBe(200);
+
+    expect(await selected.stopApps(sandbox.projectId)).toBe(1);
+    expect(await selected.stopApps(sandbox.projectId)).toBe(0);
+    await expect(
+      fetch(`${preview.url}/api/health`, { signal: AbortSignal.timeout(3_000) }),
+    ).rejects.toBeDefined();
+    // The sandbox is still there for the next start, and goes as a whole when it ends.
+    expect((await labelledLeftovers(sandbox.id)).length).toBeGreaterThan(0);
+    await selected.stopPrototypeSession(sandbox.projectId);
+    expect(await labelledLeftovers(sandbox.id)).toEqual([]);
   });
 
   it('leaves no labelled container, network or volume after destroy', async () => {

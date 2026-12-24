@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./app-browser-channel": "./src/app-browser-channel.ts"
   },
   "dependencies": {
     "@vibeproductpal/domain": "workspace:*"

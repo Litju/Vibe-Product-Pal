@@ -23,6 +23,8 @@ const nextConfig: NextConfig = {
   // otherwise cuts after 30 quiet seconds, in the middle of a long step.
   experimental: { proxyTimeout: 15 * 60_000 },
   outputFileTracingRoot: join(import.meta.dirname, '..', '..'),
+  // Its source text is run inside the page being checked, so it must not be rewritten.
+  serverExternalPackages: ['axe-core'],
   transpilePackages: [
     '@vibeproductpal/auth',
     '@vibeproductpal/application',

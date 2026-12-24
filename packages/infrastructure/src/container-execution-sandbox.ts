@@ -1064,8 +1064,11 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
 
   private async isRunning(container: string): Promise<boolean> {
     const state = await this.invoke(['inspect', '-f', '{{.State.Running}}', container], {
-      timeoutMs: 15_000,
+      timeoutMs: 30_000,
     });
+    // An engine that is slow or away has not said that the container is gone.
+    if (state.timedOut || (state.exitCode !== 0 && !/no such/iu.test(state.stderr)))
+      throw new Error('Docker did not say whether the app still runs. Try again.');
     return state.exitCode === 0 && state.stdout.trim() === 'true';
   }
 

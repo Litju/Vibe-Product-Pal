@@ -101,6 +101,14 @@ export async function POST(
       return mutationResponse(
         await prototypeApplicationService.runningApp(projectId, prototypeSessionId(body)),
       );
+    // The picture that goes with a message about the running app. It takes no steps.
+    if (action === 'observe')
+      return mutationResponse(
+        await prototypeApplicationService.observeRunningApp({
+          projectId,
+          sessionId: prototypeSessionId(body),
+        }),
+      );
     const record = await openWebProject(projectId);
     const currentRevision = record.project.arenas.Product.workingRevision;
     const expectedWorkingRevision =

@@ -1,4 +1,5 @@
 import type { RuntimeTurnInput } from '@vibeproductpal/contracts';
+import type { AppPageReport } from './app-browser';
 
 export type VisualContextArena = RuntimeTurnInput['arena'];
 export type VisualContextSource =
@@ -68,8 +69,10 @@ export interface VisualContextCaptureRequest {
 
 export interface VisualContextCaptureResult {
   readonly context?: VisualContext;
-  /** What Product Pal is told about the picture, or about why there is none. */
+  /** What Product Pal is told about the picture, or about why there is none. Never page text. */
   readonly note?: string;
+  /** What the browser found in the running app. Written by the app, so only ever data. */
+  readonly page?: AppPageReport;
   readonly snapshotSyncMs: number;
   readonly captureMs: number;
   readonly imageEncodeMs: number;

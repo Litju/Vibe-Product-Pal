@@ -59,6 +59,7 @@ builds of each family; the full licence text sits beside each file.
 | `@vercel/sandbox`             | 3.0.0   | Apache-2.0 |
 | `@xyflow/react`               | 12.11.3 | MIT        |
 | `ai`                          | 7.0.38  | Apache-2.0 |
+| `axe-core`                    | 4.10.2  | MPL-2.0    |
 | `better-auth`                 | 1.6.27  | MIT        |
 | `eve`                         | 0.31.3  | Apache-2.0 |
 | `html2canvas`                 | 1.4.1   | MIT        |
@@ -75,9 +76,9 @@ builds of each family; the full licence text sits beside each file.
 | `zod`                         | 4.4.3   | MIT        |
 
 Every direct production dependency is under a permissive licence (MIT, Apache-2.0 or
-ISC). An earlier version of this file said that no copyleft licence appears anywhere in
-the production graph. That was wrong: it had checked direct dependencies only. Of the 480
-installed production packages, these transitive ones are not under a plain permissive
+ISC), except `axe-core`, whose MPL-2.0 covers its own files only; they are unmodified. An earlier version of this file said that no copyleft licence appears anywhere in
+the production graph. That was wrong: it had checked direct dependencies only. Of the 481
+installed production packages, these are not under a plain permissive
 licence:
 
 | Package                         | Licence                          | Arrives through     | How it is used                                                                                                                                                         |
@@ -85,6 +86,7 @@ licence:
 | `@img/sharp-<platform>`         | Apache-2.0 AND LGPL-3.0-or-later | `next` > `sharp`    | Optional. Prebuilt image library that contains libvips (<https://github.com/libvips/libvips>). Unmodified, loaded at run time as a separate file that can be replaced. |
 | `@img/sharp-libvips-<platform>` | LGPL-3.0-or-later                | `next` > `sharp`    | Optional, Linux and macOS installs only. As above.                                                                                                                     |
 | `node-liblzma`                  | LGPL-3.0                         | `eve` > `just-bash` | Optional. Unmodified native binding to liblzma (<https://github.com/oorabona/node-liblzma>), loaded at run time as a separate package that can be replaced.            |
+| `axe-core`                      | MPL-2.0                          | Direct dependency   | Unmodified accessibility checker (<https://github.com/dequelabs/axe-core>), loaded as a separate file and run inside the page that is checked.                         |
 | `caniuse-lite`                  | CC-BY-4.0                        | `next`              | Browser support data from caniuse.com, used while building.                                                                                                            |
 
 The LGPL components are not modified and are not linked into this project's own code. Anyone

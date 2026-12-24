@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalFileProjectRepository } from '@vibeproductpal/infrastructure/local-file-project-repository';
 import {
+  AppBrowser,
+  InstalledChromeHost,
   SelectedLocalExecutionSandboxPort,
   TRUSTED_LOCAL_EXECUTION_ENV,
 } from '@vibeproductpal/infrastructure';
@@ -84,6 +86,7 @@ export const createParityServerPlatform = (
   // The harness proves the desktop host's behaviour, so it runs prototype
   // source the same bounded local way the desktop host does.
   let sandbox: ExecutionSandboxPort | undefined;
+  const appBrowser = new AppBrowser(new InstalledChromeHost(environment));
   return {
     id: 'parity',
     repository,
@@ -101,6 +104,7 @@ export const createParityServerPlatform = (
         ...environment,
         [TRUSTED_LOCAL_EXECUTION_ENV]: '1',
       })),
+    appBrowser: () => appBrowser,
     ensureProjectOwner: (projectId: string) =>
       repository.ensureOwner(projectId, PARITY_PRINCIPAL_SUBJECT),
   };

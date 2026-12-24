@@ -47,13 +47,15 @@ accessible controls and composition at five breakpoints.
 
 ## Electron is a thin host
 
-`apps/desktop/src/main` does four things and nothing else:
+`apps/desktop/src/main` does five things and nothing else:
 
 - starts the packaged Next server on loopback (`next-runtime-host.ts`)
 - starts the packaged Product Pal runtime on loopback (`eve-runtime-host.ts`)
 - applies window, navigation and permission policy (`navigation-policy.ts`,
   `permission-policy.ts`, `security-posture.ts`)
 - exposes host capabilities the browser cannot have (`host-capabilities.ts`)
+- lends the server a hidden, isolated window to look at a running app in
+  (`app-browser-window.ts`, [ADR 0004](adr/0004-looking-at-the-running-app.md))
 
 It contains no product logic, no arena logic and no rendering.
 
@@ -169,6 +171,7 @@ These are the only differences, and each one is deliberate:
 | Storage             | Neon Postgres                             | Local files in user data        |
 | Product Pal runtime | Runs alongside the deployment             | Bundled and started by the host |
 | Prototype builds    | Vercel Sandbox                            | Bounded local sandbox           |
+| Seeing the app      | Not available: no browser on the servers  | Hidden window of the app        |
 | Filesystem access   | None                                      | Host capability, policy-gated   |
 
 Everything above the port boundary — every arena, every command, every pixel —

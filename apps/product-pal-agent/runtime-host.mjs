@@ -1,8 +1,23 @@
-import { rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pruneRuntimeState } from './runtime-state.mjs';
 
-process.chdir(dirname(fileURLToPath(import.meta.url)));
+// Eve keeps what it remembers of conversations under the folder it is started in, whatever
+// its environment says. A desktop names one in the person's data directory. Up to 1.1.0 that
+// was the installation folder, where every screenshot stayed for good.
+const installed = dirname(fileURLToPath(import.meta.url));
+const named = process.env.VPP_RUNTIME_DIRECTORY?.trim() ?? '';
+if (named !== '' && isAbsolute(named)) {
+  await mkdir(named, { recursive: true });
+  process.chdir(named);
+  await pruneRuntimeState(join(named, '.eve', '.workflow-data')).catch(() => undefined);
+  for (const left of [
+    join('.eve', '.workflow-data'),
+    join('.eve', 'sandbox-cache', 'just-bash', 'sessions'),
+  ])
+    await rm(join(installed, left), { recursive: true, force: true }).catch(() => undefined);
+} else process.chdir(installed);
 
 // The local workflow queue drives a turn through an HTTP request to itself and
 // gives up after 30 seconds by default. A turn that installs, builds or tests an
@@ -11,14 +26,6 @@ process.chdir(dirname(fileURLToPath(import.meta.url)));
 const LONGEST_TURN_STEP_MS = String(15 * 60_000);
 process.env.WORKFLOW_LOCAL_HEADERS_TIMEOUT_MS ??= LONGEST_TURN_STEP_MS;
 process.env.WORKFLOW_LOCAL_BODY_TIMEOUT_MS ??= LONGEST_TURN_STEP_MS;
-
-// Up to 1.1.0 screenshots were kept here, in the installation folder, and never removed. The
-// desktop host now names a folder in the person's data directory; what is left here can go.
-if ((process.env.VPP_ATTACHMENT_ROOT ?? '').trim() !== '')
-  await rm(join(process.cwd(), '.eve', 'sandbox-cache', 'just-bash', 'sessions'), {
-    recursive: true,
-    force: true,
-  }).catch(() => undefined);
 
 await import('./.output/server/index.mjs');
 

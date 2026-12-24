@@ -16,3 +16,4 @@ export * from './product-prototype';
 export * from './export-package';
 export * from './product-pal';
 export * from './host-bridge';
+export * from './app-browser-channel';
