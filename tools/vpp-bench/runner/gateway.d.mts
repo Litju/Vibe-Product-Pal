@@ -13,6 +13,7 @@ export interface RequestLedger {
   readonly runId: string;
   readonly limit: number;
   readonly model: string;
+  readonly deadlineMs: number;
   readonly used: number;
   readonly tokens: number;
   readonly slots: readonly LedgerSlot[];
@@ -24,6 +25,7 @@ export interface Gateway {
   tokens(): number;
   exhausted(): boolean;
   activeRequests(): number;
+  open(): void;
   cancel(reason: string): void;
   ledger(): RequestLedger;
   stop(): Promise<void>;
@@ -39,4 +41,8 @@ export declare function startProviderGateway(options: {
   readonly model: string;
   readonly upstream: string;
   readonly requestTimeoutMs?: number;
+  /** How long the product itself waits for an answer. */
+  readonly callerWaitsMs?: number;
+  /** Nothing is let through before `open` is called, and no time counts. */
+  readonly closed?: boolean;
 }): Promise<Gateway>;

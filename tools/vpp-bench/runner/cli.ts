@@ -2,17 +2,27 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { controlsOf } from '../controls/index.ts';
 import { parseArgs } from 'node:util';
 import { judge } from '../oracles/index.ts';
 import { SUITES, type Task } from '../spec/types.ts';
 import { buildImages, checkDocker, custody, leftovers, removeLeftovers, room } from './box.ts';
 import { BENCH, readTree, REPOSITORY, writeTree } from './files.ts';
-import { findLeaks, HOLDOUT_VARIABLE, loadHoldout, publicHoldout, sealHoldout } from './holdout.ts';
+import {
+  findLeaks,
+  HOLDOUT_VARIABLE,
+  isInside,
+  loadHoldout,
+  publicHoldout,
+  sealHoldout,
+} from './holdout.ts';
 import { boxProblems, judgeRoomly } from './proof.ts';
 import { type Matrix, type MatrixRow, missingControls, runMatrix } from './matrix.ts';
 import { registry, registryProblems, writeRegistry } from './registry.ts';
 import { replay, type TrialRecord } from './record.ts';
 import { compare, requireFrozen, report } from './score.ts';
+import { alwaysFails, ONLY_TALK, type Script } from './standin.ts';
 import { type Corpus, corpusOf, evaluatorVersion, fingerprint, publicCorpus } from './tasks.ts';
 
 const MATRIX = join(BENCH, 'registry', 'control-matrix.json');
@@ -26,8 +36,15 @@ const { positionals, values } = parseArgs({
     containers: { type: 'string', default: '4' },
     out: { type: 'string' },
     plan: { type: 'string' },
-    approve: { type: 'string' },
-    'stand-in': { type: 'boolean', default: false },
+    approval: { type: 'string' },
+    key: { type: 'string' },
+    'stand-in': { type: 'string' },
+    judge: { type: 'boolean', default: false },
+    agent: { type: 'string' },
+    'agent-version': { type: 'string' },
+    model: { type: 'string' },
+    conversation: { type: 'string' },
+    project: { type: 'string' },
     'product-root': { type: 'string', default: REPOSITORY },
     run: { type: 'string' },
     trial: { type: 'string', default: '1' },
@@ -207,6 +224,41 @@ const readRecords = (folder: string): TrialRecord[] =>
     return JSON.parse(readFileSync(join(path, 'record.json'), 'utf8')) as TrialRecord;
   });
 
+/** Asked for on the terminal, so that it stands in no history and no list of processes. */
+const secret = async (question: string): Promise<string> => {
+  if (!process.stdin.isTTY) throw new Error('this has to be typed by a person at a terminal');
+  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await lines.question(question);
+  } finally {
+    lines.close();
+  }
+};
+const standInFor = async (corpus: Corpus, task: Task, kind: string): Promise<Script> => {
+  if (kind === 'talk') return ONLY_TALK;
+  if (kind === 'outage') return alwaysFails(503);
+  if (kind !== 'reference') throw new Error('--stand-in takes reference, talk or outage');
+  const { scriptFor } = await import('./scripts.ts');
+  const good = controlsOf(task, corpus.familyOf(task.id)).find((c) => c.kind === 'reference')!;
+  return scriptFor(task, good.files);
+};
+/** Whether the judge of today says the same about what is kept in a record. */
+const judgedAgain = async (folder: string): Promise<string[]> => {
+  const record = JSON.parse(readFileSync(join(folder, 'record.json'), 'utf8')) as TrialRecord;
+  if (record.artifact === null || record.judged === null) return [];
+  const task = find(everything(), record.task.id);
+  if (fingerprint(task) !== record.task.fingerprint) return ['the task has changed since'];
+  const { checks } = await judge(
+    task,
+    readTree(join(folder, record.artifact.folder)),
+    record.evidence,
+  );
+  const before = new Map(record.judged.checks.map(({ id, status }) => [id, status]));
+  return checks
+    .filter(({ id, status }) => before.get(id) !== status)
+    .map(({ id, status }) => `${id} is ${status} now and was ${before.get(id) ?? 'not checked'}`);
+};
+
 const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
 
   validate                       registry, briefs, frozen protocol
@@ -219,10 +271,18 @@ const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
   give <task> <folder>           write what an agent may see, and nothing else
   judge <task> <folder>          judge what an agent handed over
   export-check <folder>          judge the sample app the product exports without a model
-  approval <plan>                what the owner approves when approving a plan
-  live --plan <file> --approve <hash> <task>   one live trial of an approved plan
-  live --stand-in <task>         the same path with no model behind it
-  replay <run folder>            judge recorded trials again, offline
+  owner-key <file>               make the owner's key: the private half goes to <file>
+  statement <plan>               what an approval of this plan covers, as it stands now
+  approve <plan> --key <file> --out <file>     the owner signs that statement
+  live --plan <file> --approval <file> <task>  one live trial of an approved plan
+  live --stand-in <kind> <task>  the same path with no model behind it. <kind> is
+                                 reference (does the task), talk or outage
+  ask <task> <file> <message>    another agent asks the person; <file> keeps the talk
+  record <task> <folder> --run <name> --agent <name> --agent-version <v> --model <name>
+                                 a trial of another agent, run by hand and judged here.
+                                 --conversation <file>, --project <folder it worked in>
+  replay <run folder>            check records and work their outcome out again, offline.
+                                 --judge: judge what was handed over again as well
   report <run folder> --plan <file>
   compare <run folder> <run folder>
   seal <folder>                  seal a protected pack outside this repository
@@ -248,6 +308,15 @@ const main = async (): Promise<boolean> => {
       return registryProblems().length === 0;
     case 'matrix': {
       const corpus = everything();
+      // The reasons in a matrix quote the tasks. Those of the protected ones stay out of here.
+      if (
+        values.out !== undefined &&
+        isInside(REPOSITORY, values.out) &&
+        corpus.tasks.some(({ split }) => split === 'holdout')
+      )
+        throw new Error(
+          `the protected tasks are here, so --out has to be outside the repository. Or unset ${HOLDOUT_VARIABLE}.`,
+        );
       const matrix = await runControls(corpus, values.tasks);
       for (const line of summary(matrix, corpus)) say(line);
       if (values.out !== undefined)
@@ -279,7 +348,13 @@ const main = async (): Promise<boolean> => {
       return true;
     }
     case 'judge': {
-      const result = await judge(find(everything(), args[0]), readTree(resolve(args[1] ?? '')));
+      const { evidenceFor } = await import('./outside.ts');
+      const task = find(everything(), args[0]);
+      const result = await judge(
+        task,
+        readTree(resolve(args[1] ?? '')),
+        evidenceFor(task, values.project),
+      );
       for (const check of result.checks)
         say(`${check.status.padEnd(12)} ${check.id}: ${check.say}\n             ${check.detail}`);
       for (const finding of result.security) say(`security     ${finding}`);
@@ -296,36 +371,107 @@ const main = async (): Promise<boolean> => {
         say(`${check.status.padEnd(12)} ${check.id}: ${check.detail}`);
       return result.outcome === 'PASS';
     }
-    case 'approval': {
-      const { approvalHash } = await import('./trial.ts');
-      say(approvalHash(resolve(args[0] ?? '')));
+    case 'owner-key': {
+      const { makeOwnerKey, OWNER_KEY } = await import('./approval.ts');
+      const publicKey = makeOwnerKey(args[0] ?? '', await secret('A passphrase for the new key: '));
+      writeFileSync(join(BENCH, OWNER_KEY), publicKey, { flag: 'wx' });
+      say(`The public half is in ${OWNER_KEY}. Commit it. Nobody but you needs ${args[0]}.`);
+      return true;
+    }
+    case 'statement': {
+      const { statementOf } = await import('./trial.ts');
+      say(
+        JSON.stringify(
+          statementOf(resolve(args[0] ?? ''), resolve(values['product-root'])),
+          null,
+          2,
+        ),
+      );
+      return true;
+    }
+    case 'approve': {
+      const { signStatement } = await import('./approval.ts');
+      const { statementOf } = await import('./trial.ts');
+      if (values.key === undefined || values.out === undefined)
+        throw new Error('approve takes --key <private key> and --out <file>');
+      const statement = statementOf(resolve(args[0] ?? ''), resolve(values['product-root']));
+      say(JSON.stringify(statement, null, 2));
+      const approval = signStatement(
+        statement,
+        resolve(values.key),
+        await secret('To approve exactly this, give the passphrase of your key: '),
+      );
+      writeFileSync(resolve(values.out), `${JSON.stringify(approval, null, 2)}\n`, { flag: 'wx' });
+      say(`Approved. The signature is in ${values.out}.`);
       return true;
     }
     case 'live': {
       const { liveTrial } = await import('./trial.ts');
+      const corpus = everything();
+      const task = find(corpus, args[0]);
+      const kind = values['stand-in'];
       return await liveTrial(
-        find(everything(), args[0]),
+        task,
         {
-          standIn: values['stand-in'],
           trial: Number(values.trial),
           attempt: Number(values.attempt),
           productRoot: resolve(values['product-root']),
+          ...(kind === undefined ? {} : { standIn: await standInFor(corpus, task, kind) }),
           ...(values.plan === undefined ? {} : { plan: resolve(values.plan) }),
-          ...(values.approve === undefined ? {} : { approve: values.approve }),
+          ...(values.approval === undefined ? {} : { approval: resolve(values.approval) }),
           ...(values.run === undefined ? {} : { run: values.run }),
           ...(values.requests === undefined ? {} : { requests: Number(values.requests) }),
         },
         say,
       );
     }
+    case 'ask': {
+      const { answerAgent } = await import('./outside.ts');
+      const [id, file, message] = args;
+      if (file === undefined || message === undefined)
+        throw new Error('ask takes a task, a file for the conversation and the message');
+      say(answerAgent(find(everything(), id), resolve(file), message));
+      return true;
+    }
+    case 'record': {
+      const { recordOutside } = await import('./outside.ts');
+      const { run, agent, model } = values;
+      const version = values['agent-version'];
+      if (
+        args[1] === undefined ||
+        run === undefined ||
+        agent === undefined ||
+        version === undefined ||
+        model === undefined
+      )
+        throw new Error('record needs --run, --agent, --agent-version and --model');
+      const record = await recordOutside(find(everything(), args[0]), args[1], {
+        run,
+        agent,
+        version,
+        model,
+        trial: Number(values.trial),
+        attempt: Number(values.attempt),
+        ...(values.conversation === undefined ? {} : { conversation: values.conversation }),
+        ...(values.project === undefined ? {} : { project: values.project }),
+      });
+      say(`${record.outcome} (${record.failure}) ${record.task.id}`);
+      return record.outcome === 'PASS';
+    }
     case 'replay': {
-      const results = recordsIn(args[0] ?? '').map(replay);
-      if (results.length === 0) throw new Error('there are no records here');
-      for (const result of results)
+      const folders = recordsIn(args[0] ?? '');
+      if (folders.length === 0) throw new Error('there are no records here');
+      let same = true;
+      for (const folder of folders) {
+        const result = replay(folder);
+        const problems = [...result.problems, ...(values.judge ? await judgedAgain(folder) : [])];
+        same &&= problems.length === 0;
         say(
-          `${result.problems.length === 0 ? 'same' : 'DIFFERENT'} ${result.task}: ${result.recorded}${result.problems.length === 0 ? '' : ` (${result.problems.join('; ')})`}`,
+          `${problems.length === 0 ? 'same' : 'DIFFERENT'} ${result.task}: ${result.recorded}${problems.length === 0 ? '' : ` (${problems.join('; ')})`}`,
         );
-      return results.every(({ problems }) => problems.length === 0);
+      }
+      if (!values.judge) say('What was handed over was not judged again. --judge does that.');
+      return same;
     }
     case 'report': {
       const { readPlan } = await import('./trial.ts');

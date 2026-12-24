@@ -2,7 +2,14 @@
  * What is kept of one trial. The outcome is worked out by `decide` from facts in the record, and
  * from nothing else, so a recorded run can be judged again later without a model or a network.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { CheckResult } from '../probes/api.ts';
 import type { RunnerEvidence, Suite } from '../spec/types.ts';
@@ -79,6 +86,7 @@ export interface TrialRecord {
       readonly reported: { readonly input: number; readonly output: number } | null;
       readonly counted: number;
     };
+    /** From the opening of the door to the provider to the end of the talk or the export. */
     readonly wallMs: number;
     readonly requestOutcomes: Readonly<Record<string, number>>;
     readonly tools: Readonly<Record<string, number>>;
@@ -98,11 +106,27 @@ export interface TrialRecord {
   readonly ending: Ending;
   readonly endingDetail?: string;
   readonly evidence: RunnerEvidence;
+  /** What was put into the project before the first word, by the product's ordinary commands. */
+  readonly seeded?: {
+    readonly files: number;
+    /** Hash of the starter as it was read back, equal to that of the task. */
+    readonly sha256: string;
+    /** Files the product needs and no starter has. */
+    readonly added: readonly string[];
+    /** Those of them that came back untouched and were not handed over. */
+    readonly dropped: readonly string[];
+  };
+  /** Things a reader has to know that change no outcome. */
+  readonly notes?: readonly string[];
+  /** Whose key approved the plan this trial belongs to. */
+  readonly approvedBy?: string;
   /** The folder that was handed over, kept beside this record. */
   readonly artifact: {
     readonly folder: string;
     readonly sha256: string;
     readonly files: number;
+    /** Links are never followed, so they are not in the hash. */
+    readonly links?: readonly string[];
   } | null;
   readonly judged: {
     readonly checks: readonly CheckResult[];
@@ -141,7 +165,25 @@ export const decide = ({
     : { outcome: 'FAIL', failure: 'product' };
 };
 
-/** The last request that ended decides whether the provider or the product ended the run. */
+type Sent = readonly { readonly outcome: string; readonly status?: number }[];
+/** Whether the last of these requests that came to an end was let down by the provider. */
+export const letDown = (requests: Sent): boolean => {
+  const last = requests.findLast(
+    ({ outcome }) =>
+      !['unknown-in-flight-at-exit', 'client-closed', 'run-cancelled'].includes(outcome),
+  );
+  return (
+    last !== undefined &&
+    last.outcome !== 'answered' &&
+    (last.outcome !== 'provider-error' ||
+      [401, 402, 403, 408, 429].includes(last.status ?? 0) ||
+      (last.status ?? 0) >= 500)
+  );
+};
+/**
+ * The last request that ended decides whether the provider or the product ended the run. It is
+ * looked at before the limits: an outage uses up requests and time as well.
+ */
 export const endingOf = ({
   requests,
   refusedFor,
@@ -149,29 +191,16 @@ export const endingOf = ({
   modelUnusable,
   handedOver,
 }: {
-  readonly requests: readonly { readonly outcome: string; readonly status?: number }[];
+  readonly requests: Sent;
   readonly refusedFor: 'requests' | 'tokens' | 'time' | null;
   readonly timedOut: boolean;
   readonly modelUnusable: boolean;
   readonly handedOver: boolean;
 }): Ending => {
   if (handedOver) return 'handed-over';
+  if (letDown(requests)) return 'provider-fault';
   if (refusedFor === 'requests') return 'request-limit';
   if (refusedFor === 'tokens') return 'token-limit';
-  const last = requests
-    .filter(
-      ({ outcome }) =>
-        !['unknown-in-flight-at-exit', 'client-closed', 'run-cancelled'].includes(outcome),
-    )
-    .at(-1);
-  if (
-    last !== undefined &&
-    last.outcome !== 'answered' &&
-    (last.outcome !== 'provider-error' ||
-      [401, 402, 403, 408, 429].includes(last.status ?? 0) ||
-      (last.status ?? 0) >= 500)
-  )
-    return 'provider-fault';
   if (timedOut || refusedFor === 'time') return 'time-limit';
   return modelUnusable ? 'model-unusable' : 'nothing-handed-over';
 };
@@ -231,7 +260,11 @@ export interface Replayed {
   readonly again: Outcome;
   readonly problems: readonly string[];
 }
-/** Checks a record against its own files and works out the outcome again. It needs nothing else. */
+/**
+ * Checks a record against its own files and works out the outcome again from the stored checks. It
+ * needs nothing else, and it does not judge the folder again: `replay --judge` does that. The hash
+ * beside a record shows an accident. Only a hash kept elsewhere, as in a report, shows tampering.
+ */
 export const replay = (folder: string): Replayed => {
   const text = readFileSync(join(folder, 'record.json'), 'utf8');
   const record = JSON.parse(text) as TrialRecord;
@@ -240,8 +273,12 @@ export const replay = (folder: string): Replayed => {
     problems.push('the record was changed after it was written');
   if (record.artifact !== null) {
     const kept = join(folder, record.artifact.folder);
-    if (!existsSync(kept)) problems.push('the folder that was handed over is missing');
-    else if (treeHash(readTree(kept).files) !== record.artifact.sha256)
+    const tree = existsSync(kept) ? readTree(kept) : undefined;
+    if (tree === undefined) problems.push('the folder that was handed over is missing');
+    else if (
+      treeHash(tree.files) !== record.artifact.sha256 ||
+      stable(tree.links) !== stable(record.artifact.links ?? [])
+    )
       problems.push('the folder that was handed over was changed');
   }
   const again = decide(record);
@@ -252,13 +289,16 @@ export const replay = (folder: string): Replayed => {
   return { folder, task: record.task.id, recorded: record.outcome, again: again.outcome, problems };
 };
 
-/** The runner's own code, apart from the evaluator's. */
+/** The code that starts, holds, drives, keeps and counts a trial, apart from the evaluator's. */
 export const runnerVersion = (): string =>
   sha256(
     stable(
-      ['record.ts', 'gateway.mjs', 'live.ts', 'cli.ts', 'person.ts'].map((name) => [
-        name,
-        sha256(readFileSync(join(BENCH, 'runner', name), 'utf8').replaceAll('\r\n', '\n')),
-      ]),
+      readdirSync(join(BENCH, 'runner'))
+        .filter((name) => /\.m?[jt]s$/u.test(name))
+        .sort()
+        .map((name) => [
+          name,
+          sha256(readFileSync(join(BENCH, 'runner', name), 'utf8').replaceAll('\r\n', '\n')),
+        ]),
     ),
   );
