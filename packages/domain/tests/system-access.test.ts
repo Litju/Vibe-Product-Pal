@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   asksForAccessControl,
+  newAccessProblem,
+  parseNewSystemDataModel,
   parseSystemDataModel,
   type SystemAccess,
   type SystemDataModel,
@@ -203,6 +205,92 @@ describe('the access contract', () => {
   it('lets an administrator delete what a member may not', () => {
     const value = changed((m) => ((m.entities[1]!.fields as Loose[])[1]!.onDelete = 'cascade'));
     expect(parseSystemDataModel(value).ok).toBe(true);
+  });
+});
+
+describe('what a child entity may not undo in a new contract', () => {
+  const claim: SystemEntity = { ...note, name: 'claim', plural: 'claims' };
+  const receipt: SystemEntity = {
+    ...note,
+    name: 'receipt',
+    plural: 'receipts',
+    fields: [
+      { name: 'shop', label: 'Shop', type: 'text', required: true },
+      {
+        name: 'claim_id',
+        label: 'Claim',
+        type: 'reference',
+        required: true,
+        references: 'claim',
+        onDelete: 'restrict',
+      },
+    ],
+  };
+  const own = { roles: ['member'], operations: ['read'] } as const;
+  const guards = [
+    { id: 'answer', field: 'state', values: ['done'], roles: ['admin'], message: 'Ask first.' },
+  ];
+  const office = ['admin'];
+  const asked = (
+    claimRule: Partial<SystemAccess['entities'][number]>,
+    receiptRule: Partial<SystemAccess['entities'][number]>,
+  ): SystemDataModel => {
+    const value: SystemDataModel = {
+      entities: [folder, claim, receipt],
+      access: {
+        ...access,
+        entities: [
+          { entity: 'folder', allow: { ...everything, delete: office } },
+          { entity: 'claim', allow: everything, ...claimRule },
+          { entity: 'receipt', allow: everything, ...receiptRule },
+        ],
+      },
+    };
+    // Whatever is refused as new, a project that was saved with it still opens.
+    expect(parseSystemDataModel(value)).toMatchObject({ ok: true });
+    return value;
+  };
+
+  it('refuses rows that show, change or delete what hangs on a hidden row', () => {
+    const problem = newAccessProblem(asked({ ownRows: own }, {}));
+    expect(problem?.path).toBe('dataModel.access.entities[2].ownRows');
+    // What Structure composes goes through this check.
+    expect(parseNewSystemDataModel(asked({ ownRows: own }, {}))).toEqual({ ok: false, ...problem });
+    expect(problem?.message).toContain('Add ownRows to receipt with roles ["member"]');
+    const listOnly = { ...everything, read: office, update: office, delete: office };
+    expect(newAccessProblem(asked({ ownRows: own }, { allow: listOnly }))?.message).toContain(
+      'may list every receipt',
+    );
+    const partly = { roles: ['member'], operations: ['update', 'delete'] } as const;
+    expect(newAccessProblem(asked({ ownRows: own }, { ownRows: partly }))?.message).toContain(
+      'may list every receipt',
+    );
+  });
+
+  it('accepts it once the child has the rule too', () => {
+    expect(newAccessProblem(asked({ ownRows: own }, { ownRows: own }))).toBeNull();
+    // Everyone may read the parent, so what others wrote about it is no secret.
+    const changes = { roles: ['member'], operations: ['update', 'delete'] } as const;
+    expect(newAccessProblem(asked({ ownRows: changes }, {}))).toBeNull();
+  });
+
+  it('refuses changes to what belongs to a row that a guard has closed', () => {
+    const problem = newAccessProblem(asked({ ownRows: own, guards }, { ownRows: own }));
+    expect(problem?.path).toBe('dataModel.access.entities[2].allow.update');
+    expect(problem?.message).toContain('Remove "member" from allow.update of receipt');
+    const added = { ...everything, update: office, delete: office };
+    expect(
+      newAccessProblem(asked({ ownRows: own, guards }, { ownRows: own, allow: added })),
+    ).toBeNull();
+    // A role that never works with the parent loses nothing to its guard.
+    const readers = { ...everything, create: office, update: office, delete: office };
+    expect(newAccessProblem(asked({ allow: readers, guards }, {}))).toBeNull();
+  });
+
+  it('has nothing against the applications of this repository', () => {
+    const { spec } = buildLifecycleApp(lifecycleApp('claimwell'));
+    expect(newAccessProblem(spec.dataModel)).toBeNull();
+    expect(newAccessProblem({ entities: [folder] })).toBeNull();
   });
 });
 

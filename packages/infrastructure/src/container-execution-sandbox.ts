@@ -1,3 +1,4 @@
+import { globRegExp } from './glob';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -194,12 +195,6 @@ const RUNTIME_ENV: Readonly<Record<string, string>> = {
 };
 
 const sha = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
-
-const globRegExp = (pattern: string): RegExp => {
-  const normalized = pattern.replace(/^\.\//u, '');
-  const escaped = normalized.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replaceAll('*', '.*');
-  return new RegExp(`^${escaped}$`, 'u');
-};
 
 const pidAlive = (pid: number): boolean => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true; // unknown owner: never reap

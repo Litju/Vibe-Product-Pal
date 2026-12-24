@@ -88,7 +88,7 @@ describe('the planted defects', () => {
       // A predicate of the plan, or the receipt of a step.
       ...(spec.predicates.some(({ id }) => id === breaks) ||
       /^(api|pg|browser|limits):/u.test(breaks) ||
-      breaks === 'source-unchanged'
+      ['source-unchanged', 'auth-source'].includes(breaks)
         ? []
         : [`${name}: the plan has no ${breaks}`]),
     ]);

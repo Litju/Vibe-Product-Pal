@@ -31,6 +31,7 @@ import {
   runAuthSteps,
   signUpClient,
 } from '../packages/application/src/acceptance/auth-checks.mjs';
+import { runAuthSourceStep } from '../packages/application/src/acceptance/auth-source.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
 import { asEvidence, outcomeOf, watchEngine } from './qualify/outcome.mjs';
 import {
@@ -404,6 +405,8 @@ const main = async () => {
         SESSION_IDLE_SECONDS: String(lifetimes.idle),
         SESSION_MAX_SECONDS: String(lifetimes.max),
         INVITATION_SECONDS: String(lifetimes.invitation),
+        // So that the checks can come from several addresses, as behind a proxy.
+        TRUSTED_PROXIES: '1',
       });
       await runAuthLimitSteps({
         ledger,
@@ -413,8 +416,21 @@ const main = async () => {
         tag,
         requires: ['limits:start'],
         lifetimes,
+        proxied: true,
       });
       await stop('limits:stop', ['limits:start']);
+      // How secrets are stored and what the database enforces cannot be seen from outside.
+      const read = inventory.files.filter((path) => /^(?:drizzle|server)[/]/u.test(path));
+      await runAuthSourceStep({
+        ledger,
+        spec,
+        files: new Map(
+          await Promise.all(
+            read.map(async (path) => [path, await readFile(join(folder, path), 'utf8')]),
+          ),
+        ),
+        requires: ['integrity'],
+      });
     }
 
     // --- PostgreSQL -----------------------------------------------------

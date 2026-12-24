@@ -230,13 +230,14 @@ export const accessIndex = (source: string): string =>
       ['?? app.fetch(request);', '?? app.fetch(request, env);'],
       [
         'let closing = false;',
-        "if (!['127.0.0.1', 'localhost', '::1'].includes(host) && (process.env.APP_ORIGIN ?? '') === '')\n  console.warn('Set APP_ORIGIN to the https address people open, so that only that address is accepted.');\n\nlet closing = false;",
+        "if (!['127.0.0.1', 'localhost', '::1'].includes(host) && (process.env.APP_ORIGIN ?? '') === '')\n  console.warn('Set APP_ORIGIN to the address people open. Until then, nobody can sign in over plain http from another computer.');\n\nlet closing = false;",
       ],
     ] as const
   ).reduce((text, [from, to]) => swap(text, from, to), source);
 
 export const ACCESS_ENV_EXAMPLE = `
-# The one address people open. Set it whenever the app is used from more than this computer.
+# The one address people open. Set it whenever the app is used from more than this computer:
+# without it, plain http is accepted only from this computer.
 # APP_ORIGIN=https://app.example.com
 
 # How many proxies in front of the app set X-Forwarded-For and X-Forwarded-Host.

@@ -150,10 +150,13 @@ against a disposable PostgreSQL server.
 
 ## Accounts, roles and organizations
 
-Only an app whose data model has an `access` contract gets these. Without one, the generated
-output is byte for byte what it was before the contract existed
-(`packages/domain/tests/fullstack-unchanged.test.ts`), and it has no sign-in: anyone who can
-open the app can read and change everything.
+Only an app whose data model has an `access` contract gets these. Without one, the app has no
+sign-in: anyone who can open it can read and change everything. What such an app runs with
+`pnpm start` is recorded file by file in `packages/domain/tests/fullstack-unchanged.test.ts`. Since
+the contract exists, only these were changed on purpose: its tests (`tests/api.test.ts`,
+`tests/persistence.test.ts`), its development server (`server/dev.ts`), and `server/errors.ts` with the
+route files, which refuse blank required text and text the database cannot store, and run a change
+again that the database undid.
 
 ### The contract
 
@@ -170,6 +173,17 @@ open the app can read and change everything.
 The parser refuses rules that reach around each other: a role that must choose a row it cannot
 see, or a cascading delete of rows the role may not delete.
 
+A child entity can undo a rule of its parent. `newAccessProblem` finds that in a contract that is
+being proposed, and says what to add or remove:
+
+- A role that sees only its own claims may not list, read, change or delete every receipt of any
+  claim. The child needs `ownRows` too.
+- A role that a guard keeps from changing an approved claim may not change or delete the receipts
+  that belong to it. It may still add one: the contract has no rule for adding to a row that is
+  closed, so say so to the person who approves the rules when that matters.
+
+A project that was saved before this check still opens, because reading a model does not ask for it.
+
 ### What is generated
 
 | Part                    | Files                                               |
@@ -183,7 +197,9 @@ see, or a cascading delete of rows the role may not delete.
   `memberships.user_id` keeps an account in one organization.
 - `POST /api/auth/register` creates organization, administrator, membership and session in one
   transaction. Everyone else joins with an invitation link that an administrator copies. A link is
-  for one email, expires, can be cancelled and is taken by one conditional `UPDATE`.
+  for one email, expires, can be cancelled and is taken by one conditional `UPDATE`. A new link for
+  the same email cancels the one before. Removing or demoting an administrator cancels the links they
+  made.
 - Every entity table has `organization_id NOT NULL` and `created_by`. Foreign keys, unique rules and
   the no-overlap check include the organization. A row of another organization answers `404`.
 - `guard.ts` runs before every `/api` route. Only health, OpenAPI, `GET /api/auth/session`,
@@ -195,6 +211,23 @@ see, or a cascading delete of rows the role may not delete.
 Passwords use Node's `scrypt` with N=2^15, r=8, p=3, one of the sets OWASP lists, at 32 MiB for each
 hash and at most two at a time. `crypto.argon2` exists only since Node 24.7 and is not marked stable,
 while the profile promises Node 24. The parameters are stored with each hash.
+
+Attempts are counted in the database before they are made:
+
+| Counted                                           | Limit | Window     |
+| ------------------------------------------------- | ----- | ---------- |
+| Wrong passwords from one address                  | 100   | 15 minutes |
+| Wrong passwords for one account from one address  | 10    | 15 minutes |
+| Wrong passwords for one account from anywhere     | 50    | 15 minutes |
+| Wrong current passwords when someone changes it   | 10    | 15 minutes |
+| Invitation links that do not work, by one address | 60    | 15 minutes |
+| Sign-ups of organizations from one address        | 30    | 60 minutes |
+
+The first three are asked in this order, and a refused attempt is counted no further. So one address
+is refused after 10 and cannot use up the 50 of an account. Five addresses together can, for up to 15
+minutes.
+
+An unexpected error answers `500` with the usual envelope. Its cause is only in the server's log.
 
 ### More statuses
 
@@ -218,7 +251,8 @@ while the profile promises Node 24. The parameters are stored with each hash.
 | `INVITATION_SECONDS`   | `259200` | Life of an invitation                                |
 
 Every state-changing request must carry an `Origin` that is `APP_ORIGIN` or, when that is unset,
-names the host of the request. `Sec-Fetch-Site`, when sent, must be `same-origin`. A missing `Origin`
+names the host of the request over https, or over http on `localhost` or a `127.` address. Over plain
+http from another computer, nobody can sign in until `APP_ORIGIN` says that this is wanted. `Sec-Fetch-Site`, when sent, must be `same-origin`. A missing `Origin`
 is refused.
 
 - **https**: `__Host-` cookie, `Secure; HttpOnly; SameSite=Strict; Path=/`. Without `APP_ORIGIN`, the
@@ -235,6 +269,19 @@ The Vercel Sandbox adapter sets `APP_ORIGIN` to the address of the preview and `
 The adapters on a computer set neither: a preview on `127.0.0.1` inside a page on `127.0.0.1` works without
 them, because browsers ignore the port when they compare sites. With the page on `localhost` it does not.
 Chrome also accepts the embedded cookie from `http://127.0.0.1`.
+
+The app starts on any `HOST` without `APP_ORIGIN` and only warns. In a container it has to listen on
+`0.0.0.0` and cannot know the port it is published on, so the previews and checks on a computer, and
+the checks in the Vercel Sandbox, start it that way. They open it on `127.0.0.1` or over https, which
+is what the rule above allows.
+
+### The development server
+
+`pnpm dev` is for one's own computer. Vite would send any file of the repository to whoever reaches
+the port, the PGlite database included. So `server/dev.ts` hands Vite only addresses of `src/`,
+`public/`, `node_modules/` and Vite's own modules, never a path inside `DATA_DIR`, and answers `404`
+for every other file. `/@fs/` is refused, so packages must be installed inside the folder. Vite's
+socket for reloading reads no files either. This holds for apps without accounts too.
 
 ### Not supported
 

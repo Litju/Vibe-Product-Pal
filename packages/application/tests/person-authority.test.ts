@@ -154,6 +154,7 @@ describe('what the person asked for', () => {
   it.each([
     ['Drop the email reminders', { scope: 'out' }],
     ["We don't need email reminders", { action: 'remove' }],
+    ['The email reminders are not part of it', { scope: 'out' }],
     ['No email reminders after all', { action: 'remove' }],
     ['Email reminders can come later', { scope: 'later' }],
     ['The email reminders are only nice to have', { priority: 'could' }],

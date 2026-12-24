@@ -63,7 +63,14 @@ describe.runIf(process.platform === 'linux')('the processes of an app', { timeou
         id === null ? null : { id, port, plan: { healthPath: '/', requireStatus200: false } },
       ),
     );
-  const gone = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
+  /** This process hears of the end a moment after the script has seen it. */
+  const gone = (child: ChildProcess) =>
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve(true)
+      : Promise.race([
+          new Promise<true>((resolve) => child.once('exit', () => resolve(true))),
+          new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_000)),
+        ]);
 
   it('finds and ends an app whose folder was replaced under it', async () => {
     // Without the variable, as an app that an older version of this product started.
@@ -71,26 +78,26 @@ describe.runIf(process.platform === 'linux')('the processes of an app', { timeou
     rmSync(root, { recursive: true });
     mkdirSync(root);
     expect(await stop()).toBe(0);
-    expect(gone(child)).toBe(true);
+    expect(await gone(child)).toBe(true);
     expect(await stop()).toBe(3);
   });
 
   it('ends one that ignores the first request, and one that moved away', async () => {
     const stubborn = await launch({ STUBBORN: '1', VPP_APP_RUN: 'one' });
     expect(await stop()).toBe(0);
-    expect(gone(stubborn)).toBe(true);
+    expect(await gone(stubborn)).toBe(true);
     const moved = await launch({ MOVE: '1' });
     expect(await stop()).toBe(0);
-    expect(gone(moved)).toBe(true);
+    expect(await gone(moved)).toBe(true);
   });
 
   it('leaves the evaluator’s copy and a build alone, unless everything is to end', async () => {
     const elsewhere = String(await freePort());
     const copy = await launch({ LISTEN: elsewhere, PORT: '1' });
     expect(await stop()).toBe(3);
-    expect(gone(copy)).toBe(false);
+    expect(await gone(copy)).toBe(false);
     expect(await stop({ everything: true })).toBe(0);
-    expect(gone(copy)).toBe(true);
+    expect(await gone(copy)).toBe(true);
   });
 
   it('knows which run answers', async () => {

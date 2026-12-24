@@ -1,3 +1,4 @@
+import { globRegExp } from './glob';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, type Dirent } from 'node:fs';
@@ -177,12 +178,6 @@ const reservePort = (): Promise<number> =>
       server.close((error) => (error === undefined ? resolvePort(address.port) : reject(error)));
     });
   });
-
-const globRegExp = (pattern: string): RegExp => {
-  const normalized = pattern.replace(/^\.\//u, '');
-  const escaped = normalized.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replaceAll('*', '.*');
-  return new RegExp(`^${escaped}$`, 'u');
-};
 
 const safeInside = (root: string, path: string): string => {
   const normalized = normalizeSandboxPath(path);
