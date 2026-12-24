@@ -57,6 +57,7 @@ which runs Vitest and fails unless every test file finished and reported).
 - `GET /api/openapi.json` → OpenAPI 3.1 document covering every endpoint.
 - `GET /api/<plural>?limit=&offset=&<field>=` → `200 {"items":[...],"total":n}`.
   `limit` defaults to 50, at most 200. Enum, reference and boolean fields filter by equality.
+  `total` counts every row that matches the filters, not only those of the page.
 - `GET /api/<plural>/{id}` → `200` row.
 - `POST /api/<plural>` → `201` row.
 - `PATCH /api/<plural>/{id}` → `200` row; accepts any subset of fields.
@@ -76,7 +77,8 @@ Errors always look like `{"error":{"code","message","fields"?}}`:
 
 `fields` maps a field name to one message. Unknown body fields are a `422`. So is required text of
 only spaces; other text is stored with the spaces it came with. Text with a NUL character, which
-PostgreSQL cannot store, is a `422` without `fields`.
+PostgreSQL cannot store, is a `422` without `fields`. An app on another database may keep it instead,
+exactly as it was sent.
 
 On a PostgreSQL server, a delete and a change of a row that points at the deleted one can wait for
 each other. The database then undoes one of the two, and the server runs it again, three times at
@@ -106,8 +108,12 @@ Fields left empty count as one value. Three open loans without a branch are thre
 group, and two rows that both leave the same `unique-together` field empty share it. Blank text says
 no more than nothing: the server stores it as `null` in an optional text field that a
 `unique-together` rule or the scope of a `limit` or `no-overlap` rule names, so `""`, `" "`, `null` and
-a field left out are the same there. The database does its part with `UNIQUE NULLS NOT DISTINCT`,
+a field left out are the same there. An app may refuse blank text there with `422` instead, but may
+not count it as another value. The database does its part with `UNIQUE NULLS NOT DISTINCT`,
 which needs PostgreSQL 15 or newer. Any other optional text is stored as it was sent.
+
+A new row starts at the `initial` state of a `transitions` rule. Adding one in any other state is a
+`409`, like a change the rule does not allow.
 
 A `no-overlap` range has to end after it starts. When no `ordered` rule says so, the rule itself
 answers `422` and names the end field.
