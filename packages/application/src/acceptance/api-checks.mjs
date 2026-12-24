@@ -767,6 +767,19 @@ export const runApiSteps = async ({
             c.check([409, 422].includes(emptied.status), `emptying ${field}: ${emptied.status}`);
             const after = await client('GET', single(fresh.id));
             c.check(after.json[field] !== null, `${field} must still be filled in`);
+            // Without a fixed start, a new row could be added in that state directly.
+            const started = entity.invariants.some(
+              (rule) => rule.kind === 'transitions' && rule.field === when.field,
+            );
+            for (const value of started ? [] : when.values) {
+              const body = await sampler.body(entity, {
+                ...stateChange(entity, when.field, value),
+                [field]: null,
+              });
+              expectEnvelope(c, await client('POST', path, { body }), 422, 'VALIDATION_FAILED');
+              delete body[field];
+              expectEnvelope(c, await client('POST', path, { body }), 422, 'VALIDATION_FAILED');
+            }
           } else if (invariant.kind === 'locked-when') {
             const { when } = invariant;
             const fresh = await sampler.ensure(entity.name);
@@ -776,13 +789,47 @@ export const runApiSteps = async ({
               c.equal(moved.status, 200, `moving to ${value}`);
             }
             const closed = (await client('GET', single(fresh.id))).json;
-            // Every field in turn, each with a value that would otherwise be fine.
-            const other = await sampler.body(entity);
-            for (const [name, value] of Object.entries(other)) {
-              if (name === when.field) continue;
-              const reply = await client('PATCH', single(fresh.id), { body: { [name]: value } });
+            // Every other field in turn, optional ones too, each with a different sound value.
+            let index = 0;
+            for (const field of entity.fields) {
+              index += 1;
+              if (field.name === when.field) continue;
+              sampler.slot += 1;
+              const now = closed[field.name];
+              const value =
+                field.type === 'boolean'
+                  ? now !== true
+                  : field.type === 'enum'
+                    ? (field.values.find((option) => option !== now) ?? field.values[0])
+                    : await sampler.value(entity, field, sampler.slot, index);
+              const reply = await client('PATCH', single(fresh.id), {
+                body: { [field.name]: value },
+              });
               expectEnvelope(c, reply, 409, 'CONFLICT');
             }
+            // Leaving the state may not carry another change along.
+            const flow = entity.invariants.find(
+              (rule) => rule.kind === 'transitions' && rule.field === when.field,
+            );
+            const last = closed[when.field];
+            const out =
+              flow === undefined
+                ? entity.fields
+                    .find(({ name }) => name === when.field)
+                    .values.find((option) => !when.values.includes(option))
+                : flow.allowed.find(({ from }) => from === last)?.to;
+            const extra = Object.entries(await sampler.body(entity)).find(
+              ([name]) => name !== when.field,
+            );
+            if (out !== undefined && !when.values.includes(out) && extra !== undefined)
+              expectEnvelope(
+                c,
+                await client('PATCH', single(fresh.id), {
+                  body: { [when.field]: out, [extra[0]]: extra[1] },
+                }),
+                409,
+                'CONFLICT',
+              );
             if (allows('delete'))
               expectEnvelope(c, await client('DELETE', single(fresh.id)), 409, 'CONFLICT');
             c.equal((await client('GET', single(fresh.id))).json, closed, 'the closed row');

@@ -239,9 +239,24 @@ describe('what proves a requirement', () => {
     expect(dying.closed).toBe(true);
   });
 
+  it('fails when a step no predicate names fails, such as the API description', async () => {
+    const app = shelfApp();
+    const target = await targetFor({
+      ...app,
+      listener: (request, response) =>
+        request.url === '/api/openapi.json'
+          ? void response.writeHead(500).end()
+          : app.listener(request, response),
+    });
+    const last = (await (await setup(target)).checks()).checks.at(-1)!;
+    expect(last.ok).toBe(false);
+    expect(last.output).toContain('failed step api:openapi');
+  });
+
   it('proves nothing where no copy of the app can be observed', async () => {
     const result = await (await setup()).checks();
-    expect(result.ok).toBe(true);
+    // Not having looked is not a pass.
+    expect(result.ok).toBe(false);
     expect(result.checks.at(-1)!.requirements).toMatchObject({ basis: 'evaluator', passed: 0 });
   });
 

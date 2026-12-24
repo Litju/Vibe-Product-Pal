@@ -1,0 +1,51 @@
+[
+  {
+    "name": "limit-not-checked",
+    "file": "server/routes/loans.ts",
+    "from": "if (Number(others?.total ?? 0) >= 2)",
+    "replacement": "if (Number(others?.total ?? 0) >= 200)",
+    "note": "a member can hoard tools",
+    "breaks": "invariant:loan.two_at_most"
+  },
+  {
+    "name": "limit-counted-without-lock",
+    "file": "server/routes/loans.ts",
+    "from": "    await tx.execute(sql.raw(\"LOCK TABLE \\\"loans\\\" IN SHARE ROW EXCLUSIVE MODE\"));\n",
+    "replacement": "",
+    "note": "two volunteers at once can exceed the limit; only a real PostgreSQL server shows it",
+    "breaks": "pg:loan:invariant:two_at_most",
+    "postgres": true
+  },
+  {
+    "name": "limit-counts-returned-loans",
+    "file": "server/routes/loans.ts",
+    "from": "      or(isNull(loansTable.status), not(inArray(loansTable.status, [\"returned\"]))),\n",
+    "replacement": "",
+    "note": "a member who returned everything can borrow nothing",
+    "breaks": "invariant:loan.two_at_most"
+  },
+  {
+    "name": "return-date-not-needed",
+    "file": "server/routes/loans.ts",
+    "from": "    throw new ApiError(422, \"VALIDATION_FAILED\", \"Say when the tool came back.\", { returned_on: \"Say when the tool came back.\" });",
+    "replacement": "    void 0;",
+    "note": "a loan is returned without a date",
+    "breaks": "invariant:loan.return_date"
+  },
+  {
+    "name": "closed-loan-can-be-deleted",
+    "file": "server/routes/loans.ts",
+    "from": "      checkLocked(current, null);\n",
+    "replacement": "",
+    "note": "history can be deleted",
+    "breaks": "invariant:loan.closed"
+  },
+  {
+    "name": "closed-loan-keeps-optional-fields-open",
+    "file": "server/routes/loans.ts",
+    "from": ".some((name) => name !== \"status\")",
+    "replacement": ".some((name) => name !== \"status\" && name !== \"returned_on\")",
+    "note": "the return date of a closed loan can be rewritten",
+    "breaks": "invariant:loan.closed"
+  }
+]

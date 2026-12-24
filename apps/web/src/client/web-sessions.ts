@@ -55,6 +55,7 @@ interface StoredCheck {
   readonly task: string;
   readonly ok: boolean;
   readonly sourceFingerprint: string;
+  readonly specFingerprint?: string | null;
   readonly requirements?: RequirementCoverage;
 }
 
@@ -1317,8 +1318,12 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
    * itself. Every check of the plan must have an answer for exactly this source.
    */
   private storedChecks = (record: WebWorkspaceRecord | null) => {
+    const planFingerprint = (record?.artifact as unknown as ProductSessionSnapshot['artifact'])
+      ?.implementation?.specFingerprint;
     const receipts = (record?.checkReceipts ?? []).filter(
-      ({ sourceFingerprint }) => sourceFingerprint === record?.sourceFingerprint,
+      ({ sourceFingerprint, specFingerprint }) =>
+        sourceFingerprint === record?.sourceFingerprint &&
+        (specFingerprint ?? null) === (planFingerprint ?? null),
     );
     if (receipts.length === 0) return null;
     const plan = this.planChecks(record);

@@ -268,6 +268,8 @@ const PlanItem = ({
   const { content, id, kind, version, history } = item;
   const mark = markFor(item);
   const authority = discoveryAuthorityOf(item);
+  // What Product Pal took as the person's word for this, so they can see when it was not.
+  const quote = (item.confirmation ?? item.stamp).quote;
   const facts = [
     content.scope,
     content.priority,
@@ -327,6 +329,7 @@ const PlanItem = ({
                 {kind === 'contradiction' ? 'Between' : 'About'} {about.join(', ')}
               </p>
             )}
+            {quote === undefined ? null : <p className="field-hint">You wrote: “{quote}”</p>}
             {history.length === 0 ? null : (
               <details className="inspector-collapsible">
                 <summary className="field-hint">

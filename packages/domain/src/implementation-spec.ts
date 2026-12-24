@@ -8,7 +8,12 @@ import {
   type SystemEntity,
 } from './system-data-model';
 import { changedDecisions, type DecisionChange } from './plan-authority';
-import type { AcceptedDecision, AcceptedRequirementDetail, SystemPayloadV1 } from './system';
+import type {
+  AcceptedDecision,
+  AcceptedRequirementDetail,
+  EnforceableElement,
+  SystemPayloadV1,
+} from './system';
 import { entityAccessFor, type SystemAccess } from './system-access';
 import { ACCESS_PATHS, endpointPath, entityPaths, screenFile } from './fullstack/naming';
 
@@ -255,7 +260,39 @@ const UNSUPPORTED_SIGN_IN: readonly (readonly [RegExp, string])[] = [
 const OWN_ROWS_ASKED =
   /\b(?:only (?:see|view|read|edit|change|delete|access|manage)|(?:see|view|read|edit|change|delete|access|manage)s? only) (?:their|his|her|its|his or her) own\b/iu;
 const RESTRICTED_ROLE_ASKED =
-  /\bonly (?:\w+ ){1,8}(?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b/iu;
+  /\bonly (?:\w+ ){1,8}(?:can|may|should|is allowed to|are allowed to) (see|view|read|edit|change|delete|approve|access|manage)\b/iu;
+
+const names = (sentence: string, { name, plural, label }: SystemEntity): boolean =>
+  [name, plural, label].some((word) =>
+    new RegExp(String.raw`\b${word.replaceAll('_', '[ _-]').toLowerCase()}s?\b`, 'u').test(
+      sentence.toLowerCase(),
+    ),
+  );
+
+/** Whether some role is kept from doing this with the entity. */
+const limitsVerb = (access: SystemAccess, entity: SystemEntity, verb: string): boolean => {
+  const rule = entityAccessFor(access, entity.name);
+  const guarded = (rule.guards ?? []).length > 0;
+  // Approving is giving a row a value that only some may give, which is what a guard is.
+  if (verb === 'approve') return guarded;
+  const operations: readonly EntityOperation[] =
+    verb === 'delete'
+      ? ['delete']
+      : verb === 'edit' || verb === 'change'
+        ? ['update']
+        : verb === 'manage'
+          ? ['create', 'update', 'delete']
+          : ['list', 'read'];
+  return (
+    (guarded && operations.includes('update')) ||
+    (rule.ownRows?.operations ?? []).some((operation) => operations.includes(operation)) ||
+    operations.some(
+      (operation) =>
+        entity.operations.includes(operation) &&
+        (rule.allow[operation] ?? []).length < access.roles.length,
+    )
+  );
+};
 
 /**
  * What a decision asks for that the access contract does not carry. The contract is the only
@@ -288,8 +325,19 @@ const openAccessRequests = (
       )
     );
   });
-  if (RESTRICTED_ROLE_ASKED.test(statement) && !limits)
-    open.push('limits something to one role, but every role may do everything.');
+  for (const sentence of statement.split(/[.;!?\n]/u)) {
+    const verb = RESTRICTED_ROLE_ASKED.exec(sentence)?.[1]?.toLowerCase();
+    if (verb === undefined) continue;
+    const named = model.entities.filter((entity) => names(sentence, entity));
+    // The rule has to be about the thing the sentence names; one elsewhere answers nothing.
+    const unlimited = named.filter((entity) => !limitsVerb(access, entity, verb));
+    if (unlimited.length > 0)
+      open.push(
+        `lets only some roles ${verb} ${unlimited.map(({ label }) => label).join(' and ')}, but no access rule for it does.`,
+      );
+    else if (named.length === 0 && !limits)
+      open.push('limits something to one role, but every role may do everything.');
+  }
   const missing = UNSUPPORTED_SIGN_IN.filter(([pattern]) =>
     statement
       .split(/[.;!?\n]/u)
@@ -608,10 +656,30 @@ export const deriveImplementationSpec = (
         : `"${part.partName}" was designed for an earlier version of ${part.requirementId}, and nobody has looked at it since.`,
     );
   /** Whether something generated really enforces it: a rule of the data model, or access control. */
-  const enforced = ({ enforcedBy }: { readonly enforcedBy?: readonly string[] }) =>
-    hasServer &&
-    (enforcedBy ?? []).length > 0 &&
-    enforcedBy!.every((target) => enforcementTargets(model).includes(target));
+  const enforced = (
+    item: EnforceableElement & {
+      readonly condition?: string;
+      readonly effect?: string;
+      readonly description?: string;
+    },
+  ): boolean => {
+    const targets = item.enforcedBy ?? [];
+    const prose = [item.condition, item.effect, item.description].filter(Boolean).join('. ');
+    return (
+      hasServer &&
+      targets.length > 0 &&
+      targets.every((target) => enforcementTargets(model).includes(target)) &&
+      // Access rules answer only prose about who may do what, and only what they really limit.
+      (!targets.includes('access') ||
+        (access !== undefined &&
+          asksForAccessControl(prose) &&
+          openAccessRequests(
+            { id: access.brainstormRefs[0] ?? '', title: item.name, statement: prose },
+            model,
+            access,
+          ).length === 0))
+    );
+  };
   for (const rule of system.rules.filter((item) => !enforced(item)))
     gap(
       'system',

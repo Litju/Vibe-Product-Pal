@@ -15,10 +15,13 @@ import {
   type ProductDiscovery,
 } from '@vibeproductpal/domain';
 import {
+  agreedTo,
   agrees,
+  covers,
   doesNotKnow,
   normalizedText,
-  sharesWords,
+  speaksOf,
+  speaksOfChange,
   wordsBehind,
   wordsSince,
   type FoundQuote,
@@ -313,7 +316,8 @@ export const planDiscoveryChanges = (
         problems.push(`"${entry.id}" is not written yet, so there is nothing to confirm.`);
       else if (
         !byPerson &&
-        (found === null || !(agrees(found.quote) || sharesWords(found.quote, value)))
+        (found === null ||
+          !(agreedTo(context.person, found.quote, value) || covers(found.message, value)))
       )
         problems.push(
           `To confirm "${entry.id}", show it to the person, and put their exact words of agreement from their latest message in "said".`,
@@ -332,13 +336,17 @@ export const planDiscoveryChanges = (
     const latest = item.confirmation ?? item.stamp;
     const found = byPerson ? null : wordsSince(context.person, latest.instructionReference, said);
     const text = textOf(entry.text);
-    // New wording needs words that are about it. A new priority or scope only needs the person.
+    // New wording is theirs only when they wrote it, or said yes to a message that had it.
     const proven =
       byPerson ||
       (found !== null &&
-        (text === undefined ||
-          agrees(found.quote) ||
-          sharesWords(found.quote, `${text} ${item.content.text}`)));
+        (text === undefined
+          ? // A new priority or scope, or a removal: their words must name the thing itself.
+            speaksOf(found, item.content.text) ||
+            agreedTo(context.person, found.quote, item.content.text)
+          : (covers(found.message, text) &&
+              speaksOfChange(found.message, item.content.text, text)) ||
+            agreedTo(context.person, found.quote, text)));
     if (entry.action === 'confirm') {
       // The person cannot have agreed, in the same message, to something written after it.
       const early =
@@ -347,7 +355,10 @@ export const planDiscoveryChanges = (
         !byPerson &&
         (found === null ||
           early ||
-          !(agrees(found.quote) || sharesWords(found.quote, item.content.text)))
+          !(
+            agreedTo(context.person, found.quote, item.content.text) ||
+            covers(found.message, item.content.text)
+          ))
       )
         problems.push(
           early
@@ -365,11 +376,16 @@ export const planDiscoveryChanges = (
         );
       else if (resolution === undefined)
         problems.push(`Say in "resolution" how ${id} was settled.`);
-      else if (!byPerson && (found === null || doesNotKnow(found.quote)))
+      else if (
+        !byPerson &&
+        (found === null ||
+          doesNotKnow(found.quote) ||
+          !(covers(found.message, resolution) || agreedTo(context.person, found.quote, resolution)))
+      )
         problems.push(
           found !== null || (said !== undefined && doesNotKnow(said))
             ? `The person does not know the answer to ${id}. Leave it open and add an assumption that links ${id}.`
-            : `Only the person can settle ${id}. Ask them, then put their exact words in "said".`,
+            : `Only the person can settle ${id}, and in "resolution" stands what they said. Ask them, then put the words that say it in "said".`,
         );
       else
         changes.push({

@@ -6,4 +6,6 @@ export declare const observeRequirements: (input: {
 }) => Promise<{
   readonly complete: boolean;
   readonly observations: readonly PredicateObservation[];
+  /** Every step that failed, whether or not a predicate rests on it. */
+  readonly failures: readonly string[];
 }>;

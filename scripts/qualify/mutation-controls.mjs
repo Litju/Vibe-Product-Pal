@@ -7,9 +7,8 @@
  *        --mutations <defects.json> [--only <name,name>] [--json out.json] [--keep <folder>]
  *
  * Every mutant is judged by the qualifier alone, so its code runs only in containers. A defect
- * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". It
- * counts as killed only when a black-box receipt fails and, where the defect names the
- * predicate it breaks, when that predicate is the one left unproved. The repository's own tests
+ * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". Each names
+ * the predicate or receipt it `breaks`, and counts as killed only when that one was tried and failed. The repository's own tests
  * are reported next to it: a defect they miss is a gap in the generated suite.
  */
 import { execFile } from 'node:child_process';
@@ -20,25 +19,6 @@ import { fileURLToPath } from 'node:url';
 import { resealExport } from './scan.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-
-/** Receipts about the folder, the toolchain or the app's own claims, not about its behaviour. */
-const STATIC_STEPS = new Set([
-  'specification',
-  'scan',
-  'integrity',
-  'plan',
-  'supported-scope',
-  'isolation',
-  'copy',
-  'install',
-  'typecheck',
-  'types',
-  'unit',
-  'build',
-  'source-unchanged',
-  'cleanup',
-  'requirements',
-]);
 
 /** Steps that fail when this computer or its container engine has trouble, not the app. */
 const ENVIRONMENT_STEPS = ['isolation', 'copy', 'cleanup', 'browser:launch', 'pg:server'];
@@ -86,10 +66,11 @@ export const verdictFor = (mutation, exitCode, verdict) => {
   if (trouble !== undefined)
     return { ...base, qualifier: 'invalid', why: `the evaluation had trouble at ${trouble}` };
   if (verdict.passed) return { ...base, qualifier: 'survived' };
-  const seen = failed.some((id) => !STATIC_STEPS.has(id));
   const wanted = mutation?.breaks;
-  if (wanted === undefined) return { ...base, qualifier: seen ? 'killed' : 'killed-static-only' };
-  const right = failed.includes(wanted) || base.unproved.includes(wanted);
+  // The check itself has to fail. One that never ran because something else broke saw nothing.
+  const right =
+    failed.includes(wanted) ||
+    verdict.requirements.some(({ id, status }) => id === wanted && status === 'failed');
   return { ...base, qualifier: right ? 'killed' : 'killed-for-another-reason' };
 };
 
@@ -105,6 +86,9 @@ const main = async () => {
   const repo = resolve(option('--repo'));
   const spec = resolve(option('--spec'));
   const defects = JSON.parse(await readFile(resolve(option('--mutations')), 'utf8'));
+  const vague = defects.filter(({ breaks }) => typeof breaks !== 'string');
+  if (vague.length > 0)
+    throw new Error(`these defects do not say what they break: ${vague.map(({ name }) => name)}`);
   const work = await mkdtemp(join(tmpdir(), 'vpp-mutants-'));
   const rows = [];
   try {
@@ -119,7 +103,14 @@ const main = async () => {
       else {
         const kept = option('--keep');
         const output = join(kept === undefined ? work : resolve(kept), `${name}.json`);
-        const ran = await runQualifier([folder, '--spec', spec, '--json', output]);
+        const ran = await runQualifier([
+          folder,
+          '--spec',
+          spec,
+          '--json',
+          output,
+          ...(mutation?.postgres ? ['--postgres'] : []),
+        ]);
         const verdict = JSON.parse(await readFile(output, 'utf8').catch(() => 'null'));
         row = { ...row, ...verdictFor(mutation, ran.exitCode, verdict) };
         if (row.qualifier === 'invalid') row.output = ran.output;

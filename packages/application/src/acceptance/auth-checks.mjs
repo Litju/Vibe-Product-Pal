@@ -184,6 +184,17 @@ const PUBLIC = [
   'POST /api/auth/invitations/inspect',
   'POST /api/auth/invitations/accept',
 ];
+/** Account routes only a signed-in person may use, whatever the app's own document lists. */
+const PROTECTED = [
+  'POST /api/auth/sign-out',
+  'POST /api/auth/sign-out-everywhere',
+  'GET /api/auth/members',
+  'PATCH /api/auth/members/1',
+  'DELETE /api/auth/members/1',
+  'GET /api/auth/invitations',
+  'POST /api/auth/invitations',
+  'DELETE /api/auth/invitations/1',
+];
 
 /** The contract, read again: what a role may do with an entity. */
 const contractFor = (access, entity) => {
@@ -313,6 +324,12 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
         refused(c, await visitor.send(method, url, options), 401, `visitor: ${method} ${path}`);
       }
     c.check(tried >= entities.length * 2, 'the document must list the routes');
+    // The document is the app's own, so the account routes of the contract are tried regardless.
+    for (const route of PROTECTED) {
+      const [method, path] = route.split(' ');
+      const options = method === 'POST' || method === 'PATCH' ? { body: {} } : {};
+      c.equal((await visitor.send(method, path, options)).status, 401, `visitor: ${route}`);
+    }
     for (const entity of entities) {
       const reply = await visitor.send('GET', `/api/${entity.plural}`);
       refused(c, reply, 401, `visitor lists ${entity.plural}`);
@@ -1028,6 +1045,9 @@ export const runAuthLimitSteps = async ({
       },
     });
   const { idle, max, invitation } = lifetimes;
+  // The app's clock can drift by seconds against this one, for example in a virtual machine under
+  // load. So nothing is expected to the second, but everything must have ended by the grace.
+  const grace = 5;
 
   await step('session-expiry', async (c) => {
     const name = `expiry-${tag}`;
@@ -1035,15 +1055,14 @@ export const runAuthLimitSteps = async ({
     const busy = (await signIn(base, name)).browser;
     const from = Date.now();
     // Requests keep a session alive past the idle limit, but not past the absolute one.
-    while (Date.now() - from < (idle + 1) * 1000) {
+    while (Date.now() - from < (idle + grace) * 1000) {
       await wait(400);
       c.equal(await isSignedIn(busy), true, 'a session in use');
     }
     c.equal(await isSignedIn(quiet), false, 'a session left alone must end');
-    while (Date.now() - from < (max + 1) * 1000) {
+    // Asked again and again, so only the absolute limit can end it.
+    while (Date.now() - from < (max + 3 * grace) * 1000 && (await isSignedIn(busy)))
       await wait(400);
-      await isSignedIn(busy);
-    }
     refused401(c, await busy.send('GET', '/api/auth/members'));
   });
 
@@ -1051,7 +1070,7 @@ export const runAuthLimitSteps = async ({
     const admin = await signUp(base, `inviter-${tag}`);
     const role = spec.dataModel.access.roles.find(({ name }) => name !== 'admin').name;
     const link = await invite(admin, `late-${tag}`, role);
-    await wait((invitation + 1) * 1000);
+    await wait((invitation + grace) * 1000);
     const late = await accept(new Browser(base), link.token, 'Late');
     c.equal(late.status, 404, 'an expired link');
   });

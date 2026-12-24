@@ -1,4 +1,4 @@
-import { stateRuleProblem } from './rule-support';
+import { startOf, stateRuleProblem } from './rule-support';
 import type { SystemAccess } from './system-access';
 import { accessProblem } from './system-access';
 
@@ -734,6 +734,15 @@ const ruleConflict = (
   entity: SystemEntity,
 ): { readonly index: number; readonly message: string } | null => {
   for (const [index, rule] of entity.invariants.entries()) {
+    if (rule.kind === 'limit' && rule.ignoreWhen !== undefined) {
+      const { field, values } = rule.ignoreWhen;
+      const start = startOf(entity, field);
+      if (typeof start === 'string' && values.includes(start))
+        return {
+          index,
+          message: `"${rule.id}" does not count rows whose "${field}" is "${start}", and every new row starts there, so adding one would never be refused. Count "${start}", or let new rows start in a state that counts.`,
+        };
+    }
     if (rule.kind !== 'required-when' && rule.kind !== 'locked-when') continue;
     const problem = stateRuleProblem(entity, rule);
     if (problem !== null) return { index, message: problem };

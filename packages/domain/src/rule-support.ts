@@ -90,6 +90,23 @@ export const stateRuleProblem = (
     return `"${rule.id}" depends on "${field}", so "${field}" needs a transitions rule or a defaultValue: otherwise nobody knows how a new row starts.`;
   if (values.includes(start))
     return `"${rule.id}" would already apply to a new row, because "${field}" starts as "${start}". Leave "${start}" out of when.values.`;
+  const clash =
+    rule.kind === 'locked-when'
+      ? entity.invariants.find(
+          (other) =>
+            other.kind === 'required-when' &&
+            other.when.field === field &&
+            other.when.values.some((value) => !values.includes(value)),
+        )
+      : undefined;
+  const exits = entity.invariants.some(
+    (other) =>
+      other.kind === 'transitions' &&
+      other.field === field &&
+      other.allowed.every(({ from }) => !values.includes(from)),
+  );
+  if (clash !== undefined && !exits)
+    return `"${rule.id}" lets only "${field}" change while a row is closed, but "${clash.id}" needs another field for a state it could reopen to. Allow no transition out of ${values.join(' or ')}.`;
   if (wayTo(entity as SystemEntity, field, values) === null)
     return `"${rule.id}" can never apply: no allowed transition leads "${field}" to ${values.join(' or ')}.`;
   return null;

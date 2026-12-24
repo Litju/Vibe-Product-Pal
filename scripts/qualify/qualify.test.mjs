@@ -286,6 +286,13 @@ test('a mutant is killed only for the defect it carries', () => {
   const judge = (...args) => verdictFor(defect, 1, verdict(...args)).qualifier;
   assert.equal(judge(['api:room:delete'], ['api-delete:room.delete']), 'killed');
   assert.equal(judge(['browser:widths']), 'killed-for-another-reason');
+  // Left untried because the server never started: nobody saw the defect.
+  const untried = {
+    passed: false,
+    receipts: [{ id: 'start', status: 'failed' }],
+    requirements: [{ id: defect.breaks, status: 'not-covered' }],
+  };
+  assert.equal(verdictFor(defect, 1, untried).qualifier, 'killed-for-another-reason');
   assert.equal(judge(['types']), 'invalid');
   // Trouble with the container engine is not a defect found.
   assert.equal(judge(['isolation'], ['api-delete:room.delete']), 'invalid');

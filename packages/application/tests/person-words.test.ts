@@ -23,7 +23,7 @@ describe('what the person said', () => {
     const person = talk(['Nadie sabe quién tiene la escalera; ¡es un lío!']);
     expect(
       wordsBehind(person, 'Saber quién tiene cada escalera', 'quien tiene la ESCALERA'),
-    ).toEqual({ quote: 'quien tiene la ESCALERA', messageId: 'm1' });
+    ).toMatchObject({ quote: 'quien tiene la ESCALERA', messageId: 'm1' });
   });
 
   it('refuses an invented quote, half a word, and a real quote about something else', () => {

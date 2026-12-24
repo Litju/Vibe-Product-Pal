@@ -408,23 +408,6 @@ const runTool = async (
       'Brainstorm',
     );
   }
-  if (toolName === 'system_review') {
-    const partIds = Array.isArray(input.partIds)
-      ? input.partIds.filter((id): id is string => typeof id === 'string')
-      : [];
-    if (partIds.length === 0)
-      return failed({
-        success: false,
-        error: {
-          code: 'MALFORMED_TOOL',
-          message: 'Give the "partIds" from staleParts in inspect_workspace for System.',
-        },
-      });
-    return applyMutation(
-      semanticApplicationService.acknowledgeSystemParts({ ...context, arena: 'System', partIds }),
-      'System',
-    );
-  }
   if (toolName === 'system_patch') {
     const targetId = requiredString(input, 'targetId');
     if (targetId === null || !isRecord(input.changes))

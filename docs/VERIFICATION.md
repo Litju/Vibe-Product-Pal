@@ -20,35 +20,26 @@ must meet is [GENERATED_FULLSTACK_PROFILE.md](GENERATED_FULLSTACK_PROFILE.md).
 
 The first check is the app's claim about itself. Only the second one proves a requirement.
 
-## Report model
-
-`packages/domain/src/verification.ts` defines `VerificationReport` with one
-`VerificationCheck` per kind: `install`, `typecheck`, `build`, `unit`, `api`,
-`persistence`, `ui`, `clean-room`. Each check has a status of `passed`, `failed`,
-`not-run`, `unsupported` or `invalid`, plus its command, exit code, duration, the
-source and spec fingerprints it was produced against, and a redacted output tail.
-
-- `summarizePredicates(spec, vitestJson)` maps each predicate to `passed`,
-  `failed` or `not-covered`. A predicate with no test is never passed. If the test
-  file that should carry it failed to load, the predicate is `invalid`. Skipped,
-  pending or todo tests do not count.
-- `isStale(report, sourceFingerprint, specFingerprint)` is true when either
-  fingerprint, at report or check level, no longer matches.
-- `verdict(report)` returns `verified` only when every applicable check passed,
-  there is at least one check, and every predicate passed. A passing scaffold does
-  not make a product verified.
-
 ## What the product itself shows
 
-`tests/run.ts` ends by printing which requirement ids a passing test proved. The product
-compares that with the plan. **All checks passed** means the scripts succeeded and every
-requirement was proved. Otherwise it says how many were, for example "Checks passed · 12 of
-14 requirements tested". A run without that line, for example because the test script was
-replaced, proves none of them.
+**Run checks** on a full-stack app ends with the step `requirements`. It starts a second copy of the
+app with an empty database, observes it over HTTP from outside, restarts it, and, where the
+computer has a browser, opens each planned screen and follows a link to it. The result is
+`AcceptanceEvidence` (`packages/domain/src/verification.ts`), bound to the source fingerprint, the
+plan fingerprint and a finished run. Evidence for anything else proves nothing.
+
+The headline counts only this evidence, for example "Checks passed · 23 of 25 requirements
+verified". What `tests/run.ts` prints about requirements is kept as the app's own claim and is
+never counted. The step fails when an observation or any other step of it failed, and also when
+this computer cannot run the copy at all.
+
+Run checks does not prove everything the qualifier does. Forms, the account screens, session
+expiry and invitation expiry are listed as not observed, so an app with a form is never shown as
+fully verified there. Only the qualifier covers them.
 
 The last result of each check is stored with the project: exit code, duration, time, the
 fingerprint of the exact source and the fingerprint of the plan. It is shown after a reload,
-and only for that same source.
+and only for that same source and plan.
 
 Product Pal can run every check in one call. A check that already passed for byte-identical
 source, for example just before that source was saved, is answered with that result and says
@@ -67,7 +58,7 @@ the code on the computer itself.
 **The plan.** `--spec` must be a whole `ImplementationSpecV1`. It is refused when a part is
 missing or malformed, when the data model calls for a predicate that is not listed, or when a
 requirement has neither a predicate nor a declared gap. A gap for access control that was asked
-for, for a requirement with priority `must`, or marked `critical` fails the step
+for, or for a requirement with priority `must`, fails the step
 `supported-scope`. Other gaps are listed in the verdict as `declaredGaps`.
 
 **The folder.** `.vpp/SHA256SUMS.txt` and `.vpp/manifest.json` must each list the whole
@@ -118,9 +109,6 @@ contract from the specification and works out again what each role may do. It ex
 
 `scripts/qualify/mutations/claimwell-auth.json` lists defects for the Claimwell application
 (`scripts/lifecycle/claimwell.json`). One of them, `last-admin-race`, shows only on PostgreSQL.
-
-The qualifier and the product's Run checks both call these. In Run checks the limits and expiry are not
-tried, because they need a server of their own, so those two predicates stay unproved there.
 
 ## Mutation controls
 

@@ -50,7 +50,7 @@ import {
   readinessForAgent,
   type DiscoveryRequest,
 } from './discovery-requests';
-import { agrees, covers, personWordsFrom, speaksOfChange, wordsBehind } from './person-words';
+import { agreedTo, covers, personWordsFrom, speaksOfChange, wordsBehind } from './person-words';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -919,7 +919,6 @@ export class SemanticApplicationService {
           `The Brainstorm brief has no field named ${unknown.join(', ')}.`,
         );
       const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
-      const agreesNow = person.current !== undefined && agrees(person.current.text);
       const suggested = new Set<string>(command.suggested ?? []);
       const ownWords = person.messages.map(({ text }) => text).join(' ');
       const overwritten = decisions.flatMap((candidate) => {
@@ -954,7 +953,8 @@ export class SemanticApplicationService {
         value: string,
       ): boolean => {
         if (person.messages.length === 0) return !suggested.has(field);
-        if (candidate.status === 'Proposed' && candidate.value === value) return agreesNow;
+        if (candidate.status === 'Proposed' && candidate.value === value)
+          return agreedTo(person, person.current?.text ?? '', value);
         if (suggested.has(field)) return false;
         return covers(ownWords, value) || wordsBehind(person, value, undefined) !== null;
       };

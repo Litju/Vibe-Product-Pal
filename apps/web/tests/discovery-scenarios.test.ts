@@ -4,6 +4,7 @@ import { currentAcceptedSnapshot, parseSystemPayload, type Arena } from '@vibepr
 import { POST as brainstormCommand } from '../app/api/projects/[projectId]/commands/brainstorm/route';
 import { POST as checkpoint } from '../app/api/projects/[projectId]/checkpoints/route';
 import {
+  semanticApplicationService,
   bindEveSession,
   canonicalProjectService,
   finishProductPalTurn,
@@ -104,6 +105,7 @@ const conversation = (projectId: string) => {
       );
       return (await response.json()) as ToolAnswer;
     },
+    projectId,
     plan: async () => (await openWebProject(projectId)).project.arenas.Brainstorm.workingState!,
     project: async () => (await openWebProject(projectId)).project,
   };
@@ -252,6 +254,74 @@ describe('an ambiguous idea', () => {
     expect(
       await talk.tool('brainstorm_revise', { changes: [{ id: 'req-009', action: 'remove' }] }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('There is no item "req-009"') });
+  });
+});
+
+describe('words that are not agreement', () => {
+  const deposit = 'Members pay a 50 dollar deposit';
+  it.each([
+    "I don't agree with the deposit",
+    "That's not right",
+    'this is not ok for us',
+    'Yes, but no deposit please',
+  ])('does not take "%s" as a yes', async (answer) => {
+    const talk = conversation(`discovery-refusal-${answer.length}`);
+    await talk.person(firstMessage);
+    await talk.pal(`Shall I add this: ${deposit}?`);
+    await talk.person(answer);
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [{ kind: 'requirement', text: deposit, said: answer }],
+      }),
+    );
+    expect((await itemOf(talk, 'req-001')).stamp.authority).toBe('product-pal');
+  });
+
+  it('does not let one shared word carry a new requirement, a rewrite or a removal', async () => {
+    const talk = conversation('discovery-one-word');
+    await talk.person('I want members to borrow up to 3 tools at a time');
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [
+          {
+            kind: 'requirement',
+            text: 'Members borrow up to 3 tools',
+            said: 'borrow up to 3 tools',
+          },
+          { kind: 'requirement', text: `${deposit} that an admin approves`, said: 'members' },
+        ],
+      }),
+    );
+    expect((await itemOf(talk, 'req-001')).stamp.authority).toBe('user');
+    expect((await itemOf(talk, 'req-002')).stamp.authority).toBe('product-pal');
+    await talk.pal('Noted.');
+    await talk.person('What should the page for members look like?');
+    for (const change of [
+      { action: 'revise', text: 'Members borrow any number of tools', said: 'members' },
+      { action: 'revise', scope: 'out', said: 'the' },
+      { action: 'remove', said: 'the' },
+    ])
+      expect(
+        await talk.tool('brainstorm_revise', { changes: [{ id: 'req-001', ...change }] }),
+      ).toMatchObject({ ok: false });
+    expect((await itemOf(talk, 'req-001')).content.text).toBe('Members borrow up to 3 tools');
+  });
+
+  it('does not take an ok to something else as confirmation of what was never shown', async () => {
+    const talk = conversation('discovery-other-yes');
+    await talk.person(firstMessage);
+    succeed(
+      await talk.tool('brainstorm_record', {
+        items: [{ kind: 'requirement', text: 'Charge late fees for overdue tools' }],
+      }),
+    );
+    await talk.pal('Shall we start with a phone-sized page?');
+    await talk.person('ok, and it should also work on phones');
+    expect(
+      await talk.tool('brainstorm_revise', {
+        changes: [{ id: 'req-001', action: 'confirm', said: 'ok' }],
+      }),
+    ).toMatchObject({ ok: false });
   });
 });
 
@@ -454,19 +524,28 @@ describe('a requirement revised after Structure was accepted', () => {
     ]);
     const idOf = (name: string) =>
       seen.artifact.staleParts.find(({ partName }) => partName === name)!.partId;
-    succeed(await talk.tool('system_review', { partIds: [idOf('Volunteer')] }));
     succeed(
       await talk.tool('system_patch', {
         targetId: idOf('Lending'),
         changes: { responsibility: 'Lends tools for at most 14 days.' },
       }),
     );
+    // Saying that a part still fits is the person's call, so Product Pal has no tool for it.
+    expect(await talk.tool('system_review', { partIds: [idOf('Volunteer')] })).toMatchObject({
+      ok: false,
+    });
+    const reviewed = await semanticApplicationService.acknowledgeSystemParts({
+      projectId: talk.projectId,
+      arena: 'System',
+      commandId: 'review-1',
+      idempotencyKey: 'review-1',
+      expectedWorkingRevision: (await talk.project()).arenas.System.workingRevision,
+      authority: { classification: 'user-directed', sourceUserInstructionId: 'button' },
+      partIds: [idOf('Volunteer')],
+    });
+    expect(reviewed.success).toBe(true);
     const system = (await talk.project()).arenas.System.workingState?.payload;
     expect(system).not.toHaveProperty('staleParts');
-    expect(await talk.tool('system_review', { partIds: ['nothing'] })).toMatchObject({
-      ok: false,
-      message: expect.stringContaining('not waiting for a second look'),
-    });
   });
 });
 
@@ -620,7 +699,7 @@ describe('a person who does not know', () => {
         })
       ).message,
     ).toContain('exact words of agreement from their latest message');
-    await talk.pal('Take your time.');
+    await talk.pal('Take your time. My proposal was: peace of mind at a glance.');
     await talk.person('Yes, that is right');
     succeed(
       await talk.tool('brainstorm_revise', {

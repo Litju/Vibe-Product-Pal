@@ -88,5 +88,9 @@ export const observeRequirements = async ({ spec, target }) => {
                   ?.detail ?? 'No check here can show it.'))),
     };
   });
-  return { complete: restarted === 'passed', observations };
+  // A step no predicate names, such as the API description, still has to hold.
+  const failures = ledger.receipts
+    .filter(({ status }) => status === 'failed')
+    .map(({ id, detail }) => `${id}: ${detail}`);
+  return { complete: restarted === 'passed', observations, failures };
 };

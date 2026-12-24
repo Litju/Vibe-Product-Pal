@@ -864,12 +864,14 @@ export class PrototypeApplicationService {
     if (target === null)
       return {
         ...base,
-        ok: true,
-        exitCode: 0,
-        output: 'This computer cannot run the app where the evaluator can observe it.',
+        ok: false,
+        exitCode: 2,
+        output:
+          'Not checked: this computer cannot run the app where it can be observed from outside. Set up Docker to check the requirements.',
         requirements: { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' },
       };
     let run;
+    let failures: readonly string[] = [];
     try {
       const { browser } = this.options;
       const screens =
@@ -884,7 +886,8 @@ export class PrototypeApplicationService {
             })
           : [];
       const seen = new Set(screens.map(({ predicateId }) => predicateId));
-      const { complete, observations } = await observeRequirements({ spec, target });
+      const { complete, observations, ...rest } = await observeRequirements({ spec, target });
+      failures = rest.failures;
       run = {
         complete,
         observations: [
@@ -909,12 +912,13 @@ export class PrototypeApplicationService {
     const requirements = provenCoverageFrom(spec, evidence, sourceFingerprint);
     return {
       ...base,
-      ok: run.complete && failed.length === 0,
-      exitCode: run.complete && failed.length === 0 ? 0 : 1,
+      ok: run.complete && failed.length === 0 && failures.length === 0,
+      exitCode: run.complete && failed.length === 0 && failures.length === 0 ? 0 : 1,
       output: [
         `${requirements.passed} of ${requirements.total} requirements were observed to hold.`,
         ...(run.complete ? [] : ['The evaluation ended early, so none of it counts.']),
         ...failed.map(({ predicateId, detail }) => `FAILED ${predicateId}: ${detail}`),
+        ...failures.map((line) => `failed step ${line}`),
         ...unseen.map(({ predicateId, detail }) => `not observed ${predicateId}: ${detail}`),
       ].join('\n'),
       requirements,

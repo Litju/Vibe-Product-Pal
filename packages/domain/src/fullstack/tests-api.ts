@@ -330,6 +330,15 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         `const emptied = await call(ctx, 'PATCH', ${one}, { ${lit(field)}: null });`,
         // Another rule may have closed the row by now; either way the field stays filled in.
         'expect([409, 422]).toContain(emptied.status);',
+        // Without a fixed start, a new row may be added in that state directly.
+        ...(entity.invariants.some(
+          (rule) => rule.kind === 'transitions' && rule.field === when.field,
+        )
+          ? []
+          : [
+              `const direct = await buildBody(ctx, ${name}, { ...${lit(changeTo(entity, when.field, when.values[0]!, field))}, ${lit(field)}: null });`,
+              `expect((await call(ctx, 'POST', ${base(entity)}, direct)).status).toBe(422);`,
+            ]),
         `expect((await call(ctx, 'GET', ${one})).body[${lit(field)}]).not.toBeNull();`,
       ];
     }
@@ -337,19 +346,22 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
       const { when } = invariant;
       const way = wayTo(entity, when.field, when.values)!;
       const one = `${base(entity)} + '/' + row.id`;
-      const free = mutableFieldOf(entity);
+      const others = entity.fields.filter(
+        (field) => field.name !== when.field && updateValue(field) !== undefined,
+      );
       return [
         `const row = await makeRow(ctx, ${name});`,
         ...stepsBefore(entity, when.field, way),
         `expect((await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!))})).status).toBe(200);`,
         `const closed = (await call(ctx, 'GET', ${one})).body;`,
-        ...(free === undefined
-          ? []
-          : [
-              `const changed = await call(ctx, 'PATCH', ${one}, ${lit({ [free.name]: updateValue(free) })});`,
-              'expect(changed.status).toBe(409);',
-              `expect(changed.body.error.message).toBe(${lit(invariant.message)});`,
-            ]),
+        // Optional fields too: a closed row is closed as a whole.
+        ...others.flatMap((field) => [
+          '{',
+          `  const changed = await call(ctx, 'PATCH', ${one}, ${lit({ [field.name]: updateValue(field) })});`,
+          '  expect(changed.status).toBe(409);',
+          `  expect(changed.body.error.message).toBe(${lit(invariant.message)});`,
+          '}',
+        ]),
         ...(entity.operations.includes('delete')
           ? [`expect((await call(ctx, 'DELETE', ${one})).status).toBe(409);`]
           : []),

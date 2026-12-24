@@ -290,7 +290,7 @@ describe('what the plan says about access', () => {
     });
     const [gap] = accessGaps(claimwell(undefined, open));
     expect(gap).toContain('limits people to their own rows, but no access rule does');
-    expect(gap).toContain('every role may do everything');
+    expect(gap).toContain('no access rule for it does');
   });
 
   it('refuses rules that trace a decision nobody accepted', () => {

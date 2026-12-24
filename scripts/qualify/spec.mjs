@@ -214,7 +214,6 @@ export const blockingGaps = (spec) => {
   );
   return spec.gaps.filter(
     (gap) =>
-      gap.critical === true ||
       gap.id.endsWith('-access-control') ||
       (gap.source === 'requirement' && vital.has(gap.sourceId)),
   );

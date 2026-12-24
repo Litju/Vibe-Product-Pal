@@ -251,12 +251,57 @@ export const describeRule = (
   return summary + ' Rule message: "' + invariant.message + '"';
 };
 
+/** A rule in prose, as the architecture has it. */
+export interface ProseRule {
+  readonly name: string;
+  readonly text: string;
+  readonly enforcedBy: readonly string[];
+}
+
+/** Rules, limits and failure modes of a System payload or proposal, read defensively. */
+export const proseRulesOf = (payload: unknown): readonly ProseRule[] => {
+  const record = (value: unknown): Readonly<Record<string, unknown>> =>
+    value !== null && typeof value === 'object' ? (value as Readonly<Record<string, unknown>>) : {};
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return ['rules', 'constraints', 'failureModes'].flatMap((collection) => {
+    const list = record(payload)[collection];
+    return (Array.isArray(list) ? list : []).map(record).map((item) => ({
+      name: text(item.name),
+      text: [item.condition, item.effect, item.description].map(text).filter(Boolean).join(' '),
+      enforcedBy: Array.isArray(item.enforcedBy) ? item.enforcedBy.map(text) : [],
+    }));
+  });
+};
+
+/**
+ * What the plan counts as enforced, next to what really would be. Product Pal makes the link, so
+ * the person has to see both sides to approve it.
+ */
+export const enforcementLine = (rule: ProseRule, model: SystemDataModel): string => {
+  if (rule.enforcedBy.length === 0) return `${rule.name}: the app does not enforce this.`;
+  const kept = rule.enforcedBy.map((target) => {
+    if (target === 'access') return 'the rules of who may do what';
+    const [name, id] = target.split('.');
+    const entity = model.entities.find((candidate) => candidate.name === name);
+    const invariant = entity?.invariants.find((candidate) => candidate.id === id);
+    if (entity === undefined || invariant === undefined) return `${target}, which does not exist`;
+    return describeRule(
+      invariant,
+      entity.label,
+      (field) => entity.fields.find((candidate) => candidate.name === field)?.label ?? field,
+    ).split(' Rule message:')[0]!;
+  });
+  return `${rule.name} (“${rule.text}”) is kept as: ${kept.join(' ')}`;
+};
+
 /** The data model as rows a person can read before they approve it. */
 export interface DataModelRow {
   readonly entity: string;
   readonly description: string;
   readonly fields: readonly string[];
   readonly rules: readonly string[];
+  /** The decisions this counts as an answer to. */
+  readonly answers: readonly string[];
 }
 
 export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =>
@@ -267,6 +312,7 @@ export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =
       entity: entity.label,
       description: entity.description,
       fields: entity.fields.map((field) => describeField(field, model)),
+      answers: entity.brainstormRefs,
       rules: entity.invariants.map((invariant) =>
         describeRule(invariant, entity.label, fieldLabel),
       ),

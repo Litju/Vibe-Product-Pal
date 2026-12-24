@@ -70,6 +70,7 @@ import {
 
 const SEALED = Array.from({ length: 8 }, () => 'confirmed' as const);
 import { useSystemProposal, type SystemProposalView } from './system-proposal-context';
+import { proseRulesOf } from './app-status';
 import { DataModelView } from './DataModelView';
 
 const componentKind = (component: SystemComponent): SystemComponentKind =>
@@ -392,7 +393,11 @@ const ProposalSheet = ({ proposal }: { readonly proposal: SystemProposalView }) 
         </details>
       ))}
       {proposal.dataModel ? (
-        <DataModelView model={proposal.dataModel} heading="Data model" />
+        <DataModelView
+          model={proposal.dataModel}
+          heading="Data model"
+          {...(proposal.prose === undefined ? {} : { prose: proposal.prose })}
+        />
       ) : null}
     </div>
     <footer className="proposal-sheet-actions">
@@ -954,7 +959,11 @@ const SystemGraphCanvas = ({
       </section>
 
       {proposal === null && payload?.dataModel !== undefined ? (
-        <DataModelView model={payload.dataModel} heading="Data model" />
+        <DataModelView
+          model={payload.dataModel}
+          heading="Data model"
+          prose={proseRulesOf(payload)}
+        />
       ) : null}
 
       <StageStatus>

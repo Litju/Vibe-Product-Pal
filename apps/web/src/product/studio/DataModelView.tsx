@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import type { SystemDataModel } from '@vibeproductpal/domain';
-import { accessRows, dataModelRows } from './app-status';
+import { accessRows, dataModelRows, enforcementLine, type ProseRule } from './app-status';
 
 /**
  * The data model a person approves, read-only: each entity, its fields in plain
@@ -8,10 +8,13 @@ import { accessRows, dataModelRows } from './app-status';
  */
 export const DataModelView = ({
   model,
+  prose = [],
   heading = 'Data model',
 }: {
   readonly model: SystemDataModel;
   readonly heading?: string;
+  /** Rules written in words, to show which of them the app would really keep. */
+  readonly prose?: readonly ProseRule[];
 }) => {
   const rows = dataModelRows(model);
   return (
@@ -31,6 +34,11 @@ export const DataModelView = ({
           {row.description.trim() === '' ? null : (
             <p className="data-model-description">{row.description}</p>
           )}
+          {row.answers.length === 0 ? null : (
+            <p className="data-model-description">
+              Counts as an answer to: {row.answers.join(', ')}
+            </p>
+          )}
           <p className="data-model-label">Fields</p>
           <ul className="data-model-list">
             {row.fields.map((text, index) => (
@@ -49,6 +57,22 @@ export const DataModelView = ({
           )}
         </details>
       ))}
+      {prose.length === 0 ? null : (
+        <details className="data-model-entity" open>
+          <summary>
+            <ChevronRight aria-hidden="true" />
+            <strong>What keeps each rule</strong>
+          </summary>
+          <p className="data-model-description">
+            Product Pal matched these. Check that each pair says the same.
+          </p>
+          <ul className="data-model-list">
+            {prose.map((rule, index) => (
+              <li key={`prose-${index}`}>{enforcementLine(rule, model)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {model.access === undefined ? null : (
         <details className="data-model-entity" open>
           <summary>

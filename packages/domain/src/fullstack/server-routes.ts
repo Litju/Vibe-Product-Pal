@@ -645,7 +645,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
       'const checkLocked = (current: Row, changes: Partial<Insert> | null): void => {',
       ...locks.flatMap(({ when, message }) => [
         `  if ((${jsLiteral(when.values)} as unknown[]).includes(current.${when.field}) &&`,
-        `    (changes === null || ((changes.${when.field} === undefined || (${jsLiteral(when.values)} as unknown[]).includes(changes.${when.field})) && Object.keys(changes).some((name) => name !== ${jsString(when.field)}))))`,
+        `    (changes === null || Object.keys(changes).some((name) => name !== ${jsString(when.field)})))`,
         `    throw new ApiError(409, "CONFLICT", ${jsString(message)}, { ${when.field}: ${jsString(message)} });`,
       ]),
       '};',

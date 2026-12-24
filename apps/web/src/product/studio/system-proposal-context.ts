@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { SystemDataModel } from '@vibeproductpal/domain';
+import type { ProseRule } from './app-status';
 
 /**
  * A structure Product Pal composed and the person has not yet decided on.
@@ -29,6 +30,7 @@ export interface SystemProposalView {
   readonly sections: readonly SystemProposalSection[];
   /** The data model the proposal would create, read-only, when it has one. */
   readonly dataModel?: SystemDataModel | null;
+  readonly prose?: readonly ProseRule[];
   readonly busy: boolean;
   readonly error: string | null;
   readonly apply: () => void;

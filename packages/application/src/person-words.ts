@@ -83,13 +83,26 @@ const AGREEMENT = new Set(
     'perfecto bien confirmo confirmado acuerdo adelante dale genial'
   ).split(' '),
 );
-/** A plain yes. An answer that opens with "no" is not one, whatever follows. */
+/** Any of these makes an answer more than a plain yes, whatever else it says. */
+const REFUSAL = new Set(
+  (
+    'no nope not nah never none neither nor don doesn didn isn aren wasn won wouldn shouldn can ' +
+    'cannot couldn disagree disagreed wrong incorrect instead rather except unless but however ' +
+    'nunca tampoco incorrecto incorrecta mal pero sino excepto salvo'
+  )
+    .split(' ')
+    .filter((word) => word !== 'can'),
+);
+/**
+ * A plain yes, and nothing that takes part of it back. "Yes, but not the deposit" is not one: it
+ * may agree to something, but nobody can tell to what, so it confirms nothing by itself.
+ */
 export const agrees = (text: string): boolean => {
-  const opening = words(text).slice(0, 8);
+  const all = words(text);
   return (
-    !['no', 'nope', 'not', 'nah'].includes(opening[0] ?? 'no') &&
     !doesNotKnow(text) &&
-    opening.some((word) => AGREEMENT.has(word))
+    !all.some((word) => REFUSAL.has(word)) &&
+    all.slice(0, 8).some((word) => AGREEMENT.has(word))
   );
 };
 
@@ -120,6 +133,8 @@ export const personWordsFrom = (
 export interface FoundQuote {
   readonly quote: string;
   readonly messageId: string;
+  /** The whole message the quote is from. What it supports is judged by this, not by the part. */
+  readonly message: string;
 }
 
 /** The person's words behind a new text, or null when they never said it. */
@@ -131,8 +146,9 @@ export const wordsBehind = (
   if (said !== undefined && sharesWords(said, text)) {
     const message = [...person.messages]
       .reverse()
-      .find((candidate) => contains(candidate.text, said));
-    if (message !== undefined) return { quote: said.trim(), messageId: message.id };
+      .find((candidate) => contains(candidate.text, said) && covers(candidate.text, text));
+    if (message !== undefined)
+      return { quote: said.trim(), messageId: message.id, message: message.text };
   }
   const { current, answered } = person;
   // They answered "yes" to a message that already said this.
@@ -140,7 +156,11 @@ export const wordsBehind = (
     answered !== undefined &&
     agrees(current.text) &&
     covers(answered, text)
-    ? { quote: current.text.trim().slice(0, 200), messageId: current.id }
+    ? {
+        quote: current.text.trim().slice(0, 200),
+        messageId: current.id,
+        message: current.text,
+      }
     : null;
 };
 
@@ -164,5 +184,18 @@ export const wordsSince = (
         : [current]
       : messages.slice(written + 1);
   const message = [...later].reverse().find((candidate) => contains(candidate.text, said));
-  return message === undefined ? null : { quote: said.trim(), messageId: message.id };
+  return message === undefined
+    ? null
+    : { quote: said.trim(), messageId: message.id, message: message.text };
 };
+
+/**
+ * Whether the person agreed to exactly this: a plain yes now, to a message from Product Pal that
+ * already said it. A yes to something else, or to nothing in particular, is not agreement to it.
+ */
+export const agreedTo = (person: PersonWords, quote: string, text: string): boolean =>
+  agrees(person.current?.text ?? '') && agrees(quote) && covers(person.answered ?? '', text);
+
+/** Whether their words are about this item, for a change that says nothing new, such as removing it. */
+export const speaksOf = ({ quote, message }: FoundQuote, item: string): boolean =>
+  sharesWords(message, item) && (sharesWords(quote, item) || words(quote).length >= 3);

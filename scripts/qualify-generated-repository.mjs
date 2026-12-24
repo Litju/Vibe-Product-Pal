@@ -95,6 +95,7 @@ const main = async () => {
   const tag = randomBytes(3).toString('hex');
   const secrets = [];
   let sandbox = null;
+  let unavailable = null;
   let inventory = { files: [] };
   let integrity = { sourceFingerprint: null };
   let spec = null;
@@ -182,12 +183,16 @@ const main = async () => {
       name: 'the containers hold: no host, internet, credential, root or engine access',
       requires: ['scan'],
       run: async () => {
-        sandbox = await QualifierSandbox.open();
+        sandbox = await QualifierSandbox.open().catch((error) => {
+          if (error instanceof IsolationUnavailable) unavailable = error;
+          throw error;
+        });
         const { problems, report } = await sandbox.checkIsolation();
         fail(problems);
         return { ok: true, detail: JSON.stringify(report) };
       },
     });
+    if (unavailable !== null) throw unavailable;
     await ledger.step({
       id: 'copy',
       name: 'copy the folder into fresh volumes',
@@ -372,7 +377,7 @@ const main = async () => {
     // Expiry and the limits on signing up need a server of their own, with short lifetimes.
     if (access !== undefined) {
       // Long enough that a slow computer does not end a session the evaluator is still using.
-      const lifetimes = { idle: 15, max: 25, invitation: 6 };
+      const lifetimes = { idle: 15, max: 40, invitation: 6 };
       await start('limits:start', 'start a server with short lifetimes', ['build', 'stop-2'], {
         DATA_DIR: '/tmp/limits',
         SESSION_IDLE_SECONDS: String(lifetimes.idle),
@@ -459,9 +464,6 @@ const main = async () => {
         return { ok: true, detail: integrity.sourceFingerprint ?? '' };
       },
     });
-  } catch (error) {
-    if (error instanceof IsolationUnavailable) console.error(error.message);
-    throw error;
   } finally {
     if (sandbox !== null) {
       const left = await sandbox.close();

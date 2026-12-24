@@ -46,6 +46,17 @@ describe('rules about a state and limits', () => {
       'required reference',
     );
     expect(problem((value) => (ruleOf(value, 'two_at_most').max = 0))).toContain('from 1 to 20');
+    // Every new row would be one that does not count, so no test could see the limit.
+    expect(
+      problem((value) => (ruleOf(value, 'two_at_most').ignoreWhen.values = ['out'])),
+    ).toContain('would never be refused');
+    // While a loan is closed its other fields are too, so nobody could fill in what reopening needs.
+    expect(
+      problem((value) => {
+        ruleOf(value, 'flow').allowed.push({ from: 'returned', to: 'out' });
+        ruleOf(value, 'return_date').when.values = ['returned', 'out'];
+      }),
+    ).not.toBe('');
     expect(
       problem((value) => {
         loanOf(value).fields.find(({ name }: any) => name === 'member_id').onDelete = 'cascade';
@@ -94,6 +105,29 @@ describe('prose rules and what enforces them', () => {
     expect(derived.traces.find(({ sourceId }) => sourceId === 'rule-001')?.paths).toEqual([
       'server/routes/loans.ts',
     ]);
+  });
+
+  it('lets access rules answer only prose about who may do what, and only what they limit', () => {
+    const claims = lifecycleApp('claimwell');
+    const gapsWith = (rule: object, change: (draft: any) => void = () => undefined) => {
+      const architecture = structuredClone(claims.architecture) as any;
+      architecture.rules = [
+        { name: 'R', effect: 'It is refused.', enforcedBy: ['access'], ...rule },
+      ];
+      change(architecture);
+      return buildLifecycleApp({ ...claims, architecture }).derived.gaps;
+    };
+    const has = (gaps: readonly { sourceId: string }[]) =>
+      gaps.some(({ sourceId }) => sourceId === 'rule-001');
+    expect(has(gapsWith({ condition: 'A claim above 500 needs a second approval.' }))).toBe(true);
+    const lead = { condition: 'Only the finance lead can approve a claim.' };
+    expect(has(gapsWith(lead))).toBe(false);
+    // Without the guard on claims, a limit on something else answers nothing.
+    const unguarded = gapsWith(lead, (draft) => {
+      for (const entity of draft.dataModel.access.entities) delete entity.guards;
+    });
+    expect(has(unguarded)).toBe(true);
+    expect(unguarded.some(({ id }) => id.endsWith('-access-control'))).toBe(true);
   });
 
   it('stays a gap when nothing is named', () => {

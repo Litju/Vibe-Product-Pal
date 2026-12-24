@@ -58,11 +58,6 @@ const TOOL_OUTCOMES: Readonly<Record<string, Readonly<Record<ProductPalToolState
     completed: 'Revised the plan',
     failed: 'Could not revise the plan',
   },
-  system_review: {
-    running: 'Checking parts against the plan',
-    completed: 'Checked parts against the plan',
-    failed: 'Could not check parts against the plan',
-  },
   'apply-working-operation': {
     running: 'Updating workspace',
     completed: 'Updated workspace',
