@@ -112,6 +112,11 @@ which needs PostgreSQL 15 or newer. Any other optional text is stored as it was 
 A `no-overlap` range has to end after it starts. When no `ordered` rule says so, the rule itself
 answers `422` and names the end field.
 
+Seed rows go into the database directly, so a new data model is refused when one of its rows breaks a
+rule of the same model. The message names the row and the rule. `locked-when` is the one kind that
+seed rows cannot break, and for `transitions` the state only has to be one a row can get to. A model
+that was saved before this check still opens (`packages/domain/src/seed-rules.ts`).
+
 System rules, constraints and failure modes are prose. Each may name what enforces it in
 `enforcedBy`: rules of the data model as `entity.rule_id`, or `access`. A name the model does not
 have is refused. Prose that names nothing stays an `ImplementationGap`, so a person sees that it is

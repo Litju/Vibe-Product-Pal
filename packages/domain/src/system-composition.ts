@@ -18,12 +18,8 @@ import {
   SYSTEM_COMPONENT_KINDS,
 } from './system';
 import type { SystemAccess } from './system-access';
-import {
-  enforcementTargets,
-  parseSystemDataModel,
-  type SystemDataModel,
-  type SystemEntity,
-} from './system-data-model';
+import { parseNewSystemDataModel } from './seed-rules';
+import { enforcementTargets, type SystemDataModel, type SystemEntity } from './system-data-model';
 
 /**
  * A proposed architecture, as authored by Product Pal.
@@ -661,7 +657,7 @@ const composeDataModel = (
       );
     access = { ...rest, brainstormRefs: [...(traceIds ?? [])] };
   }
-  const parsed = parseSystemDataModel({ entities, ...(access === undefined ? {} : { access }) });
+  const parsed = parseNewSystemDataModel({ entities, ...(access === undefined ? {} : { access }) });
   if (!parsed.ok)
     return fail('INVALID_SYSTEM_OPERATION', `dataModel ${parsed.path}: ${parsed.message}`);
   return { ok: true, value: parsed.value };
