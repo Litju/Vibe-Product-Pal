@@ -5,7 +5,7 @@
     "from": "    eq(budgetsTable.organization_id, auth.organizationId),\n",
     "replacement": "",
     "note": "every organization sees, changes and deletes the budgets of all",
-    "breaks": "api:auth:budget:tenant"
+    "breaks": "auth-tenant:budget"
   },
   {
     "name": "tenant-filter-dropped-in-total",
@@ -153,11 +153,14 @@
   },
   {
     "name": "session-fixation",
-    "file": "server/auth/sessions.ts",
-    "from": "  const token = newToken();\n  const now = new Date();",
-    "replacement": "  const token = planted ?? newToken();\n  const now = new Date();",
-    "also": [
+    "edits": [
       {
+        "file": "server/auth/sessions.ts",
+        "from": "  const token = newToken();\n  const now = new Date();",
+        "replacement": "  const token = planted ?? newToken();\n  const now = new Date();"
+      },
+      {
+        "file": "server/auth/sessions.ts",
         "from": "  organizationId: number,\n): Promise<string> => {",
         "replacement": "  organizationId: number,\n  planted?: string,\n): Promise<string> => {"
       },
@@ -218,5 +221,142 @@
     "replacement": "",
     "note": "a script on the page can read the session",
     "breaks": "api:auth:cookie"
+  },
+  {
+    "name": "guard-covers-some-values",
+    "file": "server/routes/claims.ts",
+    "from": "values: [\"approved\",\"rejected\",\"paid\"]",
+    "replacement": "values: [\"approved\",\"rejected\"]",
+    "note": "an employee can change or delete a claim that was paid",
+    "breaks": "auth-guard:claim.answer"
+  },
+  {
+    "name": "own-rows-lost-with-a-filter",
+    "file": "server/routes/claims.ts",
+    "from": "const where = and(...filters);",
+    "replacement": "const where = and(...(filters.slice(1).some(Boolean) ? [eq(claimsTable.organization_id, auth.organizationId), ...filters.slice(1)] : filters));",
+    "note": "a list that is filtered shows the claims of colleagues",
+    "breaks": "auth-own-rows:claim"
+  },
+  {
+    "name": "own-rows-lost-with-an-offset",
+    "file": "server/routes/claims.ts",
+    "from": "const where = and(...filters);",
+    "replacement": "const where = and(...(query.offset > 0 ? [eq(claimsTable.organization_id, auth.organizationId), ...filters.slice(1)] : filters));",
+    "note": "the second page shows the claims of colleagues",
+    "breaks": "auth-own-rows:claim"
+  },
+  {
+    "name": "last-role-lists-members",
+    "file": "server/auth/policy.ts",
+    "from": "'GET /api/auth/members': ['admin'],",
+    "replacement": "'GET /api/auth/members': ['admin', 'member'],",
+    "note": "a role that is not the first one can list names and emails",
+    "breaks": "auth-member:role"
+  },
+  {
+    "name": "removed-admin-keeps-invitations",
+    "file": "server/auth/routes.ts",
+    "from": "        await cancelInvitationsOf(tx, auth.organizationId, member.user_id);\n        // The sessions go",
+    "replacement": "        // The sessions go",
+    "note": "the links of an administrator who was removed still work",
+    "breaks": "auth-member:removal"
+  },
+  {
+    "name": "older-invitation-works",
+    "file": "server/auth/routes.ts",
+    "from": ".where(and(here, eq(invitationsTable.email, email), open()));",
+    "replacement": ".where(and(here, eq(invitationsTable.email, ''), open()));",
+    "note": "a new link for the same person leaves the earlier one open",
+    "breaks": "auth-invitation:single-use"
+  },
+  {
+    "name": "password-change-not-limited",
+    "file": "server/auth/limits.ts",
+    "from": "value: String(userId), limit: 10,",
+    "replacement": "value: String(userId), limit: 100000,",
+    "note": "whoever finds a signed-in browser can guess the password",
+    "breaks": "auth-rate-limit:sign-in"
+  },
+  {
+    "name": "account-not-limited",
+    "file": "server/auth/limits.ts",
+    "from": "value: email, limit: 50,",
+    "replacement": "value: email, limit: 100000,",
+    "note": "one account can be guessed from many addresses",
+    "breaks": "api:auth:account-limit"
+  },
+  {
+    "name": "one-address-locks-the-account",
+    "file": "server/auth/limits.ts",
+    "from": "  { name: 'sign-in-pair', value: email + '\\n' + address, limit: 10, minutes: 15 },\n  { name: 'sign-in-account', value: email, limit: 50, minutes: 15 },\n",
+    "replacement": "  { name: 'sign-in-account', value: email, limit: 50, minutes: 15 },\n  { name: 'sign-in-pair', value: email + '\\n' + address, limit: 10, minutes: 15 },\n",
+    "note": "refused attempts of one address use up the attempts of the owner",
+    "breaks": "api:auth:account-limit"
+  },
+  {
+    "name": "address-not-limited",
+    "file": "server/auth/limits.ts",
+    "from": "{ name: 'sign-in-address', value: address, limit: 100,",
+    "replacement": "{ name: 'sign-in-address', value: address, limit: 100000,",
+    "note": "one address can try a common password on every email",
+    "breaks": "api:auth:address-limit"
+  },
+  {
+    "name": "email-called-verified",
+    "file": "server/auth/routes.ts",
+    "from": "user: { id: auth.userId, name: auth.name, email: auth.email },",
+    "replacement": "user: { id: auth.userId, name: auth.name, email: auth.email, email_verified: true },",
+    "note": "the app says that an address is verified, and nobody checked it",
+    "breaks": "auth-sign-in:account"
+  },
+  {
+    "name": "stack-in-error-answers",
+    "edits": [
+      {
+        "file": "server/errors.ts",
+        "from": "'Unexpected server error.'",
+        "replacement": "String(error.stack)"
+      },
+      {
+        "file": "server/errors.ts",
+        "from": "databaseError(error, c.req.method)",
+        "replacement": "databaseError(null, c.req.method)"
+      }
+    ],
+    "note": "an unexpected error shows files and statements of the server",
+    "breaks": "api:auth:error-answers"
+  },
+  {
+    "name": "plain-http-from-anywhere",
+    "file": "server/auth/guard.ts",
+    "from": " && isThisComputer(url.hostname))",
+    "replacement": ")",
+    "note": "without APP_ORIGIN, passwords are accepted over plain http from another computer",
+    "breaks": "auth-csrf:origin"
+  },
+  {
+    "name": "weak-password-hash",
+    "file": "server/auth/passwords.ts",
+    "from": "N: 32768, r: 8, p: 3",
+    "replacement": "N: 1024, r: 8, p: 1",
+    "note": "a stolen password hash is guessed quickly; no request shows it",
+    "breaks": "auth-source"
+  },
+  {
+    "name": "tokens-stored-as-they-are",
+    "file": "server/auth/sessions.ts",
+    "from": "createHash('sha256').update(token).digest('hex')",
+    "replacement": "token",
+    "note": "a copy of the database opens every session; no request shows it",
+    "breaks": "auth-source"
+  },
+  {
+    "name": "budget-key-without-organization",
+    "file": "drizzle/0000_init.sql",
+    "from": "FOREIGN KEY (\"organization_id\", \"category_id\") REFERENCES \"categories\" (\"organization_id\", \"id\") ON DELETE CASCADE",
+    "replacement": "FOREIGN KEY (\"category_id\") REFERENCES \"categories\" (\"id\") ON DELETE CASCADE",
+    "note": "the database lets a budget point into another organization",
+    "breaks": "auth-source"
   }
 ]

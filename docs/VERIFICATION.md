@@ -98,21 +98,38 @@ interruption. The step `cleanup` fails if anything is left.
 ## Sign-in, roles and tenants
 
 `packages/application/src/acceptance/auth-checks.mjs` checks an app whose data model has an `access` contract. It reads the
-contract from the specification and works out again what each role may do. It exports:
+contract from the specification and works out again what each role may do. A probe is sent only for an
+operation the entity has, and a row is made by someone who may make it and every row it points at. It
+exports:
 
 - `runAuthSteps({ ledger, prefix, base, spec, tag, requires })`: visitors, cookies, uniform sign-in
-  errors, session fixation and revocation, forged origins, invitations, members, the last
-  administrator, the limit on guesses, every role with every entity, own rows, guards, and a second
-  organization that tries to reach the first. It signs up about 20 organizations, and the app allows
-  30 from one address in an hour.
-- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation } })`: expiry, and the limits on signing
-  up and on guessing links. It uses the limits up, so give it a server and database of its own, started
-  with those lifetimes in seconds.
+  errors, session fixation and revocation, forged origins, error answers that show the server's own
+  code, invitations, members, the last administrator, the limit on guesses, every role with every
+  entity, own rows with every filter and page, every value of every guard, and a second organization
+  that tries to reach the first. It signs up 18 organizations, and the app allows 30 from one address
+  in an hour.
+- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation }, proxied })`: expiry, and the limits on
+  signing up, on guessing links and on guessing passwords from one address. It uses the limits up, so
+  give it a server and database of its own, started with those lifetimes in seconds. With
+  `TRUSTED_PROXIES=1` for that server and `proxied: true` it plays several addresses, and adds the
+  receipt `account-limit`: many addresses are stopped, and one alone cannot keep the owner out.
 - `signUpClient(base, tag)`: a signed-in client for `runApiSteps` and `checkPersistence`, which take it
   as `client`. `client.browser.cookies` holds its cookies for a real browser.
 
+`packages/application/src/acceptance/auth-source.mjs` judges what no request can show, from text and without running anything:
+
+- `authSourceFindings({ spec, files, dump, secrets })` reads `drizzle/*.sql` and `server/**` of the
+  export: the cost of the password hash, whether passwords and tokens are hashed before they are
+  stored, and whether every foreign key and unique rule includes the organization. `dump` is a
+  database after use as text, for example from `pg_dump`, and `secrets` the passwords and tokens used
+  against it, which must not be in there. It returns `problems` and `unproved`. Code it cannot follow
+  is `unproved` and never a problem.
+- `runAuthSourceStep({ ledger, requires, ... })` is the same as one receipt, `auth-source`.
+
 `scripts/qualify/mutations/claimwell-auth.json` lists defects for the Claimwell application
 (`scripts/lifecycle/claimwell.json`). One of them, `last-admin-race`, shows only on PostgreSQL.
+Claimwell has no `unique-together` rule and no child of a claim. The defects that need one are planted
+in another app, in `packages/application/tests/auth-checks.test.ts`.
 
 ## Mutation controls
 
@@ -169,6 +186,9 @@ in the same run makes it FAILED.
   shape.
 - The sign-in checks compare the time of a wrong password with that of an unknown email only roughly.
   They run over http, so `Secure` and `__Host-` cookies are not covered by them.
+- `auth-source` follows names through text. It can miss a defect that is written in a way it does not
+  know. Only a dump shows what was really stored.
+- Nothing here starts `pnpm dev`. `packages/domain/tests/fullstack-dev-server.test.ts` does.
 - The browser checks cover one headless Chrome, three widths, and axe-core's
   serious and critical rules. They do not prove visual design or every accessible
   name.
