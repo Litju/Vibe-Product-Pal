@@ -38,6 +38,10 @@ const USER = '1000:1000';
 const OUTPUT_LIMIT = 256 * 1024;
 
 export class IsolationUnavailable extends Error {}
+/** The container engine did not do what it was asked. The judged app has no part in that. */
+class EngineTrouble extends Error {
+  trouble = true;
+}
 
 /** Only what the Docker client itself needs. Nothing here is ever passed to a container. */
 const clientEnv = () =>
@@ -64,7 +68,7 @@ const clientEnv = () =>
   );
 
 /** One Docker client call: an argument list, never a shell. */
-export const docker = (args, { stdin, timeoutMs = 60_000 } = {}) =>
+export const docker = (args, { stdin, timeoutMs = 180_000 } = {}) =>
   new Promise((resolve) => {
     const child = spawn('docker', args, { env: clientEnv(), windowsHide: true });
     const kept = { stdout: '', stderr: '' };
@@ -91,7 +95,9 @@ export const docker = (args, { stdin, timeoutMs = 60_000 } = {}) =>
 const must = async (args, options) => {
   const result = await docker(args, options);
   if (result.exitCode !== 0 || result.timedOut)
-    throw new Error(`docker ${args.slice(0, 2).join(' ')} failed: ${result.output.slice(-400)}`);
+    throw new EngineTrouble(
+      `docker ${args.slice(0, 2).join(' ')} ${result.timedOut ? 'did not answer in time' : 'failed'}: ${result.output.slice(-400)}`,
+    );
   return result.stdout.trim();
 };
 

@@ -54,6 +54,8 @@ const plant = async (folder, mutation) => {
 };
 
 export const verdictFor = (mutation, exitCode, verdict) => {
+  if (verdict?.outcome === 'invalid')
+    return { qualifier: 'invalid', why: 'the container engine gave way' };
   if (verdict === null || exitCode === 2) return { qualifier: 'invalid', why: 'no verdict' };
   const failed = verdict.receipts.filter(({ status }) => status === 'failed').map(({ id }) => id);
   const own = verdict.receipts.find(({ id }) => id === 'unit')?.status ?? 'not-run';

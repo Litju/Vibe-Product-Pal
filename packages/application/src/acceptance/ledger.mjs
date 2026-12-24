@@ -35,7 +35,11 @@ export class Ledger {
     try {
       outcome = await run();
     } catch (error) {
-      outcome = { ok: false, detail: String(error?.message ?? error) };
+      outcome = {
+        ok: false,
+        detail: String(error?.message ?? error),
+        trouble: error?.trouble === true,
+      };
     }
     this.receipts.push({
       id,
@@ -45,6 +49,8 @@ export class Ledger {
       exitCode: outcome.exitCode ?? null,
       durationMs: Math.round(performance.now() - started),
       detail: String(outcome.detail ?? '').slice(0, 1200),
+      // The evaluator's own tools gave way, so the step says nothing about the app.
+      ...(outcome.trouble === true ? { trouble: true } : {}),
     });
     return outcome.ok ? 'passed' : 'failed';
   }

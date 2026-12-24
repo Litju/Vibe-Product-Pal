@@ -156,6 +156,10 @@ worker, 52 to 57 s with two workers and enough memory.
 The qualifier exits 0 only when every receipt passed, 1 when a step failed or was not
 run, and 2 when it could not judge, for example without a container engine.
 
+It exits 3 with the verdict INVALID when only the container engine gave way, for example because
+it did not answer in time. Such a run is no pass and says nothing about the app. One real failure
+in the same run makes it FAILED.
+
 ## What a pass does not prove
 
 - PGlite is one exclusive connection. A pass proves a single-process app. The

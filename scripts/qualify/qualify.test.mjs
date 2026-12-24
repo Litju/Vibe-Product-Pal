@@ -9,6 +9,7 @@ import { makeClient } from '../../packages/application/src/acceptance/api-checks
 import { startAppOnlyProxy } from './browser.mjs';
 import { tarOf } from './container.mjs';
 import { coverageOf } from '../../packages/application/src/acceptance/coverage.mjs';
+import { outcomeOf } from './outcome.mjs';
 import { verdictFor } from './mutation-controls.mjs';
 import { resealExport, verifyExport, walk } from './scan.mjs';
 import { blockingGaps, loadSpec, planMismatch, predicatesOwedBy, specProblems } from './spec.mjs';
@@ -298,6 +299,25 @@ test('a mutant is killed only for the defect it carries', () => {
   assert.equal(judge(['isolation'], ['api-delete:room.delete']), 'invalid');
   assert.equal(judge([]), 'survived');
   assert.equal(verdictFor(defect, 2, null).qualifier, 'invalid');
+});
+
+test('trouble with the container engine is neither a pass nor a failure of the app', () => {
+  const ok = { id: 'start', status: 'passed' };
+  const trouble = { id: 'pg:restart', status: 'failed', trouble: true };
+  const waiting = { id: 'pg:room:persistence', status: 'not-run' };
+  const summary = { id: 'requirements', status: 'failed' };
+  const open = [{ status: 'not-covered' }];
+  assert.equal(outcomeOf([ok], []), 'passed');
+  assert.equal(outcomeOf([], []), 'failed');
+  assert.equal(outcomeOf([ok, waiting], []), 'failed');
+  assert.equal(outcomeOf([ok, trouble, waiting, summary], open), 'invalid');
+  assert.equal(outcomeOf([trouble, { id: 'unit', status: 'failed' }], open), 'failed');
+  assert.equal(outcomeOf([trouble, summary], [{ status: 'failed' }]), 'failed');
+  assert.equal(
+    verdictFor({ breaks: 'x' }, 3, { outcome: 'invalid', receipts: [], requirements: [] })
+      .qualifier,
+    'invalid',
+  );
 });
 
 /* --- the evaluator's own boundary -------------------------------------------- */

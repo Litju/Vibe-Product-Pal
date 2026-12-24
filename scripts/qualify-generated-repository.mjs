@@ -31,6 +31,7 @@ import {
   signUpClient,
 } from '../packages/application/src/acceptance/auth-checks.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
+import { outcomeOf } from './qualify/outcome.mjs';
 import { IsolationUnavailable, POSTGRES_IMAGE, QualifierSandbox } from './qualify/container.mjs';
 import { coverageOf } from '../packages/application/src/acceptance/coverage.mjs';
 import { Ledger } from '../packages/application/src/acceptance/ledger.mjs';
@@ -498,9 +499,11 @@ const main = async () => {
     detail: redact(receipt.detail, secrets),
   }));
   const passed = ledger.allPassed();
+  const outcome = outcomeOf(ledger.receipts, coverage);
   const verdict = {
     format: 'vpp-qualification.v2',
     passed,
+    outcome,
     counts: ledger.counts(),
     startedAt,
     finishedAt: new Date().toISOString(),
@@ -524,10 +527,10 @@ const main = async () => {
     );
   }
   console.log(
-    `\nqualification ${passed ? 'PASSED' : 'FAILED'}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run; ${coverage.filter(({ status }) => status === 'proved').length} of ${coverage.length} predicates proved; ${verdict.declaredGaps.length} declared gaps`,
+    `\nqualification ${outcome.toUpperCase()}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run; ${coverage.filter(({ status }) => status === 'proved').length} of ${coverage.length} predicates proved; ${verdict.declaredGaps.length} declared gaps`,
   );
   if (options.json) await writeFile(resolve(options.json), JSON.stringify(verdict, null, 2));
-  process.exitCode = passed ? 0 : 1;
+  process.exitCode = { passed: 0, failed: 1, invalid: 3 }[outcome];
 };
 
 main().catch((error) => {
