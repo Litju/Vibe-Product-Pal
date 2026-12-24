@@ -74,7 +74,13 @@ Errors always look like `{"error":{"code","message","fields"?}}`:
 | 409    | `CONFLICT`          | Unique, delete-restrict, `no-overlap` or `transitions` failure |
 | 422    | `VALIDATION_FAILED` | Field validation, `ordered`, or a reference to a missing row   |
 
-`fields` maps a field name to one message. Unknown body fields are a `422`.
+`fields` maps a field name to one message. Unknown body fields are a `422`. So is required text of
+only spaces; other text is stored with the spaces it came with. Text with a NUL character, which
+PostgreSQL cannot store, is a `422` without `fields`.
+
+On a PostgreSQL server, a delete and a change of a row that points at the deleted one can wait for
+each other. The database then undoes one of the two, and the server runs it again, three times at
+most. After that it answers `409`, and the person can try again.
 
 Invariants are enforced on the server for create **and** update, against the
 merged row. `no-overlap` runs inside a transaction that first takes

@@ -211,10 +211,6 @@ export const accessErrors = (source: string): string =>
       ],
       ['    this.fields = fields;\n', '    this.fields = fields;\n    this.headers = headers;\n'],
       ['error.fields), error.status);', 'error.fields), error.status, error.headers);'],
-      [
-        "    case '22001':\n",
-        "    case '40P01':\n    case '40001':\n      return new ApiError(409, 'CONFLICT', 'Someone else changed this at the same time. Try again.');\n    case '22001':\n",
-      ],
     ] as const
   ).reduce((text, [from, to]) => swap(text, from, to), source);
 

@@ -53,7 +53,11 @@ const zodBase = (field: EntityField): string => {
 
 /** A body field: create accepts an omitted field only with a default; nullable fields accept null. */
 const bodyField = (field: EntityField): string => {
-  const base = zodBase(field);
+  const base =
+    zodBase(field) +
+    (field.required && field.type === 'text'
+      ? '.regex(/\\S/u, { message: ' + jsString('must not be blank') + ' })'
+      : '');
   if (field.required) return field.defaultValue === undefined ? base : base + '.optional()';
   return base + '.nullable().optional()';
 };
@@ -429,6 +433,18 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     access === undefined
       ? 'eq(' + table + '.id, id)'
       : 'and(visible(auth), eq(' + table + '.id, id))';
+  /**
+   * Deleting a row and changing one that points at it lock the same two rows from both ends, so
+   * the database may have to stop one of the two.
+   */
+  const contended = model.entities.some(({ name, fields: columns }) =>
+    columns.some(
+      ({ references }) =>
+        references !== undefined && (name === entity.name || references === entity.name),
+    ),
+  );
+  const retry = (work: string): string => (contended ? 'retried(() => ' + work : work);
+  const retryEnd = contended ? ')' : '';
   const signedIn = access === undefined ? [] : ["    const auth = c.get('auth');"];
 
   const lines: string[] = [];
@@ -439,7 +455,13 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   );
   lines.push("import type { SQL } from 'drizzle-orm';");
   lines.push("import type { Database } from '../db.ts';");
-  lines.push("import { ApiError, ErrorEnvelope, notFound, parseId } from '../errors.ts';");
+  lines.push(
+    'import { ApiError, ErrorEnvelope, notFound, parseId' +
+      (contended && (ops.has('create') || ops.has('update') || ops.has('delete'))
+        ? ', retried'
+        : '') +
+      " } from '../errors.ts';",
+  );
   lines.push("import { before, isCalendarDate } from '../values.ts';");
   lines.push('import { ' + schemaImports.join(', ') + " } from '../schema.ts';");
   if (access !== undefined) {
@@ -752,7 +774,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
         ' } as Insert;',
     );
     if (access?.guarded) lines.push('    checkGuards(auth, values);');
-    lines.push('    const row = await db.transaction(async (tx) => {');
+    lines.push('    const row = await ' + retry('db.transaction(async (tx) => {'));
     if (pointed.length > 0) lines.push('      await checkReferences(tx, auth, values);');
     if (hasRules)
       lines.push('      await checkRules(tx, null, values as unknown as Merged, null);');
@@ -761,7 +783,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     );
     lines.push('      if (inserted === undefined) throw new Error("The insert returned no row.");');
     lines.push('      return inserted;');
-    lines.push('    });');
+    lines.push('    })' + retryEnd + ';');
     lines.push('    return c.json(serialize(row), 201);');
     lines.push('  });');
   }
@@ -769,7 +791,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     lines.push('  app.openapi(updateRoute, async (c) => {', ...signedIn);
     lines.push('    const id = parseId(c.req.valid("param").id, ' + jsString(type) + ');');
     lines.push('    const changes = toInput(c.req.valid("json"));');
-    lines.push('    const row = await db.transaction(async (tx) => {');
+    lines.push('    const row = await ' + retry('db.transaction(async (tx) => {'));
     lines.push(
       '      const [current] = await tx.select().from(' +
         table +
@@ -793,7 +815,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     );
     lines.push('      if (updated === undefined) throw notFound(' + jsString(type) + ');');
     lines.push('      return updated;');
-    lines.push('    });');
+    lines.push('    })' + retryEnd + ';');
     lines.push('    return c.json(serialize(row), 200);');
     lines.push('  });');
   }
@@ -803,7 +825,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     if (access?.owned || access?.guarded || locks.length > 0) {
       // The row is read and locked first, because who may delete it depends on what it holds.
       lines.push(
-        '    await db.transaction(async (tx) => {',
+        '    await ' + retry('db.transaction(async (tx) => {'),
         '      const [current] = await tx.select().from(' +
           table +
           ').where(' +
@@ -814,17 +836,20 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
         ...(access?.guarded ? ['      checkGuards(auth, current);'] : []),
         ...(locks.length > 0 ? ['      checkLocked(current, null);'] : []),
         '      await tx.delete(' + table + ').where(' + byId + ');',
-        '    });',
+        '    })' + retryEnd + ';',
       );
     } else {
       lines.push(
-        '    const [deleted] = await db.delete(' +
+        '    const [deleted] = await ' +
+          retry('db.delete(') +
           table +
           ').where(' +
           byId +
           ').returning({ id: ' +
           table +
-          '.id });',
+          '.id })' +
+          retryEnd +
+          ';',
       );
       lines.push('    if (deleted === undefined) throw notFound(' + jsString(type) + ');');
     }
