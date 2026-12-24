@@ -14,7 +14,12 @@ import {
   DockerCliRuntime,
   SelectedLocalExecutionSandboxPort,
 } from '../src';
-import { EGRESS_GATE_ALIAS, EGRESS_GATE_SCRIPT, RUNTIME_IMAGE_TAG } from '../src/container-assets';
+import {
+  EGRESS_GATE_ALIAS,
+  EGRESS_GATE_SCRIPT,
+  NETWORK_PROBE_SCRIPT,
+  RUNTIME_IMAGE_TAG,
+} from '../src/container-assets';
 
 /**
  * Real-engine canaries. Skipped unless VPP_CONTAINER_TESTS=1, because they pull and
@@ -173,6 +178,29 @@ afterAll(async () => {
 }, 300_000);
 
 describe.skipIf(!enabled)('container sandbox canaries (real Docker)', { timeout: 900_000 }, () => {
+  it('is checked by a probe that can tell a closed network from one that leads to the host', async () => {
+    const seen = async (...options: string[]) => {
+      const name = `vpp-canary-net-${randomUUID().slice(0, 8)}`;
+      expect((await runtime.invoke(['network', 'create', ...options, name])).exitCode).toBe(0);
+      try {
+        const { stdout } = await runtime.invoke(
+          ['run', '--rm', '--network', name, RUNTIME_IMAGE_TAG, 'node', '-e', NETWORK_PROBE_SCRIPT],
+          { timeoutMs: 60_000 },
+        );
+        return JSON.parse(stdout) as unknown;
+      } finally {
+        await runtime.invoke(['network', 'rm', name]);
+      }
+    };
+    const isolated = ['--opt', 'com.docker.network.bridge.gateway_mode_ipv4=isolated'];
+    expect(await seen('--internal', ...isolated)).toEqual({
+      egressBlocked: true,
+      hostBlocked: true,
+    });
+    expect(await seen('--internal')).toEqual({ egressBlocked: true, hostBlocked: false });
+    expect(await seen()).toEqual({ egressBlocked: false, hostBlocked: false });
+  });
+
   it('cannot read a file that lives in a host temp directory', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'vpp-canary-host-'));
     hostDirectories.push(directory);

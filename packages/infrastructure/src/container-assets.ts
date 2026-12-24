@@ -131,21 +131,23 @@ const reach = (host, port) => new Promise((done) => {
   socket.once('timeout', () => end(false));
   socket.once('error', (error) => end(error.code === 'ECONNREFUSED'));
 });
-const gateways = Object.values(os.networkInterfaces()).flat()
-  .filter((entry) => entry.family === 'IPv4' && !entry.internal)
+const own = Object.values(os.networkInterfaces()).flat()
+  .filter((entry) => entry.family === 'IPv4' && !entry.internal);
+// Where the computer has no address, Docker gives the first one to a container: then nobody else has it.
+const gateways = own
   .map((entry) => {
     const mask = entry.netmask.split('.').map(Number);
     const base = entry.address.split('.').map((part, index) => Number(part) & mask[index]);
     base[3] += 1;
     return base.join('.');
   })
-  .filter((address) => !Object.values(os.networkInterfaces()).flat().some((entry) => entry.address === address));
+  .filter((address) => !own.some((entry) => entry.address === address));
 const routed = fs.readFileSync('/proc/net/route', 'utf8').split('\\n').slice(1)
   .some((line) => line.split('\\t')[1] === '00000000');
 (async () => {
   const outside = await reach('1.1.1.1', 443);
   const host = (await Promise.all(gateways.map((address) => reach(address, 9)))).some(Boolean);
-  console.log(JSON.stringify({ egressBlocked: !outside && !routed, hostBlocked: gateways.length > 0 && !host }));
+  console.log(JSON.stringify({ egressBlocked: !outside && !routed, hostBlocked: own.length > 0 && !host }));
 })();
 `;
 
