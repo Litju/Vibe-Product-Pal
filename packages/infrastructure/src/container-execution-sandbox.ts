@@ -873,8 +873,20 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       await this.must(['network', 'connect', '--alias', EGRESS_GATE_ALIAS, egress, gate]);
       const projectLockfile = session.files.has('pnpm-lock.yaml');
       const args = lockOnly
-        ? ['install', '--lockfile-only', '--ignore-scripts', '--store-dir=/cache/store']
-        : ['install', '--frozen-lockfile', '--ignore-scripts', '--store-dir=/cache/store'];
+        ? [
+            'install',
+            '--lockfile-only',
+            '--ignore-scripts',
+            '--ignore-pnpmfile',
+            '--store-dir=/cache/store',
+          ]
+        : [
+            'install',
+            '--frozen-lockfile',
+            '--ignore-scripts',
+            '--ignore-pnpmfile',
+            '--store-dir=/cache/store',
+          ];
       if (!projectLockfile) args.push('--lockfile-dir=/cache/lock');
       return await this.runContainer(
         session,

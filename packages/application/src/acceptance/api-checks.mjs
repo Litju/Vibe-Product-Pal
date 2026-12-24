@@ -759,6 +759,17 @@ export const runApiSteps = async ({
             const { [field]: given, ...without } = stateChange(entity, when.field, way.at(-1));
             const bare = await move(without);
             expectEnvelope(c, bare, 422, 'VALIDATION_FAILED');
+            if (
+              typeof given === 'string' &&
+              entity.fields.find(({ name }) => name === field).type === 'text'
+            )
+              for (const blank of ['', '   '])
+                expectEnvelope(
+                  c,
+                  await move({ ...without, [field]: blank }),
+                  422,
+                  'VALIDATION_FAILED',
+                );
             c.check(typeof bare.json.error.fields?.[field] === 'string', `it must name ${field}`);
             const before = await client('GET', single(fresh.id));
             c.check(!when.values.includes(before.json[when.field]), 'a refused change was kept');
@@ -789,6 +800,12 @@ export const runApiSteps = async ({
               c.equal(moved.status, 200, `moving to ${value}`);
             }
             const closed = (await client('GET', single(fresh.id))).json;
+            expectEnvelope(
+              c,
+              await client('PATCH', single(fresh.id), { body: {} }),
+              409,
+              'CONFLICT',
+            );
             // Every other field in turn, optional ones too, each with a different sound value.
             let index = 0;
             for (const field of entity.fields) {
@@ -841,6 +858,10 @@ export const runApiSteps = async ({
             const add = async () =>
               client('POST', path, { body: await sampler.body(entity, same) });
             expectEnvelope(c, await add(), 409, 'CONFLICT');
+            // An optional scope field may be left out instead of sent as null.
+            const leftOut = await sampler.body(entity, same);
+            for (const name of scope) if (leftOut[name] === null) delete leftOut[name];
+            expectEnvelope(c, await client('POST', path, { body: leftOut }), 409, 'CONFLICT');
             if (allows('update')) {
               const apart = await sampler.ensure(entity.name);
               const onto = await client('PATCH', single(apart.id), { body: same });

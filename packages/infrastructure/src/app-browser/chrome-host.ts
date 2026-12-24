@@ -69,6 +69,8 @@ interface Reply {
   readonly sessionId?: string;
 }
 
+const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+
 /** DevTools messages over two pipes the browser inherits, so no debugging port is opened. */
 class Pipe {
   private readonly waiting = new Map<
@@ -77,12 +79,13 @@ class Pipe {
   >();
   private readonly listeners = new Set<(reply: Reply) => void>();
   private buffered: Buffer[] = [];
+  private bufferedBytes = 0;
   private nextId = 0;
   private ended = false;
 
   public constructor(
     private readonly output: Writable,
-    input: Readable,
+    private readonly input: Readable,
   ) {
     input.on('data', (chunk: Buffer) => this.take(chunk));
     input.once('close', () => this.end());
@@ -114,11 +117,26 @@ class Pipe {
     this.waiting.clear();
   }
 
+  /** The page decides how much it logs, so one message may not use up the server's memory. */
   private take(chunk: Buffer): void {
+    if (this.ended) return;
+    try {
+      this.read(chunk);
+    } catch {
+      this.buffered = [];
+      this.end();
+      // Without its pipe the browser ends itself, and the visit fails at once.
+      this.input.destroy();
+      this.output.destroy();
+    }
+  }
+
+  private read(chunk: Buffer): void {
     let rest = chunk;
     for (let end = rest.indexOf(0); end >= 0; end = rest.indexOf(0)) {
       const message = Buffer.concat([...this.buffered, rest.subarray(0, end)]).toString('utf8');
       this.buffered = [];
+      this.bufferedBytes = 0;
       rest = rest.subarray(end + 1);
       const reply = JSON.parse(message) as Reply;
       if (reply.id === undefined) {
@@ -130,7 +148,10 @@ class Pipe {
       if (reply.error === undefined) waiting?.resolve(reply.result);
       else waiting?.reject(new Error(reply.error.message ?? 'The browser refused a command.'));
     }
-    if (rest.length > 0) this.buffered.push(rest);
+    if (rest.length === 0) return;
+    this.bufferedBytes += rest.length;
+    if (this.bufferedBytes > MAX_MESSAGE_BYTES) throw new Error('The page sent too much.');
+    this.buffered.push(rest);
   }
 }
 

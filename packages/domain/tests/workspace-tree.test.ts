@@ -72,6 +72,7 @@ describe('workspace path rules', () => {
     rejectedWith('src/a\u0000.ts', 'INVALID_PATH');
     rejectedWith('src/a\u0007.ts', 'INVALID_PATH');
     rejectedWith('src/a.ts.', 'INVALID_PATH');
+    rejectedWith('NODE_M~1/a.ts', 'INVALID_PATH');
     rejectedWith('src/a.ts ', 'INVALID_PATH');
     rejectedWith('src/dir./a.ts', 'INVALID_PATH');
     rejectedWith(`${'a'.repeat(WORKSPACE_LIMITS.maxPathLength)}.ts`, 'INVALID_PATH');
@@ -213,6 +214,26 @@ describe('workspace tree validation', () => {
     });
     expect(secret('const u = "postgres://app:hunter2@localhost:5432/app";').ok).toBe(true);
     expect(secret('const task = "task-management-system-setup";').ok).toBe(true);
+    const found = { ok: false, error: { code: 'SECRET_CONTENT' } };
+    // A local address inside the password is not the host.
+    expect(secret('"postgres://u:p@127.0.0.1:5432@db.example.com/app"')).toMatchObject(found);
+    expect(secret(`"github_pat_${'c'.repeat(40)}"`)).toMatchObject(found);
+    expect(secret(`"xoxb-${'1'.repeat(24)}"`)).toMatchObject(found);
+    expect(secret('-----begin private key-----')).toMatchObject(found);
+  });
+
+  it('looks for credentials in time that grows with the content, not faster', () => {
+    const size = WORKSPACE_LIMITS.maxFileBytes - 100;
+    const started = performance.now();
+    for (const piece of ['postgres://a', 'postgres://a:b', '-----BEGIN A ', 'sk-a', 'xoxb-1'])
+      applyWorkspaceOperations(files, [
+        {
+          type: 'create',
+          path: 'src/long.ts',
+          content: piece.repeat(Math.floor(size / piece.length)),
+        },
+      ]);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 

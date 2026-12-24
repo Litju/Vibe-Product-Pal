@@ -43,9 +43,33 @@
   {
     "name": "closed-loan-keeps-optional-fields-open",
     "file": "server/routes/loans.ts",
-    "from": ".some((name) => name !== \"status\")",
-    "replacement": ".some((name) => name !== \"status\" && name !== \"returned_on\")",
+    "from": "Object.keys(changes).join() !== \"status\"",
+    "replacement": "Object.keys(changes).some((name) => name !== \"status\" && name !== \"returned_on\")",
     "note": "the return date of a closed loan can be rewritten",
     "breaks": "invariant:loan.closed"
+  },
+  {
+    "name": "closed-loan-accepts-an-empty-change",
+    "file": "server/routes/loans.ts",
+    "from": "Object.keys(changes).join() !== \"status\"",
+    "replacement": "Object.keys(changes).some((name) => name !== \"status\")",
+    "note": "a change of nothing goes through on a closed loan",
+    "breaks": "invariant:loan.closed"
+  },
+  {
+    "name": "blank-condition-accepted",
+    "file": "server/routes/loans.ts",
+    "from": "(merged.condition ?? \"\").trim() === \"\"",
+    "replacement": "merged.condition === null",
+    "note": "spaces count as a description",
+    "breaks": "invariant:loan.condition_noted"
+  },
+  {
+    "name": "limit-skipped-without-branch",
+    "file": "server/routes/loans.ts",
+    "from": "branch: null, ",
+    "replacement": "",
+    "note": "leaving the branch out avoids the limit",
+    "breaks": "invariant:loan.two_at_most"
   }
 ]

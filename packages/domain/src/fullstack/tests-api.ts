@@ -205,6 +205,17 @@ const validation = (entity: SystemEntity): string[] => {
         ');',
     );
   }
+  for (const { name, min, max, maxLength } of entity.fields)
+    for (const outside of [
+      ...(min === undefined ? [] : [lit(min - 1)]),
+      ...(max === undefined ? [] : [lit(max + 1)]),
+      ...(maxLength === undefined ? [] : [`'x'.repeat(${maxLength + 1})`]),
+    ])
+      lines.push(
+        `const past_${lines.length} = await call(ctx, 'POST', ${base(entity)}, { ...valid, ${lit(name)}: ${outside} });`,
+        `expect(past_${lines.length}.status).toBe(422);`,
+        `expect(typeof past_${lines.length}.body.error.fields[${lit(name)}]).toBe('string');`,
+      );
   lines.push(
     "const unknown = await call(ctx, 'POST', " + base(entity) + ', { ...valid, not_a_field: 1 });',
     'expect(unknown.status).toBe(422);',
@@ -322,6 +333,13 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
       return [
         `const row = await makeRow(ctx, ${name}, { ${lit(field)}: null });`,
         ...stepsBefore(entity, when.field, way),
+        // Blank text says no more than nothing.
+        ...(fieldOf(entity, field)?.type === 'text'
+          ? [
+              `const blank = await call(ctx, 'PATCH', ${one}, { ...${lit(changeTo(entity, when.field, way.at(-1)!, field))}, ${lit(field)}: '  ' });`,
+              'expect(blank.status).toBe(422);',
+            ]
+          : []),
         `const without = await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!, field))});`,
         'expect(without.status).toBe(422);',
         `expect(without.body.error.fields[${lit(field)}]).toBe(${lit(invariant.message)});`,
@@ -354,6 +372,7 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         ...stepsBefore(entity, when.field, way),
         `expect((await call(ctx, 'PATCH', ${one}, ${lit(changeTo(entity, when.field, way.at(-1)!))})).status).toBe(200);`,
         `const closed = (await call(ctx, 'GET', ${one})).body;`,
+        `expect((await call(ctx, 'PATCH', ${one}, {})).status).toBe(409);`,
         // Optional fields too: a closed row is closed as a whole.
         ...others.flatMap((field) => [
           '{',
@@ -377,6 +396,9 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         'const same: Record<string, unknown> = {};',
         `for (const key of ${lit(scope)}) same[key] = row[key];`,
         `for (let count = 1; count < ${max}; count += 1) await makeRow(ctx, ${name}, same);`,
+        // An optional field of the scope that was left out counts as empty, the same as null.
+        `const leftOut = Object.fromEntries(Object.entries(same).filter(([, value]) => value !== null));`,
+        `expect((await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, leftOut))).status).toBe(409);`,
         `const over = await call(ctx, 'POST', ${base(entity)}, await buildBody(ctx, ${name}, same));`,
         'expect(over.status).toBe(409);',
         `expect(over.body.error.message).toBe(${lit(invariant.message)});`,
@@ -639,8 +661,8 @@ const bodyFor = (
           'await restartTestApp(ctx);',
           "const read = await call(ctx, 'GET', " + base(entity) + " + '/' + row.id);",
           'expect(read.status).toBe(200);',
-          'expect(read.body.id).toBe(row.id);',
-          'expect(read.body.created_at).toBe(row.created_at);',
+          '// Every value, not only that a row is still there.',
+          'expect(read.body).toEqual(row);',
           "const listed = await call(ctx, 'GET', " + base(entity) + " + '?limit=200');",
           'expect(listed.body.total).toBeGreaterThanOrEqual(1);',
         ],

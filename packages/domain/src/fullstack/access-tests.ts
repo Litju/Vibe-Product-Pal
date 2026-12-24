@@ -476,6 +476,7 @@ expect((await send({ origin: home + '.evil.example' })).status).toBe(403);
 expect((await send({ origin: home, 'sec-fetch-site': 'cross-site' })).status).toBe(403);
 expect((await send({ origin: home, 'sec-fetch-site': 'same-site' })).status).toBe(403);
 expect((await send({ origin: home, 'content-type': 'text/plain' })).status).toBe(415);
+expect((await send({ origin: home, 'content-type': 'application/json;text/plain' })).status).toBe(415);
 expect((await call(ctx, 'GET', '/api/auth/members')).status).toBe(200);
 expect((await send({ origin: home, 'sec-fetch-site': 'same-origin' })).status).toBe(204);`,
   'auth-rate-limit:sign-in': String.raw`const anyone = visitor(ctx);

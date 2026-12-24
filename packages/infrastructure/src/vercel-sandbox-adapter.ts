@@ -32,7 +32,8 @@ const PACKAGE_MANAGER_OUTPUT = '/vercel/sandbox/workspace-pnpm-output';
 // Fullstack DATA_DIR: outside the source root, so it can never appear in the diff.
 const PREVIEW_DATA = '/vercel/sandbox/vpp-preview-data';
 const PREVIEW_READY_TIMEOUT = 60_000;
-const COMMAND_TIMEOUT = 120_000;
+/** As long as on a person's computer: the tests of an app with sign-in need about two minutes. */
+const COMMAND_TIMEOUT = 180_000;
 /** How long a started app may run. The sandbox itself ends after 45 minutes. */
 const PREVIEW_LIFETIME = 30 * 60_000;
 /** Ports are public only when they are declared at creation, so both kinds of app need theirs. */
@@ -413,6 +414,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         'install',
         input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
         '--ignore-scripts',
+        '--ignore-pnpmfile',
         ...(!projectLockfile
           ? [`--lockfile-dir=${posix.relative(ROOT, PACKAGE_MANAGER_OUTPUT)}`]
           : []),
@@ -798,8 +800,10 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       started = null;
       // The port must be free again, or the next start would be answered by this process.
       const deadline = Date.now() + 15_000;
-      while (Date.now() < deadline && (await this.answersInside(state, plan, ACCEPTANCE_PORT)))
+      while (await this.answersInside(state, plan, ACCEPTANCE_PORT)) {
+        if (Date.now() >= deadline) throw new Error('The observed copy of the app did not stop.');
         await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+      }
     };
     const open = async (): Promise<string> => {
       const running = await state.machine.run({

@@ -152,6 +152,13 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
         path,
         'Workspace paths must not contain empty, "." or ".." segments.',
       );
+    // `NODE_M~1` is how Windows can spell `node_modules`.
+    if (/~\d/u.test(segment))
+      return fail(
+        'INVALID_PATH',
+        path,
+        'Workspace path segments must not contain "~" and a digit.',
+      );
     if (/[. ]$/u.test(segment))
       return fail(
         'INVALID_PATH',
@@ -200,14 +207,18 @@ export const validateWorkspacePath = (path: string): WorkspaceResult<string> => 
 export const workspaceLanguageFor = (path: string): WorkspaceResult<WorkspaceLanguage> =>
   classify(path);
 
+// Every repetition is bounded: this runs on content nobody has checked, up to the size limit.
 const SECRET_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/u,
-  /\bsk-[A-Za-z0-9_-]{20,}/u,
-  /\bghp_[A-Za-z0-9]{20,}/u,
+  /-----BEGIN (?:[A-Z]{1,20} ){0,4}PRIVATE KEY-----/iu,
+  /\bsk-[A-Za-z0-9_-]{20,200}/u,
+  /\bgh[opusr]_[A-Za-z0-9]{20,200}/u,
+  /\bgithub_pat_[A-Za-z0-9_]{20,200}/u,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,200}/u,
   /\bAKIA[0-9A-Z]{16}\b/u,
 ];
+/** The host follows the last `@`, so an address inside the password cannot pass for it. */
 const POSTGRES_WITH_PASSWORD =
-  /postgres(?:ql)?:\/\/[^:\s/@'"`]+:[^@\s'"`]+@(\[[^\]]*\]|[^/\s'"`:?]+)/giu;
+  /postgres(?:ql)?:\/\/[^:\s/@'"`]{1,200}:[^\s/'"`]{1,200}@(\[[^\]]{1,60}\]|[^/\s'"`:?@]{1,255})/giu;
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 const hasSecret = (content: string): boolean => {

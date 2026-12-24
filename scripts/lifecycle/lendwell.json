@@ -61,8 +61,14 @@
       {
         "name": "App calls API",
         "relationshipType": "request",
-        "from": { "kind": "component", "name": "Lendwell app" },
-        "to": { "kind": "component", "name": "Lendwell API" },
+        "from": {
+          "kind": "component",
+          "name": "Lendwell app"
+        },
+        "to": {
+          "kind": "component",
+          "name": "Lendwell API"
+        },
         "description": "Saves and reads loans.",
         "traceIds": ["core-use-cases"]
       }
@@ -70,16 +76,16 @@
     "rules": [
       {
         "name": "Two tools at most",
-        "condition": "A member already has two tools.",
-        "effect": "A third loan is refused until one comes back.",
+        "condition": "A member already has two tools from one branch.",
+        "effect": "A third loan there is refused until one comes back.",
         "enforcedBy": ["loan.two_at_most"],
         "traceIds": ["core-use-cases"]
       },
       {
         "name": "Returned loans are history",
         "condition": "A loan is returned.",
-        "effect": "It keeps its return date and is never changed or deleted.",
-        "enforcedBy": ["loan.closed", "loan.return_date"],
+        "effect": "It keeps its return date and condition and is never changed or deleted.",
+        "enforcedBy": ["loan.closed", "loan.return_date", "loan.condition_noted"],
         "traceIds": ["core-use-cases"]
       }
     ],
@@ -163,8 +169,31 @@
               "references": "tool",
               "onDelete": "restrict"
             },
-            { "name": "out_on", "label": "Lent on", "type": "date", "required": true },
-            { "name": "returned_on", "label": "Returned on", "type": "date", "required": false },
+            {
+              "name": "out_on",
+              "label": "Lent on",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "returned_on",
+              "label": "Returned on",
+              "type": "date",
+              "required": false
+            },
+            {
+              "name": "branch",
+              "label": "Branch",
+              "type": "text",
+              "required": false,
+              "maxLength": 60
+            },
+            {
+              "name": "condition",
+              "label": "Condition on return",
+              "type": "text",
+              "required": false
+            },
             {
               "name": "status",
               "label": "Status",
@@ -180,28 +209,52 @@
               "id": "flow",
               "field": "status",
               "initial": "out",
-              "allowed": [{ "from": "out", "to": "returned" }],
+              "allowed": [
+                {
+                  "from": "out",
+                  "to": "returned"
+                }
+              ],
               "message": "A returned loan stays returned."
             },
             {
               "kind": "limit",
               "id": "two_at_most",
               "max": 2,
-              "scope": ["member_id"],
-              "ignoreWhen": { "field": "status", "values": ["returned"] },
-              "message": "This member already has two tools."
+              "scope": ["member_id", "branch"],
+              "ignoreWhen": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "This member already has two tools from this branch."
             },
             {
               "kind": "required-when",
               "id": "return_date",
               "field": "returned_on",
-              "when": { "field": "status", "values": ["returned"] },
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
               "message": "Say when the tool came back."
+            },
+            {
+              "kind": "required-when",
+              "id": "condition_noted",
+              "field": "condition",
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "Say what state the tool is in."
             },
             {
               "kind": "locked-when",
               "id": "closed",
-              "when": { "field": "status", "values": ["returned"] },
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
               "message": "A returned loan is history and cannot be changed."
             }
           ],

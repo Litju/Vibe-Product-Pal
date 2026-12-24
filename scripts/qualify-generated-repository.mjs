@@ -224,13 +224,10 @@ const main = async () => {
 
     await ledger.step({
       id: 'install',
-      name: 'pnpm install --frozen-lockfile --ignore-scripts',
+      name: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
       requires: ['copy'],
-      command: 'pnpm install --frozen-lockfile --ignore-scripts',
+      command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
       run: async () => outcomeOf('pnpm install', await sandbox.install()),
-    });
-    await script('typecheck', "the repository's typecheck script", ['install'], {
-      options: { claim: true },
     });
     await ledger.step({
       id: 'types',
@@ -238,6 +235,9 @@ const main = async () => {
       requires: ['install'],
       command: 'tsc --noEmit -p .',
       run: async () => outcomeOf('tsc --noEmit -p .', await sandbox.typecheck()),
+    });
+    await script('typecheck', "the repository's typecheck script", ['install'], {
+      options: { claim: true },
     });
     await script('build', 'production build', ['install']);
     await script('migrate-1', 'migrate (first run)', ['install'], { script: 'migrate' });

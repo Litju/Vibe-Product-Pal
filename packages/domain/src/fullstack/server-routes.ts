@@ -108,8 +108,13 @@ const ruleBlock = (
       return null;
     case 'required-when': {
       const { field, when, message } = invariant;
+      const isText = entity.fields.find(({ name }) => name === field)?.type === 'text';
+      // Blank text says no more than nothing.
+      const missing = isText
+        ? `(merged.${field} ?? "").trim() === ""`
+        : `(merged.${field} === null || merged.${field} === undefined)`;
       return [
-        `  if ((${jsLiteral(when.values)} as unknown[]).includes(merged.${when.field}) && (merged.${field} === null || merged.${field} === undefined))`,
+        `  if ((${jsLiteral(when.values)} as unknown[]).includes(merged.${when.field}) && ${missing})`,
         `    throw new ApiError(422, "VALIDATION_FAILED", ${jsString(message)}, { ${field}: ${jsString(message)} });`,
       ].join('\n');
     }
@@ -375,7 +380,15 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   for (const invariant of entity.invariants)
     if (invariant.kind === 'transitions')
       defaultValues.set(invariant.field, jsString(invariant.initial));
-  const defaults = [...defaultValues].map(([name, literal]) => name + ': ' + literal);
+  // An optional field left out of a new row is null, not undefined, so every rule sees it.
+  const leftOut = fields.filter(
+    ({ name, required }) =>
+      !required && !defaultValues.has(name) && invariantFields(entity).includes(name),
+  );
+  const defaults = [
+    ...leftOut.map(({ name }) => name + ': null'),
+    ...[...defaultValues].map(([name, literal]) => name + ': ' + literal),
+  ];
   const hasRules = entity.invariants.some(
     ({ kind }) => kind !== 'unique-together' && kind !== 'locked-when',
   );
@@ -645,7 +658,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
       'const checkLocked = (current: Row, changes: Partial<Insert> | null): void => {',
       ...locks.flatMap(({ when, message }) => [
         `  if ((${jsLiteral(when.values)} as unknown[]).includes(current.${when.field}) &&`,
-        `    (changes === null || Object.keys(changes).some((name) => name !== ${jsString(when.field)})))`,
+        `    (changes === null || Object.keys(changes).join() !== ${jsString(when.field)}))`,
         `    throw new ApiError(409, "CONFLICT", ${jsString(message)}, { ${when.field}: ${jsString(message)} });`,
       ]),
       '};',

@@ -24,6 +24,8 @@ export const isRunningAppOrigin = (origin: string, own: readonly string[]): bool
 export const isRunningAppRequest = (url: string, origin: string): boolean =>
   /^(?:data|blob|about):/u.test(url) || isApprovedNavigation(url.replace(/^ws:/u, 'http:'), origin);
 
+const MAX_EVENT_CHARACTERS = 4 * 1024 * 1024;
+
 /**
  * Hidden windows in which the application server looks at a running generated app.
  *
@@ -126,7 +128,10 @@ export class AppBrowserWindows {
       webContents.debugger.attach('1.3');
       webContents.debugger.on('message', (_event, method, params, sessionId) => {
         // A nested target has a session of its own and is not driven from here.
-        if (sessionId === undefined || sessionId === '')
+        if (sessionId !== undefined && sessionId !== '') return;
+        // The page decides how much it logs. Too much ends the visit, not this program.
+        if (JSON.stringify(params ?? {}).length > MAX_EVENT_CHARACTERS) this.close(id);
+        else
           this.reply({
             channel: APP_BROWSER_CHANNEL,
             type: 'event',

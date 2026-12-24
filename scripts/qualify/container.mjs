@@ -11,7 +11,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   EGRESS_GATE_ALIAS,
@@ -29,6 +29,11 @@ export const POSTGRES_IMAGE = 'postgres:18.7-alpine';
 const LABEL = 'com.vibeproductpal.qualify';
 /** The process a run belongs to, so what a killed run left can be told from a run in progress. */
 const OWNER = 'com.vibeproductpal.qualify.pid';
+/** Process ids mean something only on the computer they are from; an engine can be shared. */
+const HOST = createHash('sha256')
+  .update(`${hostname()}:${process.platform}`)
+  .digest('hex')
+  .slice(0, 12);
 const USER = '1000:1000';
 const OUTPUT_LIMIT = 256 * 1024;
 
@@ -246,7 +251,8 @@ export class QualifierSandbox {
 
   /** Removes what earlier runs left when they were killed. A run whose process lives is kept. */
   static async removeAbandoned() {
-    const gone = (pid) => {
+    const gone = (owner) => {
+      const pid = owner.startsWith(`${HOST}-`) ? owner.slice(HOST.length + 1) : '';
       if (!/^[1-9][0-9]*$/.test(pid)) return false;
       try {
         process.kill(Number(pid), 0);
@@ -272,7 +278,7 @@ export class QualifierSandbox {
   }
 
   label() {
-    return ['--label', `${LABEL}=${this.id}`, '--label', `${OWNER}=${process.pid}`];
+    return ['--label', `${LABEL}=${this.id}`, '--label', `${OWNER}=${HOST}-${process.pid}`];
   }
   volume(name) {
     return `${this.prefix}-${name}`;
@@ -467,7 +473,14 @@ export class QualifierSandbox {
               npm_config_update_notifier: 'false',
             },
           },
-          ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts', '--store-dir=/cache/store'],
+          [
+            'pnpm',
+            'install',
+            '--frozen-lockfile',
+            '--ignore-scripts',
+            '--ignore-pnpmfile',
+            '--store-dir=/cache/store',
+          ],
           600_000,
         );
         if (last.exitCode !== 0) return last;
@@ -504,11 +517,14 @@ export class QualifierSandbox {
     );
   }
 
-  /** The compiler from the locked install, run by the evaluator and not through a script. */
+  /**
+   * The compiler from the locked install, run by the evaluator and not through a script. It runs
+   * before any script of the repository, which could replace it, and cannot change the copy.
+   */
   typecheck() {
     return this.run(
       'types',
-      { network: 'none', volumes: [`${this.volume('claims')}:/workspace`], env: APP_ENV },
+      { network: 'none', volumes: [`${this.volume('claims')}:/workspace:ro`], env: APP_ENV },
       ['node', 'node_modules/typescript/bin/tsc', '--noEmit', '-p', '.'],
       600_000,
     );

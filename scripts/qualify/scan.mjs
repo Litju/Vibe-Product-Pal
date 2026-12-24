@@ -5,9 +5,12 @@ import { join, relative, sep } from 'node:path';
 const SECRET_PATTERNS = [
   ['private key block', /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/],
   // An all-capitals placeholder such as USER:PASSWORD@ is documentation, not a credential.
-  ['database URL with password', /postgres(?:ql)?:\/\/[^\s:/@]+:(?![A-Z_<>{}$.]+@)[^\s@/]{3,}@/],
+  [
+    'database URL with password',
+    /postgres(?:ql)?:\/\/[^\s:/@]{1,200}:(?![A-Z_<>{}$.]{1,200}@)[^\s@/]{3,200}@/,
+  ],
   ['OpenAI-style key', /\bsk-[A-Za-z0-9]{20,}/],
-  ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{20,}/],
+  ['GitHub token', /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/],
   ['AWS access key', /\bAKIA[0-9A-Z]{16}\b/],
   ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
 ];

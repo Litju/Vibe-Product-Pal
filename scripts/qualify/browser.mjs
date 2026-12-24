@@ -84,7 +84,9 @@ export const launchBrowser = async (base) => {
       args: [
         `--proxy-server=${proxy.url}`,
         '--proxy-bypass-list=<-loopback>',
-        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+        // The policy and the switch that applies it: without both, UDP goes around the proxy.
+        '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+        '--force-webrtc-ip-handling-policy',
         '--disable-background-networking',
         '--disable-component-update',
         '--disable-dev-shm-usage',
@@ -349,6 +351,8 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
     command: 'puppeteer-core launch',
     run: async () => {
       chrome = await launchBrowser(base);
+      const devtools = await chrome.browser.target().createCDPSession();
+      await devtools.send('Browser.setDownloadBehavior', { behavior: 'deny' });
       page = await chrome.browser.newPage();
       page.on('console', (message) => {
         if (message.type() !== 'error') return;

@@ -97,5 +97,8 @@ export const ACCESS_LIMITS_README: readonly string[] = [
   '',
   'Signing up with an email that has an account says so. Without sending email, the app cannot hide it.',
   'Someone who sends 50 wrong passwords for an account can keep its owner out for up to 15 minutes.',
+  'Anyone can sign up with any email, because none is checked. Someone who takes an address first keeps its',
+  'owner from joining with it.',
+  'Checking a password is slow on purpose. Many attempts at once, from many addresses, can keep sign-in busy.',
   'Row ids count up across all organizations, so they hint at how much the whole app is used.',
 ];

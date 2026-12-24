@@ -76,8 +76,15 @@ describe('rules about a state and limits', () => {
     if (!parsed.ok) throw new Error(parsed.message);
     const loan = loanOf(parsed.value) as SystemDataModel['entities'][number];
     expect(wayTo(loan, 'status', ['returned'])).toEqual(['returned']);
-    expect(Object.keys(changeTo(loan, 'status', 'returned'))).toEqual(['status', 'returned_on']);
-    expect(changeTo(loan, 'status', 'returned', 'returned_on')).toEqual({ status: 'returned' });
+    expect(Object.keys(changeTo(loan, 'status', 'returned'))).toEqual([
+      'status',
+      'returned_on',
+      'condition',
+    ]);
+    expect(changeTo(loan, 'status', 'returned', 'returned_on')).toEqual({
+      status: 'returned',
+      condition: expect.any(String),
+    });
   });
 
   it('enforces them on the server, for changes and for deletes', () => {
@@ -87,6 +94,17 @@ describe('rules about a state and limits', () => {
     expect(route).toContain('checkLocked(current, null);');
     expect(route).toContain('LOCK TABLE \\"loans\\" IN SHARE ROW EXCLUSIVE MODE');
     expect(route).toContain('Say when the tool came back.');
+    // A change of nothing is still a change to a closed row.
+    expect(route).toContain('changes === null || Object.keys(changes).join() !== "status"');
+  });
+
+  it('lets no rule be skipped by a field left out or left blank', () => {
+    const { files } = buildLifecycleApp(app).source;
+    const route = files.find(({ path }) => path === 'server/routes/loans.ts')!.content;
+    expect(route).toContain(
+      '{ returned_on: null, branch: null, condition: null, status: "out", ...toInput(body) }',
+    );
+    expect(route).toContain('(merged.condition ?? "").trim() === ""');
   });
 });
 

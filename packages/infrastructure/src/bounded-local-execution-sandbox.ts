@@ -362,6 +362,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
               'install',
               input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
               '--ignore-scripts',
+              '--ignore-pnpmfile',
               ...(projectLockfile ? [] : [`--lockfile-dir=${lockDirectory}`]),
             ]
           : ['run', script!],

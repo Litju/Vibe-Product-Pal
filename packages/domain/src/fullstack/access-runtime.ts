@@ -365,7 +365,7 @@ const fromThisApp = (c: Context<AppEnv>, config: AuthConfig): boolean => {
   return url.host === (host ?? new URL(c.req.url).host);
 };
 
-const JSON_BODY = /^application\/json\s*(?:;|$)/iu;
+const JSON_BODY = /^application\/json\s*(?:;\s*charset=["\w-]+\s*)?$/iu;
 
 /**
  * The one place that decides whether a request may reach a route. It runs before every /api

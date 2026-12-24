@@ -251,6 +251,21 @@ describe.runIf(installed)('a visit to a running app', { timeout: 90_000 }, () =>
     expect(profiles().filter((name) => !before.includes(name))).toEqual([]);
   });
 
+  it('ends a visit whose page sends more than the server should hold', async () => {
+    const origin = await serve((_request, response) =>
+      response
+        .setHeader('content-type', 'text/html')
+        .end(page('<script>console.log("x".repeat(40 * 1024 * 1024))</script>')),
+    );
+    const started = Date.now();
+    await expect(visit(origin)).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(30_000);
+    const fine = await serve((_request, response) =>
+      response.setHeader('content-type', 'text/html').end(page('<h1>Fine</h1>')),
+    );
+    expect((await visit(fine)).page.outline).toContain('Fine');
+  });
+
   it('gives up on an app that never lets go', async () => {
     const origin = await serve((_request, response) =>
       response
