@@ -82,16 +82,26 @@ const runControls = async (corpus: Corpus, only?: string): Promise<Matrix> => {
   const images = await checkDocker();
   mkdirSync(join(BENCH, 'runs'), { recursive: true });
   const pattern = only === undefined ? undefined : new RegExp(only, 'u');
+  let fresh = 0;
   const matrix = await runMatrix(corpus, images, {
-    report: printRow,
+    report: (row, done, total) => {
+      fresh += 1;
+      printRow(row, done, total);
+    },
     journal: join(BENCH, 'runs', 'controls.jsonl'),
     resume: values.resume,
     only: (task) => pattern === undefined || pattern.test(task.id),
   });
+  // An engine under load can refuse to remove a container. Its trial was invalid and was repeated.
+  const swept = await removeLeftovers();
   const left = await leftovers();
-  if (left.length > 0)
-    throw new Error(`${await removeLeftovers()} containers had been left behind`);
-  say(`${custody.opened} containers opened, ${custody.removed} removed, none left`);
+  if (left.length > 0) throw new Error(`${left.length} containers could not be removed`);
+  say(
+    `${fresh} controls run now, ${matrix.rows.length - fresh} taken over from the journal of this same evaluator`,
+  );
+  say(
+    `${custody.opened} containers opened, ${custody.removed} removed at once, ${swept} removed at the end, none left`,
+  );
   return matrix;
 };
 
@@ -134,9 +144,9 @@ const script = (name: string): string | undefined => {
 const qualify = async (): Promise<boolean> => {
   const failures: string[] = [];
   const step = async (name: string, work: () => Promise<string[]> | string[]): Promise<void> => {
-    const problems = await Promise.resolve(work()).catch((error: unknown) => [
-      error instanceof Error ? error.message : String(error),
-    ]);
+    const problems = await Promise.resolve()
+      .then(work)
+      .catch((error: unknown) => [error instanceof Error ? error.message : String(error)]);
     say(`${problems.length === 0 ? 'passed ' : 'FAILED '} ${name}`);
     for (const problem of problems.slice(0, 40)) say(`         ${problem}`);
     failures.push(...problems);
@@ -144,34 +154,33 @@ const qualify = async (): Promise<boolean> => {
   const wrap = (text: string | undefined): string[] => (text === undefined ? [] : [text]);
   await step('registry, briefs and frozen protocol', validate);
   await step('types', () => wrap(script('typecheck')));
-  await step('tests', () => wrap(script('test')));
   if (values.hermetic) {
+    await step('tests', () => wrap(script('test')));
     await step('stored control matrix', storedMatrix);
     say('Not run here: the controls that need Docker, and the protected tasks.');
     return failures.length === 0;
   }
   const holdout = loadHoldout();
-  await step('protected pack', () =>
-    holdout.state === 'present'
-      ? findLeaks(holdout.families, `${PUBLIC_START}`)
-      : holdout.state === 'changed'
-        ? [holdout.message]
-        : [],
-  );
-  if (holdout.state === 'absent') say(`         ${holdout.message}`);
+  if (holdout.state !== 'absent')
+    await step('protected pack unchanged, and nothing of it here or in the history', () =>
+      holdout.state === 'present' ? findLeaks(holdout.families, PUBLIC_START) : [holdout.message],
+    );
+  if (holdout.state === 'absent') say(`NOT RUN ${holdout.message}`);
   await step('a box is closed', async () => {
     await checkDocker();
     return await boxProblems();
   });
-  await step('controls of the public tasks, all run now', async () => {
+  await step('controls of the public tasks', async () => {
     const corpus = publicCorpus();
     const matrix = await runControls(corpus);
     writeFileSync(MATRIX, `${JSON.stringify(matrix, null, 1)}\n`);
     for (const line of summary(matrix, corpus)) say(`         ${line}`);
     return missingControls(corpus, matrix);
   });
+  // These read the matrix that was just written.
+  await step('tests', () => wrap(script('test')));
   if (holdout.state === 'present')
-    await step('controls of the protected tasks, all run now', async () => {
+    await step('controls of the protected tasks', async () => {
       const corpus = corpusOf(holdout.families);
       const matrix = await runControls(corpus);
       // Beside the pack, not in it: its reasons quote the tasks.

@@ -607,7 +607,7 @@ const app = createApp(openStore());
 const made = {};
 const example = {
   text: () => 'Example',
-  number: () => 1,
+  number: (field) => Math.max(1, field.min ?? 1),
   integer: (field) => Math.max(1, field.min ?? 1),
   choice: (field) => field.values[0],
   date: () => '2041-03-04',
@@ -629,7 +629,7 @@ const { entities } = JSON.parse(readFileSync(new URL('./src/shape.json', import.
 const value = (field) =>
   field.type === 'link'
     ? 'first-' + field.to
-    : (field.default ?? field.values?.[0] ?? { text: 'Example', number: 1, integer: 1, date: '2041-03-04', moment: '2041-03-04T09:00:00.000Z' }[field.type]);
+    : (field.default ?? field.values?.[0] ?? { text: 'Example', number: Math.max(1, field.min ?? 1), integer: Math.max(1, field.min ?? 1), date: '2041-03-04', moment: '2041-03-04T09:00:00.000Z' }[field.type]);
 const records = entities.map(({ plural, fields }) => ({
   id: 'first-' + plural,
   kind: plural,
