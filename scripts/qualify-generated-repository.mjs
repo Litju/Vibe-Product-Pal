@@ -371,7 +371,8 @@ const main = async () => {
 
     // Expiry and the limits on signing up need a server of their own, with short lifetimes.
     if (access !== undefined) {
-      const lifetimes = { idle: 4, max: 9, invitation: 3 };
+      // Long enough that a slow computer does not end a session the evaluator is still using.
+      const lifetimes = { idle: 15, max: 25, invitation: 6 };
       await start('limits:start', 'start a server with short lifetimes', ['build', 'stop-2'], {
         DATA_DIR: '/tmp/limits',
         SESSION_IDLE_SECONDS: String(lifetimes.idle),
