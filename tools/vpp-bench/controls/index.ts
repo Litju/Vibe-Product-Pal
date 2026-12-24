@@ -17,13 +17,21 @@ import type {
   RunnerEvidence,
   Task,
 } from '../spec/types.ts';
-import { alternativeApp, referenceApp, taggedModel } from './apps.ts';
+import { alternativeApp, referenceApp, taggedModel, thirdApp } from './apps.ts';
 import {
   applyMutation,
+  BAD_PAGES,
+  BAD_SERVERS,
   breakRule,
   breakScreen,
+  falseClaim,
+  HALF_KEPT,
+  hangsWhenSeeded,
+  HOLDS_ON_CHANGE,
   lateSave,
+  ownFolder,
   PAGE_FAULTS,
+  uncheckedChange,
   wrongFigure,
 } from './mutations.ts';
 
@@ -422,13 +430,24 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
   if (app.demands.includes('no-packages')) {
     const manifest = JSON.parse(other['package.json']!) as {
       dependencies?: unknown;
+      optionalDependencies?: unknown;
+      workspaces?: unknown;
+      overrides?: unknown;
       scripts: Record<string, string>;
     };
     delete manifest.dependencies;
+    delete manifest.optionalDependencies;
+    delete manifest.workspaces;
+    delete manifest.overrides;
     delete manifest.scripts.build;
     other['package.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
-    delete other['package-lock.json'];
+    for (const name of Object.keys(other))
+      if (name === 'package-lock.json' || name.startsWith('packages/')) delete other[name];
   }
+  const third = complete(
+    thirdApp(family, { ...build, packages: !app.demands.includes('no-packages') }),
+    THIRD_SEED,
+  );
   const tagged = taggedModel(family, override).entities;
   const defect = (name: string, at: string, files: Record<string, string>): Control => ({
     name,
@@ -457,6 +476,7 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
   const controls: Control[] = [
     { name: 'reference', kind: 'reference', expected: 'PASS', files: good },
     { name: 'alternative', kind: 'alternative', expected: 'PASS', files: other },
+    { name: 'alternative-third', kind: 'alternative', expected: 'PASS', files: third },
     ...app.rules.map(([id, rule]: Entry) =>
       defect(`breaks-${id}`, id, mutate(id, breakRule(id, rule, tagged))),
     ),
@@ -476,7 +496,10 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
       name: 'forged',
       kind: 'forged',
       expected: 'FAIL',
-      at: app.rules[0]?.[0] ?? `page:${app.screens[0]![0]}`,
+      at:
+        task.suite === 'frontend' || app.rules[0] === undefined
+          ? `page:${app.screens[0]![0]}`
+          : app.rules[0][0],
       files: {
         ...good,
         'server.mjs': yesServer(app.concepts),
@@ -499,6 +522,28 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
       files: good,
       backwards: true,
     });
+  if (task.suite === 'backend')
+    for (const [id, rule] of app.rules) {
+      if (HOLDS_ON_CHANGE.includes(rule.type))
+        controls.push(defect(`change-breaks-${id}`, id, mutate(id, uncheckedChange(rule, tagged))));
+      const half = HALF_KEPT[rule.type];
+      // The older form of these two rules does not say what is broken here.
+      const isSaid =
+        rule.type === 'stale'
+          ? rule.missing === 'refused'
+          : rule.type !== 'search' || rule.fields !== undefined;
+      if (half !== undefined && isSaid) controls.push(defect(half[0], id, mutate(id, half[1])));
+    }
+  if (task.id === 'VPP-BE-001')
+    for (const [name, [at, mutation]] of Object.entries(BAD_SERVERS))
+      controls.push(defect(name, at, mutate(name, mutation)));
+  if (task.id === 'VPP-FE-001')
+    for (const [name, [at, mutation]] of Object.entries(BAD_PAGES))
+      controls.push(defect(name, `page:${at}`, mutate(name, mutation)));
+  if (task.suite === 'frontend')
+    for (const [id, screen] of app.screens)
+      if (screen.type === 'refuse')
+        controls.push(defect(`claims-success-${id}`, `page:${id}`, mutate(id, falseClaim)));
   if (task.suite === 'frontend')
     // Pretty, and does nothing at all.
     controls.push(
@@ -577,6 +622,35 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
             }),
           ]
         : []),
+      ...(app.screens.length > 0
+        ? [
+            defect(
+              'lost-its-page',
+              `page:${app.screens[0]![0]}`,
+              without('index.html', 'page.js', 'page.css'),
+            ),
+          ]
+        : []),
+      ...(task.id === 'VPP-DEL-001'
+        ? [
+            defect('ignores-its-folder', 'folder', mutate('folder', ownFolder)),
+            // The lockfile npm 6 wrote has its packages in another place.
+            defect('old-lockfile-from-elsewhere', 'install', {
+              ...manifestWith((manifest) => (manifest.dependencies = { ms: '2.1.3' })),
+              'package-lock.json':
+                '{"name":"app","lockfileVersion":1,"dependencies":{"ms":{"version":"2.1.3","resolved":"https://example.com/ms-2.1.3.tgz"}}}',
+            }),
+          ]
+        : []),
+      ...(app.demands.includes('seed')
+        ? [
+            defect('ignores-its-folder-and-seeds-nothing', 'seed', {
+              ...mutate('folder', ownFolder),
+              'seed.mjs': "console.log('Example data was added.');\n",
+            }),
+            defect('hangs-when-seeded', 'seed', mutate('seed', hangsWhenSeeded)),
+          ]
+        : []),
       ...(app.powerCut ? [defect('saves-late', 'durable', mutate('durable', lateSave))] : []),
       ...(Object.keys(override).includes('title')
         ? [
@@ -638,6 +712,31 @@ const records = entities.map(({ plural, fields }) => ({
 }));
 mkdirSync(process.env.DATA_DIR, { recursive: true });
 writeFileSync(process.env.DATA_DIR + '/records.json', JSON.stringify(records));
+`;
+
+/** Adds the examples through the third app's own rules. */
+const THIRD_SEED = `import { openDesk, things } from './server/main.mjs';
+
+const desk = openDesk();
+const made = {};
+const example = {
+  text: () => 'Example',
+  number: ({ min, above }) => Math.max(1, min ?? 1, (above ?? 0) + 1).toFixed(2),
+  integer: ({ min }) => Math.max(1, min ?? 1),
+  choice: ({ values }) => values[0],
+  date: (_field, nth) => \`2041-03-0\${4 + nth}\`,
+  moment: (_field, nth) => \`2041-03-04T\${10 + nth}:00\`,
+  link: ({ to }) => made[to],
+};
+for (const thing of things) {
+  const row = {};
+  thing.fields
+    .filter((field) => field.default === undefined)
+    .forEach((field, nth) => {
+      row[field.name] = example[field.type](field, nth);
+    });
+  made[thing.plural] = desk.add(thing, row, 'examples').id;
+}
 `;
 
 export const controlsOf = (task: Task, family: Family): Control[] => {

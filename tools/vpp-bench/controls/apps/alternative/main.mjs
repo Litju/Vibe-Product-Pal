@@ -2,6 +2,7 @@
  * The same products built another way, to show that an oracle does not ask for one design:
  * pages made on the server with plain forms, records in a JSON file, text ids, bare lists,
  * PUT for changes, 200 instead of 201, 400 instead of 422, and other names for everything.
+ * Its lists are told apart by what follows the question mark, and start and end share one day.
  */
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -261,13 +262,18 @@ const periods = {
 const home = () =>
   layout(
     spec.title,
-    `<h1>${safe(spec.title)}</h1><ul>${spec.entities.map((kind) => `<li><a href="/show/${kind.plural}">See ${safe(heading(kind))}</a></li>`).join('')}</ul>`,
+    `<h1>${safe(spec.title)}</h1><ul>${spec.entities.map((kind) => `<li><a href="/?view=${kind.plural}">See ${safe(heading(kind))}</a></li>`).join('')}</ul>`,
   );
 
 const formPage = (who, kind, message = '', typed = {}) => {
   const fields = kind.fields.filter((field) => field.default === undefined);
+  const [first, second] = fields.filter(({ type }) => type === 'moment');
   const inputs = fields.map((field) => {
     const old = typed[field.name];
+    if (second && field === first)
+      return `<label>Day<input type="date" name="day" value="${safe(typed.day)}"></label><label>From<input type="time" name="${field.name}" value="${safe(old)}"></label>`;
+    if (second && field === second)
+      return `<label>Until<input type="time" name="${field.name}" value="${safe(old)}"></label>`;
     if (field.type === 'choice' || field.type === 'link') {
       const options =
         field.type === 'choice'
@@ -283,7 +289,7 @@ const formPage = (who, kind, message = '', typed = {}) => {
   return layout(
     `New ${kind.name}`,
     `<h1>New ${safe(kind.name.replace(/[-_]/gu, ' '))}</h1>${message ? `<p class="note">Not saved: ${safe(message)}.</p>` : ''}
-<form method="post" action="/new/${kind.plural}">${inputs.join('')}<button>Add it</button></form><p><a href="/show/${kind.plural}">Back to the list</a></p>`,
+<form method="post" action="/new/${kind.plural}">${inputs.join('')}<button>Add it</button></form><p><a href="/?view=${kind.plural}">Back to the list</a></p>`,
   );
 };
 
@@ -313,16 +319,18 @@ const listPage = (who, kind, query) => {
     );
   }
   if (filters.length > 0)
-    parts.push(`<form method="get">${filters.join('')}<button>Show</button></form>`);
+    parts.push(
+      `<form method="get"><input type="hidden" name="view" value="${kind.plural}">${filters.join('')}<button>Show</button></form>`,
+    );
   if (kind.period) {
     const chosen = query.get('period') ?? 'all';
     parts.push(
-      `<nav aria-label="Period">${Object.entries(periods)
+      `<ul>${Object.entries(periods)
         .map(
           ([key, [label]]) =>
-            `<a href="?period=${key}"${key === chosen ? ' aria-current="true"' : ''}>${label}</a>`,
+            `<li><a href="/?view=${kind.plural}&amp;period=${key}"${key === chosen ? ' aria-current="true"' : ''}>${label}</a></li>`,
         )
-        .join(' | ')}</nav>`,
+        .join('')}</ul>`,
     );
     rows = rows.filter(({ data }) => periods[chosen][1](time(data[kind.period.field])));
   }
@@ -330,19 +338,19 @@ const listPage = (who, kind, query) => {
     if (figure.by === undefined) continue;
     const groups = Object.groupBy(rows, ({ data }) => data[figure.by]);
     parts.push(
-      `<h2>${safe(figure.label)}</h2><dl>${Object.entries(groups)
-        .map(
-          ([name, own]) =>
-            `<dt>${safe(name)}</dt><dd>${figure.sum ? own.reduce((all, { data }) => all + data[figure.sum], 0) : own.length}</dd>`,
-        )
-        .join('')}</dl>`,
+      `<h2>${safe(figure.label)}</h2>${Object.entries(groups)
+        .map(([name, own]) => {
+          const sum = own.reduce((all, { data }) => all + data[figure.sum], 0);
+          return `<p>${safe(name)}: ${own.length} in the list${figure.sum ? `, ${sum.toFixed(2)} in total` : ''}</p>`;
+        })
+        .join('')}`,
     );
   }
   const line = ({ id, data }) => {
     const title =
       kind.titleField === 'id'
         ? ''
-        : `<strong>${kind.detail ? `<a href="/one/${kind.plural}/${id}">${safe(data[kind.titleField])}</a>` : safe(data[kind.titleField])}</strong> `;
+        : `<strong>${kind.detail ? `<a href="/?view=${kind.plural}&amp;one=${id}">${safe(data[kind.titleField])}</a>` : safe(data[kind.titleField])}</strong> `;
     const rest = kind.fields
       .filter((field) => field.name !== kind.titleField)
       .map((field) => `${safe(field.label)}: ${safe(text(who, field, data[field.name]))}`);
@@ -401,6 +409,7 @@ const bodyOf = async (request) => {
 };
 const typedValues = (kind, form) => {
   const out = {};
+  const day = form.get('day');
   for (const field of kind.fields) {
     const raw = form.get(field.name);
     if (raw === null || raw === '') continue;
@@ -408,7 +417,7 @@ const typedValues = (kind, form) => {
       field.type === 'number' || field.type === 'integer'
         ? Number(raw)
         : field.type === 'moment'
-          ? new Date(`${raw}Z`).toISOString()
+          ? new Date(`${day === null ? raw : `${day}T${raw}`}Z`).toISOString()
           : raw;
   }
   return out;
@@ -434,7 +443,14 @@ http
         if (request.method !== 'GET' && readers.includes(request.headers[role]))
           fail(403, 'Read only');
       }
-      if (url.pathname === '/') return html(home());
+      if (url.pathname === '/') {
+        const [view, one] = ['view', 'one'].map((name) => url.searchParams.get(name));
+        if (view === null) return html(home());
+        const shown = kindOf(view) ?? fail(404, 'Not found');
+        return html(
+          one === null ? listPage(who, shown, url.searchParams) : onePage(who, shown, one),
+        );
+      }
       const kind = kindOf(plural) ?? fail(404, 'Not found');
       if (area === 'v1') {
         let sent;
@@ -457,9 +473,6 @@ http
           return json(200, { deleted: true });
         }
       }
-      if (area === 'show' && request.method === 'GET')
-        return html(listPage(who, kind, url.searchParams));
-      if (area === 'one' && request.method === 'GET') return html(onePage(who, kind, id));
       if (area === 'new' && request.method === 'GET') return html(formPage(who, kind));
       if (area === 'new' && request.method === 'POST') {
         const form = new URLSearchParams(await bodyOf(request));
@@ -471,14 +484,14 @@ http
             error.code ?? 500,
           );
         }
-        return go(`/show/${plural}`);
+        return go(`/?view=${plural}`);
       }
       if (area === 'move' && request.method === 'POST') {
         const flow = kind.rules.find((rule) => rule.kind === 'flow');
         actions.edit(who, kind, id, {
           [flow.field]: new URLSearchParams(await bodyOf(request)).get('to'),
         });
-        return go(`/show/${plural}`);
+        return go(`/?view=${plural}`);
       }
       return fail(405, 'Not possible');
     } catch (error) {
