@@ -48,6 +48,23 @@ export const APP_BROWSER_KEYS = [
 ] as const;
 export type AppBrowserKey = (typeof APP_BROWSER_KEYS)[number];
 
+/** Roles of elements a value is entered into: what the label of a field can point at. */
+export const APP_FIELD_ROLES: ReadonlySet<string> = new Set([
+  'checkbox',
+  'colorwell',
+  'combobox',
+  'date',
+  'datetime',
+  'inputtime',
+  'listbox',
+  'radio',
+  'searchbox',
+  'slider',
+  'spinbutton',
+  'switch',
+  'textbox',
+]);
+
 /** An element as a person would name it: its role and accessible name, or a field's label. */
 export type AppElementTarget =
   | { readonly role: string; readonly name: string; readonly nth?: number }
@@ -64,6 +81,8 @@ export interface AppBrowserStepResult {
   readonly action: AppBrowserStep['action'];
   readonly ok: boolean;
   readonly detail: string;
+  /** Requests to the app during this step that ask it to change something, and its answers. */
+  readonly sent?: readonly string[];
 }
 
 /** Written by the app, so none of it may be read as an instruction. */

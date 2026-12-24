@@ -52,6 +52,14 @@ const KEYS: Readonly<
 /** A frame at most this large stays lossless; small text then reads best. */
 const LOSSLESS_BYTES = 250_000;
 const QUIET_MS = 300;
+/** Methods that only read. Anything else asks the app to change something. */
+const READING = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+interface SentRequest {
+  readonly id: string;
+  readonly name: string;
+  answer: string;
+}
 
 /** One bounded, printable line of something the app wrote. */
 const line = (value: unknown): string =>
@@ -82,6 +90,8 @@ class Visit {
   private readonly refusedRequests = new Set<string>();
   private readonly dialogs = new Set<string>();
   private readonly pending = new Map<string, string>();
+  /** What was sent since each step began. Each step has its own limit, so none hides another's. */
+  private readonly sent: SentRequest[][] = [];
   private lastActivity = Date.now();
   private frame = '';
   private loads = 0;
@@ -102,6 +112,7 @@ class Visit {
     if (problem !== null) throw new Error(problem);
     const steps: AppBrowserStepResult[] = [];
     for (const step of this.input.steps) {
+      this.sent.push([]);
       const result = await this.perform(step);
       steps.push(result);
       if (!result.ok) break;
@@ -162,8 +173,17 @@ class Visit {
         const request = params.request as { readonly url: string; readonly method: string };
         this.lastActivity = Date.now();
         // A stream stays open for as long as the page does, so it is never waited for.
+        const name = `${request.method} ${this.pathOf(request.url)}`;
         if (text('type') !== 'EventSource' && this.isInside(request.url))
-          this.pending.set(text('requestId'), `${request.method} ${this.pathOf(request.url)}`);
+          this.pending.set(text('requestId'), name);
+        const sent = this.sent.at(-1);
+        if (
+          !READING.has(request.method) &&
+          this.isInside(request.url) &&
+          sent !== undefined &&
+          sent.length < APP_BROWSER_LIMITS.maxListEntries
+        )
+          sent.push({ id: text('requestId'), name, answer: 'was not answered' });
         break;
       }
       case 'Network.responseReceived': {
@@ -172,6 +192,7 @@ class Visit {
           readonly url: string;
         };
         if (text('type') === 'Document' && text('frameId') === this.frame) this.httpStatus = status;
+        this.answered(text('requestId'), `answered ${status}`);
         // Browsers ask for this icon by themselves; an app without one is not broken.
         if (status >= 400 && this.pathOf(url) !== '/favicon.ico')
           add(
@@ -185,8 +206,10 @@ class Visit {
         const name = this.pending.get(text('requestId'));
         this.pending.delete(text('requestId'));
         this.lastActivity = Date.now();
-        if (method === 'Network.loadingFailed' && name !== undefined && params.canceled !== true)
+        if (method === 'Network.loadingFailed' && name !== undefined && params.canceled !== true) {
           add(this.failedRequests, `${name} failed: ${text('errorText')}`);
+          this.answered(text('requestId'), `failed: ${text('errorText')}`);
+        }
         break;
       }
       case 'Runtime.exceptionThrown': {
@@ -228,6 +251,11 @@ class Visit {
       default:
         break;
     }
+  }
+
+  private answered(id: string, answer: string): void {
+    const request = this.sent.flat().find((sent) => sent.id === id);
+    if (request !== undefined) request.answer = answer;
   }
 
   private isInside(url: string): boolean {
@@ -438,7 +466,10 @@ class Visit {
     const accessibility = await this.accessibility();
     const blank = single ? this.explainBlank(facts) : undefined;
     return {
-      steps,
+      steps: steps.map((step, index) => {
+        const sent = (this.sent[index] ?? []).map(({ name, answer }) => line(`${name} ${answer}`));
+        return sent.length === 0 ? step : { ...step, sent };
+      }),
       page: {
         path: line(this.pathOf(this.address) || '/'),
         title: line(facts.title),

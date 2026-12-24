@@ -1,4 +1,8 @@
-import { APP_BROWSER_LIMITS, type AppElementTarget } from '@vibeproductpal/application';
+import {
+  APP_BROWSER_LIMITS,
+  APP_FIELD_ROLES,
+  type AppElementTarget,
+} from '@vibeproductpal/application';
 
 /** The parts of Chromium's accessibility tree that are read. */
 export interface AccessibilityNode {
@@ -35,22 +39,6 @@ const STATES = new Set([
   'readonly',
   'required',
   'selected',
-]);
-/** What a field's label can point at. */
-const FIELDS = new Set([
-  'checkbox',
-  'colorwell',
-  'combobox',
-  'date',
-  'datetime',
-  'inputtime',
-  'listbox',
-  'radio',
-  'searchbox',
-  'slider',
-  'spinbutton',
-  'switch',
-  'textbox',
 ]);
 
 const statesOf = (node: AccessibilityNode): string => {
@@ -120,7 +108,7 @@ export const elementFor = (
     (node) =>
       !node.ignored &&
       node.backendDOMNodeId !== undefined &&
-      (wantedRole === null ? FIELDS.has(roleOf(node)) : roleOf(node) === wantedRole),
+      (wantedRole === null ? APP_FIELD_ROLES.has(roleOf(node)) : roleOf(node) === wantedRole),
   );
   const same = candidates.filter((node) => nameOf(node) === wanted);
   const found =

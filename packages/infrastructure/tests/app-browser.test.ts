@@ -157,6 +157,38 @@ describe.runIf(installed)('a visit to a running app', { timeout: 90_000 }, () =>
     expect(report.page.outline.match(/Ada\|2026-12-23\|2\|true/gu)).toHaveLength(2);
   });
 
+  it('says what each step sent, and shows the calendar of a date as part of the field', async () => {
+    const origin = await serve((request, response) => {
+      if (request.url === '/api/loans')
+        response.writeHead(request.method === 'POST' ? 201 : 200).end();
+      else
+        response.setHeader('content-type', 'text/html').end(
+          page(`<form aria-label="New loan"><label>Day <input type="date"></label>
+            <button>Save</button></form><button onclick="fetch('/api/loans')">Read</button><script>
+            document.forms[0].addEventListener('submit', (event) => { event.preventDefault();
+              void fetch('/api/loans', { method: 'POST', body: '{}' }); });</script>`),
+        );
+    });
+    const report = await visit(origin, {
+      steps: steps([
+        { action: 'fill', label: 'Day', value: '2026-12-23' },
+        { action: 'click', role: 'button', name: 'Read' },
+        { action: 'click', role: 'button', name: 'Save' },
+      ]),
+      screenshot: false,
+    });
+    expect(report.steps.map(({ sent }) => sent)).toEqual([
+      undefined,
+      undefined,
+      ['POST /api/loans answered 201'],
+    ]);
+    // The evaluator relies on this shape to tell such a button from the one that sends a form.
+    expect(report.page.outline).toMatch(
+      /\n {2}date "Day".*\n(?: {4,}.*\n)* {4}button "Show date picker/u,
+    );
+    expect(report.page.outline).toMatch(/\n {2}button "Save"/u);
+  });
+
   it('says what is in the way, and what there is instead', async () => {
     const origin = await serve((_request, response) =>
       response.setHeader('content-type', 'text/html').end(

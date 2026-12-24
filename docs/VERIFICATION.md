@@ -25,7 +25,9 @@ The first check is the app's claim about itself. Only the second one proves a re
 **Run checks** on a full-stack app ends with the step `requirements`. It starts a second copy of the
 app with an empty database, observes it over HTTP from outside, restarts it, and, where the
 computer has a browser, opens each planned screen, follows a link to it, and fills in and sends each
-planned form. What a form saved is read back over HTTP and not from the page. The result is
+planned form. What a form saved is read back over HTTP and not from the page. A form is failed only
+for what the app was seen to do. When the rows cannot be read back, the browser gives up, or a form
+has several buttons and the one that was used sent nothing, it is not observed. The result is
 `AcceptanceEvidence` (`packages/domain/src/verification.ts`), bound to the source fingerprint, the
 plan fingerprint and a finished run. Evidence for anything else proves nothing.
 

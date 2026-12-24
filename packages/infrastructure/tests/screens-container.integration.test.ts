@@ -102,7 +102,7 @@ describe.skipIf(process.env.VPP_CONTAINER_TESTS !== '1')(
         canonicalRevision: 1,
         workspaceFingerprint: workspaceFingerprintFor(files),
       };
-      const projectId = `screens-${name}`;
+      const projectId = `screens-${name}-${randomUUID().slice(0, 8)}`;
       const sandbox = await port.ensurePrototypeSession({ projectId, sessionId: randomUUID() });
       opened.push(sandbox);
       await port.syncCanonicalWorkspace({ sandbox, projectId, ...binding, files });
@@ -139,6 +139,30 @@ describe.skipIf(process.env.VPP_CONTAINER_TESTS !== '1')(
       expect(changed).toBe(1);
       expect(seen.map(({ predicateId, status }) => `${predicateId} ${status}`)).toEqual([
         'ui-form-submit:room.create failed',
+      ]);
+    });
+
+    it('sees a form that ends in a date and loses or changes what was typed', async () => {
+      const save = 'await api.assignments.create(input);';
+      const planted = (instead: string) => (path: string, content: string) =>
+        path === 'src/entities/assignments.tsx' ? content.replace(save, instead) : content;
+      const [lost, changed] = await Promise.all([
+        observe('moveplan', planted('void input;')),
+        observe('moveplan', planted('await api.assignments.create({ ...input, sets: 1 });')),
+      ]);
+      expect(lost).toMatchObject([
+        {
+          predicateId: 'ui-form-submit:assignment.create',
+          status: 'failed',
+          detail: expect.stringContaining('"Save" on /assignments sent nothing'),
+        },
+      ]);
+      expect(changed).toMatchObject([
+        {
+          predicateId: 'ui-form-submit:assignment.create',
+          status: 'failed',
+          detail: expect.stringContaining('did not save what was entered in Sets'),
+        },
       ]);
     });
   },

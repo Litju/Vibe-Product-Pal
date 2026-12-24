@@ -4,6 +4,7 @@ import type {
   PredicateObservation,
 } from '@vibeproductpal/domain';
 import {
+  APP_FIELD_ROLES,
   APP_VIEWPORTS,
   type AppBrowserStep,
   type AppPageReport,
@@ -52,17 +53,31 @@ const ANNOUNCED = /^\s*(?:alert|status|text)\b/u;
 const LINES = /\n/u;
 const SAVE_WITHIN_MS = 15_000;
 /** Buttons next to a form that do not send it. */
-const NOT_SENDING = /cancel|reset|clear|close|back|delete|remove/iu;
+const NOT_SENDING = /^(?:cancel|reset|clear|close|(?:go )?back|delete|discard|remove)\b/iu;
 
 type Steps = readonly AppBrowserStep[];
+interface FormSteps {
+  readonly steps: Steps;
+  /** The button that was taken for the one that sends the form. */
+  readonly button: string;
+  /** False when the form has other buttons that could be the one. */
+  readonly certain: boolean;
+}
 
 /** The steps with which a person fills in and sends the form that has all these fields. */
-const stepsForForm = (outline: string, entries: readonly FormEntry[]): Steps | null => {
+const stepsForForm = (outline: string, entries: readonly FormEntry[]): FormSteps | null => {
   const elements = outline.split('\n').flatMap((line) => {
     const found = ELEMENT.exec(line);
     return found === null
       ? []
       : [{ depth: found[1]!.length, role: found[2]!, name: found[3] ?? '' }];
+  });
+  // A field can hold elements of its own: a date field has a button that opens its calendar.
+  const partOfField = new Set<number>();
+  elements.forEach(({ role, depth }, at) => {
+    if (!APP_FIELD_ROLES.has(role)) return;
+    for (let inside = at + 1; (elements[inside]?.depth ?? 0) > depth; inside += 1)
+      partOfField.add(inside);
   });
   /** Which one of several elements with the same name it is, counted over the whole page. */
   const nth = (at: number, same: (element: (typeof elements)[number]) => boolean) =>
@@ -83,6 +98,7 @@ const stepsForForm = (outline: string, entries: readonly FormEntry[]): Steps | n
           index >= start &&
           index < end &&
           CONTROLS.has(role) &&
+          !partOfField.has(index) &&
           plainLabel(name).toLowerCase() === label.toLowerCase(),
       );
       if (at < 0) {
@@ -93,29 +109,40 @@ const stepsForForm = (outline: string, entries: readonly FormEntry[]): Steps | n
       const { name } = elements[at]!;
       const target = {
         label: name,
-        nth: nth(at, (element) => CONTROLS.has(element.role) && element.name === name),
+        nth: nth(at, (element) => APP_FIELD_ROLES.has(element.role) && element.name === name),
       };
       steps.push(
         choose ? { action: 'select', target, option: value } : { action: 'fill', target, value },
       );
     }
-    const button = elements.findIndex(
-      ({ role, name }, index) =>
-        index > last && index < end && role === 'button' && name !== '' && !NOT_SENDING.test(name),
+    const buttons = elements.flatMap(({ role, name }, index) =>
+      index >= start &&
+      index < end &&
+      role === 'button' &&
+      name !== '' &&
+      !partOfField.has(index) &&
+      !NOT_SENDING.test(name)
+        ? [index]
+        : [],
     );
-    if (!complete || steps.length === 0 || button < 0) continue;
+    const button = buttons.find((index) => index > last);
+    if (!complete || steps.length === 0 || button === undefined) continue;
     const { name } = elements[button]!;
-    return [
-      ...steps,
-      {
-        action: 'click',
-        target: {
-          role: 'button',
-          name,
-          nth: nth(button, (element) => element.role === 'button' && element.name === name),
+    return {
+      button: name,
+      certain: buttons.length === 1,
+      steps: [
+        ...steps,
+        {
+          action: 'click',
+          target: {
+            role: 'button',
+            name,
+            nth: nth(button, (element) => element.role === 'button' && element.name === name),
+          },
         },
-      },
-    ];
+      ],
+    };
   }
   return null;
 };
@@ -124,7 +151,8 @@ const stepsForForm = (outline: string, entries: readonly FormEntry[]): Steps | n
  * Looks at every planned screen at its own address, follows a link to it, and fills in the forms. The page is read
  * by the host's browser; what the app says about itself is only compared, never believed.
  * A link under another name than the screen's is not a failure, only something not observed.
- * What a form saved is read back over HTTP, not from the page.
+ * What a form saved is read back over HTTP, not from the page. A form fails only for what the app was
+ * seen to do: when the rows cannot be read, or the wrong button may have been used, it is not observed.
  */
 export const observeScreens = async (input: {
   readonly spec: ImplementationSpecV1;
@@ -238,8 +266,8 @@ export const observeScreens = async (input: {
       const values = await entries.entriesFor(entity);
       // A form may be on any screen: the plan says it exists, not where.
       const found = [...outlines].flatMap(([outline, route]) => {
-        const steps = stepsForForm(outline, values);
-        return steps === null ? [] : [{ route, steps }];
+        const form = stepsForForm(outline, values);
+        return form === null ? [] : [{ route, ...form }];
       })[0];
       if (found === undefined)
         return unseen(
@@ -251,24 +279,37 @@ export const observeScreens = async (input: {
       const { steps, page } = await visit(found.route, found.steps);
       const stopped = steps.find(({ ok }) => !ok);
       if (stopped !== undefined) return unseen(`The form was not filled in: ${stopped.detail}`);
-      const newRows = async () =>
-        (await entries.rows(entity))?.filter(({ id }) => !known.has(id)) ?? [];
+      /** Null when the rows could not be read, which says nothing about what was saved. */
+      const newRows = async () => {
+        const rows = await entries.rows(entity).catch(() => null);
+        return rows?.filter(({ id }) => !known.has(id)) ?? null;
+      };
       // A busy computer answers late. The app may still be saving when the visit has ended.
       const until = Date.now() + saveWithinMs;
       let added = await newRows();
-      while (added.length === 0 && Date.now() < until) {
+      while ((added === null || added.length === 0) && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, 250));
         added = await newRows();
       }
+      if (added === null)
+        return unseen(
+          `The rows of ${entity.label} could not be read back, so what the form saved is not known.`,
+        );
+      const sent = steps.at(-1)?.sent ?? [];
+      const pressed = `"${found.button}"`;
+      if (added.length === 0 && sent.length === 0 && !found.certain)
+        return unseen(
+          `${pressed} on ${found.route} sent nothing. The form has other buttons, so it may not be the one that saves.`,
+        );
       const said = page.outline
         .split(LINES)
         .filter((line) => ANNOUNCED.test(line))
         .map((line) => line.trim());
-      const why = [...page.failedRequests.slice(0, 1), ...said.slice(0, 3)].join('; ');
+      const why = [...sent.slice(0, 2), ...said.slice(0, 3)].join('; ');
       if (added.length !== 1)
         return {
           status: 'failed',
-          detail: `The form on ${found.route} was sent and ${added.length === 0 ? 'nothing was' : `${added.length} rows were`} saved.${why === '' ? '' : ` The page says: ${why}`}`,
+          detail: `${sent.length === 0 ? `${pressed} on ${found.route} sent nothing` : `The form on ${found.route} was sent`} and ${added.length === 0 ? 'nothing was' : `${added.length} rows were`} saved.${why === '' ? '' : ` Seen: ${why}`}`,
         };
       const used = new Set(
         found.steps.flatMap((step) =>
