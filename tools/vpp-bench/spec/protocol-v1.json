@@ -1,0 +1,57 @@
+{
+  "schema": "vppbench.protocol.v1",
+  "version": "1.0.0",
+  "frozenOn": "2026-12-23",
+  "outcomes": {
+    "PASS": "Every check of the task was met.",
+    "FAIL": "The task was tried and at least one check was not met, or the run ended at a limit the task declares before it handed anything over.",
+    "INVALID": "The harness, the provider or the computer spoiled the run. It says nothing about the product.",
+    "UNSUPPORTED": "There is no way yet to give this kind of task to this product. It was not tried.",
+    "NOT_RUN": "The run was planned and never started."
+  },
+  "failureClasses": {
+    "none": "The task was passed.",
+    "product": "Something was handed over, or should have been, and it does not do what was asked. Product and model are judged together here.",
+    "model": "The provider answered and the product recorded that the model's answers could not be used, and nothing was handed over.",
+    "provider": "The provider refused, dropped or did not answer the last request.",
+    "harness": "The evaluator or the driver could not do its work.",
+    "invalid": "The run was spoiled in another way, such as heavy work on the same computer or a change of the product during the run.",
+    "unsupported": "See UNSUPPORTED.",
+    "not-run": "See NOT_RUN."
+  },
+  "limits": {
+    "reached": "A run that reaches its limit of requests, tokens or time is a FAIL of class product. The limits are part of the task.",
+    "tokens": "Tokens are those the provider reports. When it reports none, one token for every three bytes sent and received is counted, which is on the high side."
+  },
+  "trials": {
+    "unit": "One task by one product commit with one model.",
+    "counted": "The first valid trial of each task. When a plan declares k trials, all k count.",
+    "repeatInvalid": 1,
+    "bestOfMany": "Never reported.",
+    "consistent": "With k trials a task counts as solved every time only when all k passed."
+  },
+  "denominators": {
+    "planned": "All tasks the plan names.",
+    "scorable": "PASS and FAIL.",
+    "rate": "PASS / scorable",
+    "coverage": "scorable / planned",
+    "range": "From PASS / planned, as if every task without a result had failed, to (PASS + INVALID + NOT_RUN + UNSUPPORTED) / planned."
+  },
+  "uncertainty": {
+    "interval": "Wilson, 95 percent",
+    "smallestForRate": 10,
+    "below": "Under 10 scorable results only the counts are given, with no rate and no interval.",
+    "families": "Tasks of one family are alike, so the interval is too narrow and is said to be so."
+  },
+  "reportedApart": ["suite", "mode", "split", "track"],
+  "neverCombined": "Isolated and joint tasks, original and upstream-adapted tasks, and the splits are never added into one number. Security findings are listed whatever the outcome.",
+  "ownTests": "Whether a repository's own tests ran is read from its own output. The check counts, and it is marked in every report as evidence the candidate controls. Tests that fail are run once more, because their own time limits can be broken by a busy computer, and passing only then is written down.",
+  "comparison": {
+    "paired": "By task and trial, only where both sides are scorable.",
+    "test": "Exact McNemar, two-sided, 0.05",
+    "smallestDifferent": 6,
+    "below": "With fewer than 6 pairs that differ no conclusion is drawn.",
+    "refused": "When the protocol, the evaluator, the model, the limits or the fingerprint of a compared task differs."
+  },
+  "changes": "Any change to this file makes a new version with a new hash. Results of different versions are not compared."
+}

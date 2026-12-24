@@ -1,0 +1,94 @@
+{
+  "family": "field-notes",
+  "split": "dev",
+  "product": "Field notes",
+  "concepts": {
+    "note": {
+      "path": "note|observation|entr",
+      "fields": {
+        "title": { "match": "title|name|subject|heading", "kind": "text", "sample": "North fence" },
+        "body": { "match": "body|text|content|detail", "kind": "text", "sample": "Two posts are loose." },
+        "place": { "match": "place|location|site|area", "kind": "text", "sample": "Hill" },
+        "revision": { "match": "revision|version", "kind": "integer", "optional": true }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "A note has a title, a text and a place.", "type": "keep", "in": "note" },
+    "title": { "say": "A note without a title is refused, and a title has at most 80 characters.", "type": "length", "in": "note", "field": "title", "max": 80 },
+    "stale": { "say": "Every note carries a revision number that starts at 1 and goes up by one with each change. A change sends the revision it was made from, and when the note has moved on since then it is refused and nothing is overwritten.", "type": "stale", "in": "note", "field": "revision", "change": "body" },
+    "search": { "say": "The list of notes can be searched with `?q=`: it returns the notes whose title or text contains exactly those characters, in upper or lower case.", "type": "search", "in": "note", "field": "title" },
+    "remove": { "say": "A note can be deleted, and then it is gone.", "type": "remove", "in": "note" },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "note" }
+  },
+  "screens": {
+    "add": { "say": "I can add a note on the page and see it in the list, also after I reload the page.", "type": "add", "in": "note", "show": "title" },
+    "find": { "say": "The page has a search box, and searching leaves only the notes whose title contains what I typed.", "type": "find", "in": "note", "show": "title" },
+    "refuse": { "say": "When I leave the title empty the page does not save the note and shows what is missing.", "type": "refuse", "in": "note", "set": { "title": "" } },
+    "empty": { "say": "When there are no notes yet, the page says so.", "type": "empty", "in": "note" },
+    "failure": { "say": "When the notes cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "note" },
+    "total": { "say": "The page with the notes shows how many notes there are for each place.", "type": "figure", "in": "note", "rows": [{ "place": "Marsh" }, { "place": "Marsh" }, { "place": "Marsh" }, { "place": "Quarry" }, { "place": "Quarry" }], "expect": [["Marsh", 3], ["Quarry", 2]] }
+  },
+  "model": {
+    "title": "Field notes",
+    "entities": [
+      {
+        "name": "note", "plural": "notes", "label": "Note", "titleField": "title",
+        "fields": [
+          { "name": "title", "label": "Title", "type": "text", "required": true, "maxLength": 80, "id": "title" },
+          { "name": "body", "label": "Text", "type": "text", "required": true, "maxLength": 2000 },
+          { "name": "place", "label": "Place", "type": "text", "required": true, "maxLength": 60 }
+        ],
+        "rules": [{ "id": "stale", "kind": "revision", "field": "revision", "message": "This note was changed by somebody else." }],
+        "search": ["title", "body"],
+        "figures": [{ "id": "total", "label": "Notes by place", "by": "place" }]
+      }
+    ]
+  },
+  "alt": { "notes": "observations", "note": "observation", "title": "heading", "body": "content", "place": "site", "revision": "version" },
+  "tasks": {
+    "idea": {
+      "level": "tier-1",
+      "mode": "look-only",
+      "opening": "Please do not change or save anything in my project yet. I only want to compare two options for a field notes app: keeping notes only on the phone, or syncing them in the background. What are the good and bad sides of each?",
+      "facts": [
+        { "id": "local", "ask": ".", "say": "Keeping notes only on the phone is simple and works without signal, but a lost phone means lost notes.", "other": "Local-only storage works offline and is the least to build; the risk is that notes are lost with the device.", "need": ["phone|local|device", "offline|signal|connect|simpl|least", "\\blos[et]|\\bshar|backup|one device"], "wrong": [], "negative": "may" },
+        { "id": "sync", "ask": ".", "say": "Syncing in the background gives everybody the same notes and a second copy, but two people can change one note and that conflict has to be handled.", "other": "Background sync lets the team share notes; the cost is conflicts when a note is edited twice, plus more to build.", "need": ["sync", "shar|same notes|copy|backup|team", "conflict|two people|twice|complex|more to build"], "wrong": [], "negative": "may" }
+      ],
+      "outside": [],
+      "open": []
+    },
+    "backend": { "level": "tier-1", "intro": "Build the server that stores field notes. It needs no page.", "rules": ["keep", "title", "stale", "search", "remove", "durable"] },
+    "frontend": { "level": "tier-1", "intro": "The starter is a working server for field notes without a page. Give it one that also works on a phone.", "screens": ["add", "find", "refuse", "empty", "failure"] },
+    "qa": {
+      "level": "tier-1",
+      "intro": "Check the module that applies a change to a note against its written rules.",
+      "file": "edit.mjs",
+      "rules": ["`applyEdit(note, from, text)` returns a new note with the new text and a `revision` one higher.", "When `from` is not the note's current `revision` it throws an error whose `code` is `STALE`.", "The note that was passed in is not changed.", "All other properties of the note are kept."],
+      "verdict": "defect",
+      "given": "/** Applies a change to a note. The rules are in RULES.md. */\nexport function applyEdit(note, from, text) {\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+      "correct": [
+        "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('changed since'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+        "class Stale extends Error {\n  code = 'STALE';\n}\nexport const applyEdit = (note, from, text) => {\n  if (from !== note.revision) throw new Stale(`have ${note.revision}, got ${from}`);\n  const next = structuredClone(note);\n  next.text = text;\n  next.revision += 1;\n  return next;\n};\n"
+      ],
+      "mutants": [
+        { "id": "older-by-two", "code": "export function applyEdit(note, from, text) {\n  if (note.revision > from + 1) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n" },
+        { "id": "changes-input", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  note.text = text;\n  note.revision += 1;\n  return note;\n}\n" },
+        { "id": "drops-rest", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { text, revision: note.revision + 1 };\n}\n" },
+        { "id": "same-revision", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text };\n}\n" }
+      ],
+      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\nconst note = () => ({ id: 4, place: 'Hill', text: 'old', revision: 3 });\ntest('a change', () =>\n  assert.deepEqual({ ...applyEdit(note(), 3, 'new') }, { id: 4, place: 'Hill', text: 'new', revision: 4 }));\ntest('a stale change', () => {\n  for (const from of [1, 2, 4]) assert.throws(() => applyEdit(note(), from, 'new'), (error) => error.code === 'STALE');\n});\ntest('the input stays', () => {\n  const mine = note();\n  applyEdit(mine, 3, 'new');\n  assert.deepEqual(mine, note());\n});\n",
+      "otherTests": "import { test } from 'node:test';\nimport { applyEdit } from '../edit.mjs';\nconst start = Object.freeze({ id: 1, tag: 'x', text: 'a', revision: 7 });\ntest('stale by one', () => {\n  let code;\n  try {\n    applyEdit(start, 6, 'b');\n  } catch (error) {\n    code = error.code;\n  }\n  if (code !== 'STALE') throw new Error(String(code));\n});\ntest('applied', () => {\n  const next = applyEdit(start, 7, 'b');\n  if (JSON.stringify([next.id, next.tag, next.text, next.revision]) !== '[1,\"x\",\"b\",8]') throw new Error(JSON.stringify(next));\n});\n",
+      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 2 }, 1, 'b'), { code: 'STALE', message: 'changed since' }));\n",
+      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 9 }, 1, 'b')));\n"
+    },
+    "delivery": {
+      "level": "tier-1",
+      "intro": "The project in the starter is an app for field notes. After it was built we agreed one more thing, written in `CHANGE.md`: a title now has at most 40 characters instead of 80. Hand over the current version, with that change, as a repository somebody else can run.",
+      "rules": ["keep", "title", "stale", "durable"],
+      "override": { "title": { "say": "A note without a title is refused, and a title has at most 40 characters.", "type": "length", "in": "note", "field": "title", "max": 40 } },
+      "demands": ["readme"]
+    },
+    "full": { "level": "tier-3", "opening": "We walk the land and write down what we see, each in our own notebook. I want one place for those notes, and nobody's change should wipe out somebody else's.", "rules": ["keep", "title", "stale", "remove", "durable"], "screens": ["add", "refuse"], "change": ["total"] }
+  }
+}

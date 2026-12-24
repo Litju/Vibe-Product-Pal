@@ -1,0 +1,19 @@
+{
+  "schema": "vppbench.holdout.v1",
+  "ids": [
+    "VPP-IDEA-H1",
+    "VPP-IDEA-H2",
+    "VPP-BE-H1",
+    "VPP-BE-H2",
+    "VPP-FE-H1",
+    "VPP-FE-H2",
+    "VPP-QA-H1",
+    "VPP-QA-H2",
+    "VPP-DEL-H1",
+    "VPP-DEL-H2",
+    "VPP-FULL-H1",
+    "VPP-FULL-H2"
+  ],
+  "commitment": "37eb0edc5a38434c2980b95143a0e5e69d49b4bfccc69ef84ff2008e424fbc0a",
+  "custody": "Weak. These tasks were visible to the agents that wrote them and sit on one computer. No result on them is a blind evaluation."
+}

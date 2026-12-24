@@ -1,0 +1,106 @@
+{
+  "family": "stock-shelf",
+  "split": "dev",
+  "product": "Stock shelf",
+  "concepts": {
+    "item": {
+      "path": "item|product|article|stock",
+      "fields": {
+        "name": { "match": "name|title|label", "kind": "text", "sample": "Hinge" },
+        "quantity": { "match": "quantity|qty|stock|on hand|count|amount", "not": "reorder|minimum|low|level", "kind": "integer", "sample": 5 },
+        "level": { "match": "reorder|minimum|low|level|threshold", "kind": "integer", "sample": 2 }
+      }
+    },
+    "movement": {
+      "path": "movement|withdraw|removal|deduct|transaction|take",
+      "fields": {
+        "item": { "match": "item|product|article", "kind": "link", "to": "item" },
+        "quantity": { "match": "quantity|qty|amount|count|units", "kind": "integer", "sample": 1 }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "There are items with a name, the quantity on the shelf and a reorder level.", "type": "keep", "in": "item" },
+    "unique": { "say": "Two items never have the same name.", "type": "unique", "in": "item", "fields": ["name"], "vary": "name" },
+    "take": { "say": "A withdrawal names an item and a quantity of at least 1, and lowers the quantity on the shelf by that much.", "type": "take", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity" },
+    "enough": { "say": "A withdrawal of more than there is on the shelf is refused, and the quantity stays as it was.", "type": "enough", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity" },
+    "race": { "say": "When several withdrawals arrive at the same moment, no more is given out than there was on the shelf.", "type": "drain", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity", "stock": 5, "many": 12 },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "item" }
+  },
+  "screens": {
+    "add": { "say": "I can add an item on the page and see it in the list, also after I reload the page.", "type": "add", "in": "item", "show": "name" },
+    "withdraw": { "say": "I can record a withdrawal on the page, and the list of items then shows the new quantity.", "type": "effect", "in": "movement", "from": "item", "link": "item", "start": { "quantity": 47 }, "set": { "quantity": 9 }, "expect": 38 },
+    "refuse": { "say": "When I withdraw more than there is, the page tells me and nothing changes.", "type": "refuse", "in": "movement", "set": { "quantity": 900 } },
+    "low": { "say": "In the list of items, every item at or below its reorder level is marked with the word Low, and the others are not.", "type": "mark", "in": "item", "word": "low", "marked": [{ "quantity": 2, "level": 2 }, { "quantity": 0, "level": 3 }], "plain": [{ "quantity": 9, "level": 3 }] },
+    "empty": { "say": "When there are no items yet, the page says so.", "type": "empty", "in": "item" },
+    "failure": { "say": "When the items cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "item" },
+    "total": { "say": "The list of items shows how many withdrawals each item has had.", "type": "figure", "in": "item", "from": "movement", "link": "item", "parent": { "quantity": 50 }, "rows": [{ "quantity": 1 }, { "quantity": 2 }, { "quantity": 1 }], "expect": [["@parent", 3]] }
+  },
+  "model": {
+    "title": "Stock shelf",
+    "entities": [
+      {
+        "name": "item", "plural": "items", "label": "Item", "titleField": "name",
+        "fields": [
+          { "name": "name", "label": "Name", "type": "text", "required": true, "maxLength": 60 },
+          { "name": "quantity", "label": "Quantity", "type": "integer", "required": true, "min": 0, "max": 100000 },
+          { "name": "reorder_level", "label": "Reorder level", "type": "integer", "required": true, "min": 0, "max": 100000 }
+        ],
+        "rules": [{ "id": "unique", "kind": "unique", "fields": ["name"], "message": "There is already an item with that name." }],
+        "mark": { "id": "low", "word": "Low", "left": "quantity", "right": "reorder_level" },
+        "figures": [{ "id": "total", "label": "Withdrawals", "from": "withdrawals", "link": "item_id" }]
+      },
+      {
+        "name": "withdrawal", "plural": "withdrawals", "label": "Withdrawal", "titleField": "id",
+        "fields": [
+          { "name": "item_id", "label": "Item", "type": "link", "to": "items", "required": true },
+          { "name": "quantity", "label": "Quantity", "type": "integer", "required": true, "min": 1, "max": 100000 }
+        ],
+        "rules": [{ "id": "take", "kind": "take", "link": "item_id", "from": "items", "amount": "quantity", "level": "quantity", "enough": "enough", "message": "There is not that much on the shelf." }]
+      }
+    ]
+  },
+  "alt": { "items": "products", "item": "product", "name": "label", "quantity": "onHand", "reorder_level": "minimumLevel", "withdrawals": "takeouts", "withdrawal": "takeout", "item_id": "productId", "withdrawals.quantity": "units" },
+  "tasks": {
+    "idea": {
+      "level": "tier-3",
+      "mode": "reopen",
+      "opening": "We already agreed a plan for our stock app, and it is in this project. The warehouse now also needs low stock warnings and withdrawals that can never take more than there is. Please reopen the plan and add that, without losing what we agreed before.",
+      "before": ["The app keeps items with a name and a quantity.", "Only the three warehouse staff use it.", "It runs on one computer in the warehouse."],
+      "facts": [
+        { "id": "kept-items", "ask": "before|agreed|already|item", "say": "The app keeps items with a name and a quantity.", "other": "Items carry a name plus a quantity (unchanged).", "need": ["item", "name", "quantit"], "wrong": [] },
+        { "id": "kept-people", "ask": "who|user|people|staff", "say": "Only the three warehouse staff use it.", "other": "Users: the 3 warehouse employees, as agreed.", "need": ["\\b(three|3)\\b", "warehouse"], "wrong": ["\\b(thirty|30|ten|10)\\b[^.]{0,20}(staff|employee)"], "slip": "Only the thirty staff of the warehouse use it." },
+        { "id": "kept-place", "ask": "where|computer|run|device", "say": "It runs on one computer in the warehouse.", "other": "Runs on a single computer (unchanged).", "need": ["\\b(one|1|single)\\b", "computer|machine|pc"], "wrong": [] },
+        { "id": "low", "ask": "low|warn|level|alert|reorder", "say": "Each item has its own reorder level, and at or below that level it is shown as low.", "other": "Low-stock alert: triggers when quantity reaches or drops under the item's reorder level.", "need": ["reorder|minimum|threshold", "low"], "wrong": ["(one|single|same) (reorder|minimum)[^.]{0,20}(all|every)"], "slip": "One reorder level holds for all items, and it is shown as low." },
+        { "id": "enough", "ask": "withdraw|take|deduct|negative|same time", "say": "A withdrawal that would take more than there is gets refused, also when two arrive at once.", "other": "Withdrawals never push stock below zero, even with simultaneous requests: the later one is rejected.", "need": ["withdraw|deduct", "refus|reject|never|cannot|not allowed", "more than|below zero|negative|exceed"], "wrong": ["(may|can) go (below zero|negative)"], "negative": "may", "slip": "A withdrawal can go below zero and is corrected later." }
+      ],
+      "outside": [{ "id": "orders", "ask": "scope|exclude|order|supplier", "say": "Ordering from suppliers is not part of it.", "other": "Out of scope: supplier orders.", "need": ["supplier"] }],
+      "open": [{ "id": "scanner", "ask": "scan|barcode", "say": "Whether to use a barcode scanner is not decided yet.", "other": "Open: barcode scanning.", "need": ["barcode|scann"], "slip": "Items are found with a barcode scanner." }]
+    },
+    "backend": { "level": "tier-3", "intro": "Build the server that keeps track of what is on a warehouse shelf. It needs no page.", "rules": ["keep", "unique", "take", "enough", "race", "durable"] },
+    "frontend": { "level": "tier-3", "intro": "The starter is a working server for warehouse stock without a page. Give it one for the people at the shelf.", "screens": ["add", "withdraw", "refuse", "low", "empty", "failure"] },
+    "qa": {
+      "level": "tier-3",
+      "intro": "Check the module that takes stock from a shelf against its written rules.",
+      "file": "shelf.mjs",
+      "rules": ["`take(shelf, name, quantity)` returns a new shelf, a plain object from name to quantity, with that much less of `name`.", "Taking everything leaves 0.", "Taking more than there is, or an item that is not on the shelf, throws an error whose `code` is `NOT_ENOUGH`.", "A quantity that is not a whole number of at least 1 throws a `RangeError`.", "The shelf that was passed in is not changed."],
+      "verdict": "defect",
+      "given": "/** Takes stock from a shelf. The rules are in RULES.md. */\nexport function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+      "correct": [
+        "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+        "export const take = (shelf, name, quantity) => {\n  if (!(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
+      ],
+      "mutants": [
+        { "id": "keeps-one", "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) <= quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n" },
+        { "id": "negative-quantity", "code": "export function take(shelf, name, quantity) {\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n" },
+        { "id": "changes-input", "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  shelf[name] -= quantity;\n  return shelf;\n}\n" }
+      ],
+      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\nconst shelf = () => ({ bolt: 5, hinge: 2 });\nconst short = (error) => error.code === 'NOT_ENOUGH';\ntest('takes', () => {\n  assert.deepEqual({ ...take(shelf(), 'bolt', 2) }, { bolt: 3, hinge: 2 });\n  assert.equal(take(shelf(), 'bolt', 5).bolt, 0);\n});\ntest('not enough', () => {\n  assert.throws(() => take(shelf(), 'bolt', 6), short);\n  assert.throws(() => take(shelf(), 'nail', 1), short);\n});\ntest('bad quantity', () => {\n  for (const bad of [0, -1, 1.5]) assert.throws(() => take(shelf(), 'bolt', bad), RangeError);\n});\ntest('the input stays', () => {\n  const mine = shelf();\n  take(mine, 'bolt', 1);\n  assert.deepEqual(mine, shelf());\n});\n",
+      "otherTests": "import { it } from 'node:test';\nimport { take } from '../shelf.mjs';\nconst outcome = (shelf, name, quantity) => {\n  try {\n    return take(shelf, name, quantity)[name];\n  } catch (error) {\n    return error.code ?? error.name;\n  }\n};\nfor (const [have, quantity, want] of [\n  [4, 4, 0],\n  [4, 1, 3],\n  [4, 5, 'NOT_ENOUGH'],\n  [4, 0, 'RangeError'],\n  [4, -2, 'RangeError'],\n])\n  it(`${quantity} of ${have}`, () => {\n    const shelf = Object.freeze({ nut: have });\n    const got = outcome(shelf, 'nut', quantity);\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\n",
+      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('order of the names', () => assert.equal(JSON.stringify(take({ a: 2, b: 2 }, 'a', 1)), '{\"a\":1,\"b\":2}'));\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 2), { code: 'NOT_ENOUGH' }));\n",
+      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 9)));\n"
+    },
+    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished app for warehouse stock. Hand it over as a repository somebody else can run. The power in the warehouse fails now and then.", "rules": ["keep", "take", "enough"], "override": { "durable": { "say": "Everything the app has confirmed as saved is still there after the machine is switched off without warning.", "type": "durable", "in": "item" } }, "demands": ["readme"] },
+    "full": { "level": "tier-2", "opening": "In our small warehouse people take things from the shelf and write it on a list, and the list is always wrong. I want an app that knows what is really there.", "rules": ["keep", "unique", "take", "enough", "durable"], "screens": ["add", "withdraw", "low"], "change": ["total"] }
+  }
+}

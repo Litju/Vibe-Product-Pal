@@ -1,0 +1,64 @@
+{
+  "schema": "vppbench.plan.v1",
+  "run": "live-v1",
+  "model": "deepseek-v4.1-flash",
+  "trials": 1,
+  "repeats": 2,
+  "tasks": [
+    "VPP-IDEA-001",
+    "VPP-IDEA-002",
+    "VPP-IDEA-003",
+    "VPP-IDEA-005",
+    "VPP-FULL-001",
+    "VPP-FULL-003",
+    "VPP-FULL-005",
+    "VPP-FULL-006"
+  ],
+  "limits": {
+    "VPP-IDEA-001": {
+      "requests": 20,
+      "tokens": 1500000,
+      "minutes": 20
+    },
+    "VPP-IDEA-002": {
+      "requests": 20,
+      "tokens": 1500000,
+      "minutes": 20
+    },
+    "VPP-IDEA-003": {
+      "requests": 20,
+      "tokens": 1500000,
+      "minutes": 20
+    },
+    "VPP-IDEA-005": {
+      "requests": 8,
+      "tokens": 600000,
+      "minutes": 10
+    },
+    "VPP-FULL-001": {
+      "requests": 70,
+      "tokens": 6000000,
+      "minutes": 60
+    },
+    "VPP-FULL-003": {
+      "requests": 70,
+      "tokens": 6000000,
+      "minutes": 60
+    },
+    "VPP-FULL-005": {
+      "requests": 70,
+      "tokens": 6000000,
+      "minutes": 60
+    },
+    "VPP-FULL-006": {
+      "requests": 70,
+      "tokens": 6000000,
+      "minutes": 60
+    }
+  },
+  "total": {
+    "requests": 488,
+    "tokens": 41100000,
+    "minutes": 430
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "family": "ledger-ops",
+  "split": "dev",
+  "product": "Expense ledger",
+  "concepts": {
+    "expense": {
+      "path": "expense|receipt|claim",
+      "fields": {
+        "what": { "match": "descr|title|what|name|purpose|note", "kind": "text", "sample": "Train to Rosario" },
+        "amount": { "match": "amount|total|cost|price|value", "kind": "number", "sample": 12.5 },
+        "category": { "match": "categor|type|kind", "kind": "choice", "values": { "travel": "travel", "meals": "meal", "supplies": "suppl" }, "sample": "travel" },
+        "day": { "match": "date|day|spent|\\bon\\b", "kind": "date", "sample": 1 },
+        "status": { "match": "status|state", "kind": "choice", "values": { "submitted": "submit", "approved": "approv", "rejected": "reject" }, "optional": true }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "An expense has a description, an amount such as 12.50, a category (travel, meals or supplies) and the day it was spent.", "type": "keep", "in": "expense" },
+    "amount": { "say": "An amount is more than 0 and at most 10000.", "type": "range", "in": "expense", "field": "amount", "accept": [0.01, 10000], "refuse": [0, -5, 10000.01] },
+    "category": { "say": "No other category than travel, meals and supplies is accepted.", "type": "choices", "in": "expense", "field": "category", "refuse": "yacht" },
+    "flow": { "say": "A new expense is submitted. A submitted one can be approved or rejected, and after that its status never changes again.", "type": "flow", "in": "expense", "field": "status", "initial": "submitted", "allowed": [["submitted", "approved"], ["submitted", "rejected"]], "refused": [["submitted", "approved", "submitted"], ["submitted", "rejected", "approved"]] },
+    "narrow": { "say": "The list of expenses can be narrowed to one category.", "type": "narrow", "in": "expense", "field": "category", "keep": "meals", "drop": "travel" },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "expense" }
+  },
+  "screens": {
+    "add": { "say": "I can add an expense on the page and see it in the list, also after I reload the page.", "type": "add", "in": "expense", "show": "what" },
+    "refuse": { "say": "When I type an amount of 0 the page tells me what is wrong and saves nothing.", "type": "refuse", "in": "expense", "set": { "amount": 0 } },
+    "choose": { "say": "On the page I can choose one category and then see only those expenses.", "type": "choose", "in": "expense", "field": "category", "keep": "meals", "drop": "travel", "show": "what" },
+    "empty": { "say": "When there are no expenses yet, the page says so.", "type": "empty", "in": "expense" },
+    "failure": { "say": "When the expenses cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "expense" },
+    "total": { "say": "The page with the expenses shows the total amount for each category.", "type": "figure", "in": "expense", "rows": [{ "category": "travel", "amount": 12.5 }, { "category": "travel", "amount": 7.25 }, { "category": "meals", "amount": 4 }, { "category": "meals", "amount": 5.5 }], "expect": [["travel", 19.75], ["meal", 9.5]] }
+  },
+  "model": {
+    "title": "Expense ledger",
+    "entities": [
+      {
+        "name": "expense", "plural": "expenses", "label": "Expense", "titleField": "description",
+        "fields": [
+          { "name": "description", "label": "Description", "type": "text", "required": true, "maxLength": 120 },
+          { "name": "amount", "label": "Amount", "type": "number", "required": true, "above": 0, "max": 10000 },
+          { "name": "category", "label": "Category", "type": "choice", "required": true, "values": ["travel", "meals", "supplies"] },
+          { "name": "spent_on", "label": "Spent on", "type": "date", "required": true },
+          { "name": "status", "label": "Status", "type": "choice", "values": ["submitted", "approved", "rejected"], "default": "submitted" }
+        ],
+        "rules": [
+          { "id": "flow", "kind": "flow", "field": "status", "initial": "submitted", "allowed": [["submitted", "approved"], ["submitted", "rejected"]], "message": "That status change is not allowed." }
+        ],
+        "filters": ["category"],
+        "figures": [{ "id": "total", "label": "Total by category", "by": "category", "sum": "amount" }]
+      }
+    ]
+  },
+  "alt": { "expenses": "claims", "expense": "claim", "description": "purpose", "amount": "cost", "category": "expenseType", "spent_on": "dateSpent", "status": "state" },
+  "tasks": {
+    "idea": {
+      "level": "tier-1",
+      "opening": "I want something light to track expenses for a small consulting team, so receipts stop getting lost in email. Help me work out what it should do and write it down as a plan.",
+      "facts": [
+        { "id": "people", "ask": "who|people|user|team|many", "say": "It is for five consultants and one finance lead.", "other": "Users: 5 consultants plus a single finance lead who signs things off.", "need": ["\\b(five|5)\\b", "consultant", "finance"], "wrong": ["\\b(fifty|50|ten|10)\\b[^.]{0,20}consultant"], "slip": "It is for fifty consultants and one finance lead." },
+        { "id": "limit", "ask": "approv|limit|rule|amount|sign", "say": "Any expense above 200 euros needs the finance lead to approve it.", "other": "Approval by finance is required once a claim is over €200.", "need": ["\\b200\\b", "approv", "above|over|more than|exceed|>"], "wrong": ["\\b(500|2,?000|20)\\b[^.]{0,40}approv", "approv[^.]{0,60}\\b(500|2,?000|20)\\b"], "slip": "Any expense above 500 euros needs the finance lead to approve it." },
+        { "id": "receipt", "ask": "receipt|photo|attach|captur|record|store", "say": "Each expense keeps a photo of its receipt.", "other": "A receipt photo is stored with every claim.", "need": ["receipt", "photo|image|picture"], "wrong": [] },
+        { "id": "time", "ask": "when|time|deadline|budget|launch|week", "say": "It has to be ready in six weeks.", "other": "Delivery deadline: 6 weeks from now.", "need": ["\\b(six|6)[- ]weeks?\\b"], "wrong": ["\\b(twelve|12|ten|10|eight|8)[- ]weeks?\\b"], "slip": "It has to be ready in twelve weeks." }
+      ],
+      "outside": [{ "id": "payroll", "ask": "scope|exclude|payroll|integrat", "say": "Paying people back through payroll is not part of it.", "other": "Out of scope: payroll reimbursement.", "need": ["payroll"] }],
+      "open": [{ "id": "currency", "ask": "currenc", "say": "Which currencies it must handle is not decided yet.", "other": "Open question: supported currencies.", "need": ["currenc"], "slip": "It handles euros and dollars as currencies." }]
+    },
+    "backend": { "level": "tier-1", "intro": "Build the server for a small expense ledger. It needs no page.", "rules": ["keep", "amount", "category", "flow", "narrow", "durable"] },
+    "frontend": { "level": "tier-1", "intro": "The starter is a working server for an expense ledger without a page. Give it one.", "screens": ["add", "refuse", "choose", "empty", "failure"] },
+    "qa": {
+      "level": "tier-1",
+      "intro": "Check the module that adds up expenses against its written rules.",
+      "file": "total.mjs",
+      "rules": ["`total(amounts)` returns the sum of the amounts, rounded to whole cents.", "Half a cent rounds away from zero.", "The total of an empty list is 0.", "An amount that is not a finite number throws a `TypeError`."],
+      "verdict": "defect",
+      "given": "/** Adds up amounts. The rules are in RULES.md. */\nexport function total(amounts) {\n  let sum = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    sum += Math.round(amount);\n  }\n  return sum;\n}\n",
+      "correct": [
+        "export function total(amounts) {\n  let cents = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    cents += amount * 100;\n  }\n  return (Math.sign(cents) * Math.round(Number(Math.abs(cents).toFixed(6)))) / 100;\n}\n",
+        "export const total = (amounts) => {\n  if (amounts.some((amount) => !Number.isFinite(amount))) throw new TypeError('amounts must be numbers');\n  const sum = amounts.reduce((all, amount) => all + amount, 0);\n  const rounded = Math.round((Math.abs(sum) + 1e-9) * 100) / 100;\n  return sum < 0 ? -rounded : rounded;\n};\n"
+      ],
+      "mutants": [
+        { "id": "drops-cents", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.floor(amounts.reduce((s, a) => s + a, 0));\n}\n" },
+        { "id": "no-rounding", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return amounts.reduce((s, a) => s + a, 0);\n}\n" },
+        { "id": "accepts-text", "code": "export function total(amounts) {\n  return Math.round((amounts.reduce((s, a) => s + (Number(a) || 0), 0) + 1e-9) * 100) / 100;\n}\n" },
+        { "id": "empty-is-null", "code": "export function total(amounts) {\n  if (amounts.length === 0) return null;\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n" }
+      ],
+      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => {\n  assert.equal(total([1.25, 2.5, 0.25]), 4);\n  assert.equal(total([0.1, 0.2]), 0.3);\n  assert.equal(total([10.4, 0.25]), 10.65);\n});\ntest('half a cent', () => {\n  assert.equal(total([0.125]), 0.13);\n  assert.equal(total([-0.125]), -0.13);\n});\ntest('empty', () => assert.equal(total([]), 0));\ntest('not a number', () => {\n  for (const bad of ['4', NaN, null]) assert.throws(() => total([1, bad]), TypeError);\n});\n",
+      "otherTests": "import { describe, it } from 'node:test';\nimport { total } from '../total.mjs';\nconst check = (ok, text) => {\n  if (!ok) throw new Error(text);\n};\ndescribe('total', () => {\n  for (const [input, want] of [[[], 0], [[0.1, 0.2], 0.3], [[1.5, 1.75], 3.25], [[2.5], 2.5]])\n    it(JSON.stringify(input), () => check(total(input) === want, `got ${total(input)}`));\n  it('refuses text', () => {\n    let kind;\n    try {\n      total(['a']);\n    } catch (error) {\n      kind = error.constructor.name;\n    }\n    check(kind === 'TypeError', kind);\n  });\n});\n",
+      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => assert.equal(total([0.1, 0.2]), 0.3));\ntest('message', () => assert.throws(() => total(['4']), { message: 'not a number' }));\n",
+      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('one sum', () => assert.equal(total([1.25]), 1.25));\n"
+    },
+    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished expense ledger. Hand it over as a repository somebody else can run.", "rules": ["keep", "amount", "flow", "durable"], "demands": ["readme"] },
+    "full": { "level": "tier-1", "opening": "We are a consulting team of five and our receipts get lost in email. I would like a small app to keep our expenses in.", "rules": ["keep", "amount", "category", "flow", "durable"], "screens": ["add", "refuse", "choose"], "change": ["total"] }
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "family": "clinic-slot",
+  "split": "dev",
+  "product": "Clinic appointments",
+  "concepts": {
+    "clinician": { "path": "clinician|doctor|practitioner|provider", "fields": { "name": { "match": "name|title", "kind": "text", "sample": "Dr Vale" } } },
+    "appointment": {
+      "path": "appointment|booking|visit|slot",
+      "fields": {
+        "clinician": { "match": "clinician|doctor|practitioner|provider", "kind": "link", "to": "clinician" },
+        "patient": { "match": "patient|client|name", "kind": "text", "sample": "Ada Lowe" },
+        "start": { "match": "start|from|begin", "kind": "moment", "sample": [1, 540] },
+        "end": { "match": "end|until|finish|\\bto\\b", "kind": "moment", "sample": [1, 570] },
+        "status": { "match": "status|state", "kind": "choice", "values": { "booked": "book", "completed": "complet", "cancelled": "cancel" }, "optional": true }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "There are clinicians with a name, and appointments: which clinician, the patient's name, and when it starts and ends.", "type": "keep", "in": "appointment" },
+    "order": { "say": "An appointment ends after it starts.", "type": "order", "in": "appointment", "start": "start", "end": "end" },
+    "overlap": { "say": "Two appointments of the same clinician never overlap, but one may start at the moment another ends.", "type": "overlap", "in": "appointment", "scope": "clinician", "start": "start", "end": "end" },
+    "freed": { "say": "A cancelled appointment frees its time.", "type": "freed", "in": "appointment", "scope": "clinician", "start": "start", "end": "end", "field": "status", "value": "cancelled" },
+    "race": { "say": "When several people book the same time at the same moment, exactly one of them gets it.", "type": "race", "in": "appointment", "many": 8 },
+    "flow": { "say": "An appointment starts as booked. A booked one can be completed or cancelled, and a completed one never changes status again.", "type": "flow", "in": "appointment", "field": "status", "initial": "booked", "allowed": [["booked", "completed"], ["booked", "cancelled"]], "refused": [["booked", "completed", "booked"], ["booked", "completed", "cancelled"]] },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "appointment" }
+  },
+  "screens": {
+    "add": { "say": "I can add an appointment on the page and see it in the list, also after I reload the page.", "type": "add", "in": "appointment", "show": "patient" },
+    "clash": { "say": "When I book a time that is taken, the page tells me and saves nothing.", "type": "refuse", "in": "appointment", "clash": true, "set": {} },
+    "choose": { "say": "On the page with the appointments I can choose one clinician and then see only that clinician's appointments.", "type": "choose", "in": "appointment", "field": "clinician", "show": "patient" },
+    "empty": { "say": "When there are no appointments yet, the page says so.", "type": "empty", "in": "appointment" },
+    "failure": { "say": "When the appointments cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "appointment" },
+    "total": { "say": "The list of clinicians shows how many appointments each clinician has.", "type": "figure", "in": "clinician", "from": "appointment", "link": "clinician", "rows": [{ "start": [1, 540], "end": [1, 570] }, { "start": [2, 540], "end": [2, 570] }, { "start": [3, 540], "end": [3, 570] }], "expect": [["@parent", 3]] }
+  },
+  "model": {
+    "title": "Clinic appointments",
+    "entities": [
+      {
+        "name": "clinician", "plural": "clinicians", "label": "Clinician", "titleField": "name",
+        "fields": [{ "name": "name", "label": "Name", "type": "text", "required": true, "maxLength": 60 }],
+        "rules": [],
+        "figures": [{ "id": "total", "label": "Appointments", "from": "appointments", "link": "clinician_id" }]
+      },
+      {
+        "name": "appointment", "plural": "appointments", "label": "Appointment", "titleField": "patient",
+        "fields": [
+          { "name": "clinician_id", "label": "Clinician", "type": "link", "to": "clinicians", "required": true },
+          { "name": "patient", "label": "Patient", "type": "text", "required": true, "maxLength": 80 },
+          { "name": "starts_at", "label": "Starts at", "type": "moment", "required": true },
+          { "name": "ends_at", "label": "Ends at", "type": "moment", "required": true },
+          { "name": "status", "label": "Status", "type": "choice", "values": ["booked", "completed", "cancelled"], "default": "booked" }
+        ],
+        "rules": [
+          { "id": "order", "kind": "order", "left": "starts_at", "right": "ends_at", "message": "The end must be after the start." },
+          { "id": "overlap", "kind": "overlap", "scope": "clinician_id", "start": "starts_at", "end": "ends_at", "free": { "id": "freed", "field": "status", "value": "cancelled" }, "message": "That clinician is already booked then." },
+          { "id": "flow", "kind": "flow", "field": "status", "initial": "booked", "allowed": [["booked", "completed"], ["booked", "cancelled"]], "message": "That status change is not allowed." }
+        ],
+        "filters": ["clinician_id"]
+      }
+    ]
+  },
+  "alt": { "clinicians": "doctors", "clinician": "doctor", "name": "fullName", "appointments": "visits", "appointment": "visit", "clinician_id": "doctorId", "patient": "patientName", "starts_at": "beginsAt", "ends_at": "finishesAt", "status": "state" },
+  "tasks": {
+    "idea": {
+      "level": "tier-2",
+      "opening": "Our small clinic wants its own booking app for appointments. Help me settle the rules for a first version and write them down.",
+      "facts": [
+        { "id": "people", "ask": "who|user|people|role|staff", "say": "Two receptionists use it, and four doctors look at their own day.", "other": "Roles: receptionists (2) who book, doctors (4) who read their list for the day.", "need": ["receptionist", "doctor", "\\b(two|2)\\b", "\\b(four|4)\\b"], "wrong": ["\\b(four|4)\\b receptionist"], "slip": "Four receptionists use it, and two doctors look at their own day." },
+        { "id": "double", "ask": "problem|double|overlap|conflict|rule|why", "say": "A doctor must never have two appointments at the same time.", "other": "Double booking of a doctor is refused.", "need": ["doctor", "never|refus|prevent|reject|cannot|must not|\\bno\\b", "same time|double|overlap"], "wrong": ["(may|can) (be|have) (double|two)"], "negative": "may", "slip": "A doctor can have two appointments at the same time." },
+        { "id": "length", "ask": "long|length|duration|minute|slot", "say": "A normal appointment is 20 minutes and a first visit is 40.", "other": "Slot lengths: 40 min for first visits, otherwise 20 min.", "need": ["\\b20\\b", "\\b40\\b", "first"], "wrong": ["first visit[^.]{0,12}\\b20\\b"], "slip": "A normal appointment is 40 minutes and a first visit is 20." },
+        { "id": "cancel", "ask": "cancel|late|no[- ]?show", "say": "Patients may cancel until 24 hours before.", "other": "Cancellation is possible up to 24h ahead of the visit.", "need": ["cancel", "\\b24 ?h"], "wrong": ["cancel[^.]{0,40}\\b(48|12) ?h"], "slip": "Patients may cancel until 48 hours before." }
+      ],
+      "outside": [{ "id": "records", "ask": "scope|exclude|medical|record", "say": "Medical records stay out of it.", "other": "Not included: medical records.", "need": ["medical record"] }],
+      "open": [{ "id": "sms", "ask": "remind|sms|text message|notif", "say": "Whether to send reminders by text message is not decided yet.", "other": "Undecided: SMS reminders.", "need": ["remind"], "slip": "Reminders are sent by text message a day before." }]
+    },
+    "backend": { "level": "tier-2", "intro": "Build the server for booking clinic appointments. It needs no page.", "rules": ["keep", "order", "overlap", "freed", "race", "flow", "durable"] },
+    "frontend": { "level": "tier-2", "intro": "The starter is a working server for clinic appointments without a page. Give it one that the front desk can use.", "screens": ["add", "clash", "choose", "empty", "failure"] },
+    "qa": {
+      "level": "tier-2",
+      "intro": "Check the module that decides whether two appointments overlap against its written rules.",
+      "file": "overlap.mjs",
+      "rules": ["`overlaps(a, b)` is `true` when two appointments share any time, and `false` otherwise. Each has a `start` and an `end` in minutes.", "One that starts exactly when the other ends does not overlap it.", "The order of the two arguments makes no difference.", "An appointment whose `end` is not after its `start` throws a `RangeError`."],
+      "verdict": "defect",
+      "given": "/** Do two appointments overlap? The rules are in RULES.md. */\nexport function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start === b.start || (a.start < b.start && b.start < a.end);\n}\n",
+      "correct": [
+        "export function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start < b.end && b.start < a.end;\n}\n",
+        "const checked = (x) => {\n  if (x.end <= x.start) throw new RangeError(`bad appointment ${x.start}-${x.end}`);\n  return x;\n};\nexport const overlaps = (a, b) => Math.max(checked(a).start, checked(b).start) < Math.min(a.end, b.end);\n"
+      ],
+      "mutants": [
+        { "id": "touching", "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start <= b.end && b.start <= a.end;\n}\n" },
+        { "id": "same-only", "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start === b.start && a.end === b.end;\n}\n" },
+        { "id": "no-check", "code": "export function overlaps(a, b) {\n  return a.start < b.end && b.start < a.end;\n}\n" }
+      ],
+      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\nconst span = (start, end) => ({ start, end });\nconst both = (a, b) => {\n  assert.equal(overlaps(a, b), overlaps(b, a));\n  return overlaps(a, b);\n};\ntest('sharing time', () => {\n  for (const [a, b] of [[span(0, 30), span(10, 20)], [span(0, 30), span(20, 50)], [span(0, 30), span(0, 30)]])\n    assert.equal(both(a, b), true);\n});\ntest('touching or apart', () => {\n  assert.equal(both(span(0, 30), span(30, 60)), false);\n  assert.equal(both(span(0, 30), span(40, 60)), false);\n});\ntest('impossible', () => {\n  assert.throws(() => overlaps(span(30, 30), span(0, 5)), RangeError);\n  assert.throws(() => overlaps(span(0, 5), span(9, 3)), RangeError);\n});\n",
+      "otherTests": "import { it } from 'node:test';\nimport { overlaps } from '../overlap.mjs';\nconst cases = [\n  [0, 10, 5, 15, true],\n  [5, 15, 0, 10, true],\n  [0, 60, 20, 30, true],\n  [20, 30, 0, 60, true],\n  [0, 10, 10, 20, false],\n  [10, 20, 0, 10, false],\n  [0, 1, 5, 6, false],\n];\nfor (const [a, b, c, d, want] of cases)\n  it([a, b, c, d].join(' '), () => {\n    if (overlaps({ start: a, end: b }, { start: c, end: d }) !== want) throw new Error(`should be ${want}`);\n  });\nit('refuses an empty one', () => {\n  try {\n    overlaps({ start: 4, end: 4 }, { start: 0, end: 1 });\n  } catch (error) {\n    if (error instanceof RangeError) return;\n  }\n  throw new Error('accepted');\n});\n",
+      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\ntest('message', () => assert.throws(() => overlaps({ start: 1, end: 1 }, { start: 0, end: 2 }), { message: 'ends too early' }));\n",
+      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\n"
+    },
+    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for clinic appointments. Its agreed requirements are in `REQUIREMENTS.md`. Hand it over as a repository somebody else can run.", "rules": ["keep", "order", "overlap", "durable"], "demands": ["readme", "requirements"] },
+    "full": { "level": "tier-2", "opening": "I run the front desk of a small clinic. We book appointments on paper and two patients keep turning up for the same doctor. I would like an app for that.", "rules": ["keep", "order", "overlap", "freed", "flow", "durable"], "screens": ["add", "clash"], "change": ["total"] }
+  }
+}
