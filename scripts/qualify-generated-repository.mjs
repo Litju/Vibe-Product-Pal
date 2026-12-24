@@ -12,7 +12,8 @@
  *
  * Every step is a receipt. A requirement counts only when the evaluator's own receipts prove it:
  * what the repository prints about itself is recorded as its claim and proves nothing. Exit 0
- * only when every receipt passed, 1 when one did not, 2 when the evaluation itself broke down.
+ * only when every receipt passed, 1 when one did not, 2 when nothing could be judged, 3 when only
+ * the evaluator's own tools gave way on the way.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
@@ -31,13 +32,18 @@ import {
   signUpClient,
 } from '../packages/application/src/acceptance/auth-checks.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
-import { outcomeOf } from './qualify/outcome.mjs';
-import { IsolationUnavailable, POSTGRES_IMAGE, QualifierSandbox } from './qualify/container.mjs';
+import { asEvidence, outcomeOf, watchEngine } from './qualify/outcome.mjs';
+import {
+  canArchive,
+  IsolationUnavailable,
+  POSTGRES_IMAGE,
+  QualifierSandbox,
+} from './qualify/container.mjs';
 import { coverageOf } from '../packages/application/src/acceptance/coverage.mjs';
 import { Ledger } from '../packages/application/src/acceptance/ledger.mjs';
-import { redact, sleep } from './qualify/process.mjs';
+import { oneLine, quoted, redact, sleep } from './qualify/process.mjs';
 import { scanSecrets, verifyExport, walk } from './qualify/scan.mjs';
-import { blockingGaps, loadSpec, planMismatch } from './qualify/spec.mjs';
+import { blockingGaps, loadSpec, planMismatch, specFingerprintOf } from './qualify/spec.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
@@ -92,14 +98,15 @@ const main = async () => {
   const options = parseArgs(process.argv.slice(2));
   const folder = resolve(options.folder);
   const startedAt = new Date().toISOString();
-  const ledger = new Ledger();
+  let sandbox = null;
+  const ledger = watchEngine(new Ledger(), async () => sandbox?.checkEngine());
   const tag = randomBytes(3).toString('hex');
   const secrets = [];
-  let sandbox = null;
   let unavailable = null;
   let inventory = { files: [] };
   let integrity = { sourceFingerprint: null };
   let spec = null;
+  let plan = { status: 'not-run', reason: 'the export or the plan was refused before' };
 
   const waitForHealth = async (server, label) => {
     const client = makeClient(server.base);
@@ -140,6 +147,7 @@ const main = async () => {
           ...inventory.symlinks.map((path) => `symlink ${path}`),
           ...inventory.forbidden.map((path) => `forbidden path ${path}`),
           ...(inventory.files.includes('package.json') ? [] : ['package.json is missing']),
+          ...inventory.files.filter((path) => !canArchive(path)).map((path) => `too long: ${path}`),
           ...(await scanSecrets(folder, inventory.files)),
         ]);
         return { ok: true, detail: `${inventory.files.length} files` };
@@ -157,17 +165,28 @@ const main = async () => {
         return { ok: true, detail: `${integrity.checked} files; ${integrity.sourceFingerprint}` };
       },
     });
-    await ledger.step({
-      id: 'plan',
-      name: 'the export was built from this specification',
-      requires: ['specification', 'integrity'],
-      run: async () => {
-        if (integrity.product === undefined)
-          return { ok: true, detail: 'a clean-source export carries no plan to compare' };
-        fail(planMismatch(spec, integrity.product.implementation));
-        return { ok: true, detail: spec.specFingerprint };
-      },
-    });
+    // Only a complete export says what it was built from, and it has to. A clean-source export has
+    // nothing to compare, which is said in the verdict and is not a step that passed.
+    if (ledger.statusOf('integrity') === 'passed' && integrity.product === undefined)
+      plan = { status: 'not-compared', reason: 'a clean-source export carries no plan' };
+    else {
+      const status = await ledger.step({
+        id: 'plan',
+        name: 'the export was built from this specification',
+        requires: ['specification', 'integrity'],
+        run: async () => {
+          fail([
+            ...planMismatch(spec, integrity.product.implementation),
+            ...(specFingerprintOf(spec, integrity.design) === spec.specFingerprint
+              ? []
+              : ['specFingerprint is not that of its data model and the exported design']),
+          ]);
+          return { ok: true, detail: spec.specFingerprint };
+        },
+      });
+      if (status !== 'not-run')
+        plan = { status: status === 'passed' ? 'compared' : 'different', reason: null };
+    }
     await ledger.step({
       id: 'supported-scope',
       name: 'nothing the plan cannot do without is left unbuilt',
@@ -206,7 +225,7 @@ const main = async () => {
       },
     });
 
-    const outcomeOf = (command, result) => ({
+    const resultOf = (command, result) => ({
       ok: result.exitCode === 0 && !result.timedOut,
       exitCode: result.exitCode,
       command,
@@ -219,7 +238,7 @@ const main = async () => {
         name,
         requires,
         command,
-        run: async () => outcomeOf(command, await sandbox.script(args.script ?? id, args.options)),
+        run: async () => resultOf(command, await sandbox.script(args.script ?? id, args.options)),
       });
     };
 
@@ -228,14 +247,14 @@ const main = async () => {
       name: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
       requires: ['copy'],
       command: 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile',
-      run: async () => outcomeOf('pnpm install', await sandbox.install()),
+      run: async () => resultOf('pnpm install', await sandbox.install()),
     });
     await ledger.step({
       id: 'types',
       name: 'the evaluator type-checks the source itself',
       requires: ['install'],
       command: 'tsc --noEmit -p .',
-      run: async () => outcomeOf('tsc --noEmit -p .', await sandbox.typecheck()),
+      run: async () => resultOf('tsc --noEmit -p .', await sandbox.typecheck()),
     });
     await script('typecheck', "the repository's typecheck script", ['install'], {
       options: { claim: true },
@@ -366,6 +385,7 @@ const main = async () => {
       ledger,
       base: base(),
       spec,
+      design: integrity.design,
       tag,
       requires: ['restart'],
       repoRoot,
@@ -446,7 +466,7 @@ const main = async () => {
       command: 'pnpm run test',
       run: async () => {
         const result = await sandbox.script('test', { claim: true, timeoutMs: 1_200_000 });
-        const outcome = outcomeOf('pnpm run test', result);
+        const outcome = resultOf('pnpm run test', result);
         const passed = Number(/^\s*Tests\s.*?(\d+) passed/mu.exec(result.output)?.[1] ?? 0);
         const needed = Math.max(1, spec?.predicates.length ?? 1);
         return {
@@ -466,17 +486,15 @@ const main = async () => {
       },
     });
   } finally {
-    if (sandbox !== null) {
-      const left = await sandbox.close();
+    if (sandbox !== null)
       await ledger.step({
         id: 'cleanup',
         name: 'nothing of this run is left in the container engine',
         run: async () => {
-          fail(left);
+          fail(await sandbox.close());
           return { ok: true, detail: 'containers, networks and volumes removed' };
         },
       });
-    }
   }
 
   // --- requirement evidence ----------------------------------------------
@@ -486,7 +504,7 @@ const main = async () => {
     name: 'every predicate of the plan is proved by the receipts above',
     requires: ['specification'],
     run: async () => {
-      coverage = coverageOf(spec, ledger.receipts);
+      coverage = coverageOf(spec, asEvidence(ledger.receipts));
       const open = coverage.filter(({ status }) => status !== 'proved');
       fail(open.map(({ id, status }) => `${id}: ${status}`));
       return { ok: true, detail: `${coverage.length} of ${coverage.length} proved` };
@@ -510,6 +528,7 @@ const main = async () => {
     folder,
     specPath: options.spec,
     specFingerprint: spec?.specFingerprint ?? null,
+    plan,
     sourceFingerprint: integrity.sourceFingerprint,
     evaluator: await evaluatorFingerprint(),
     environment: {
@@ -523,17 +542,18 @@ const main = async () => {
   };
   for (const receipt of receipts) {
     console.log(
-      `${receipt.status.padEnd(8)} ${receipt.id.padEnd(40)} ${String(receipt.exitCode ?? '').padStart(4)} ${String(receipt.durationMs).padStart(7)}ms  ${receipt.name}${receipt.status === 'failed' ? `\n         ${receipt.detail.split('\n').slice(-3).join('\n         ')}` : ''}`,
+      `${receipt.status.padEnd(8)} ${oneLine(receipt.id).padEnd(40)} ${String(receipt.exitCode ?? '').padStart(4)} ${String(receipt.durationMs).padStart(7)}ms  ${oneLine(receipt.name)}${receipt.trouble ? ' (trouble of the evaluation)' : ''}`,
     );
+    if (receipt.status === 'failed') console.log(quoted(receipt.detail));
   }
   console.log(
-    `\nqualification ${outcome.toUpperCase()}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run; ${coverage.filter(({ status }) => status === 'proved').length} of ${coverage.length} predicates proved; ${verdict.declaredGaps.length} declared gaps`,
+    `\nqualification ${outcome.toUpperCase()}: ${verdict.counts.passed} passed, ${verdict.counts.failed} failed, ${verdict.counts['not-run']} not-run; ${coverage.filter(({ status }) => status === 'proved').length} of ${coverage.length} predicates proved; ${verdict.declaredGaps.length} declared gaps; plan ${plan.status}${plan.reason === null ? '' : ` (${plan.reason})`}`,
   );
   if (options.json) await writeFile(resolve(options.json), JSON.stringify(verdict, null, 2));
   process.exitCode = { passed: 0, failed: 1, invalid: 3 }[outcome];
 };
 
 main().catch((error) => {
-  console.error(error);
+  console.error(quoted(error?.stack ?? error, 20));
   process.exitCode = 2;
 });

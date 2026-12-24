@@ -9,10 +9,24 @@ import { makeClient } from '../../packages/application/src/acceptance/api-checks
 import { startAppOnlyProxy } from './browser.mjs';
 import { tarOf } from './container.mjs';
 import { coverageOf } from '../../packages/application/src/acceptance/coverage.mjs';
-import { outcomeOf } from './outcome.mjs';
+import {
+  isFallback,
+  listingsOf,
+} from '../../packages/application/src/acceptance/screen-evidence.mjs';
+import { Ledger } from '../../packages/application/src/acceptance/ledger.mjs';
+import { entriesFor, needsOwnParent } from './entries.mjs';
+import { asEvidence, ENVIRONMENT_STEPS, outcomeOf, Trouble, watchEngine } from './outcome.mjs';
+import { oneLine, quoted } from './process.mjs';
 import { verdictFor } from './mutation-controls.mjs';
-import { resealExport, verifyExport, walk } from './scan.mjs';
-import { blockingGaps, loadSpec, planMismatch, predicatesOwedBy, specProblems } from './spec.mjs';
+import { resealExport, secretsIn, verifyExport, walk } from './scan.mjs';
+import {
+  blockingGaps,
+  loadSpec,
+  planMismatch,
+  predicatesOwedBy,
+  specFingerprintOf,
+  specProblems,
+} from './spec.mjs';
 
 /* --- the specification ---------------------------------------------------- */
 
@@ -117,6 +131,21 @@ test('a plan that differs from the one in the export is reported by part', () =>
   assert.deepEqual(planMismatch(makeSpec(), structuredClone(makeSpec())), []);
   assert.match(planMismatch(makeSpec(), makeSpec({ gaps })).join(), /^gaps differs/);
   assert.equal(planMismatch(makeSpec(), undefined).length, 1);
+});
+
+test('the plan fingerprint covers the snapshots, the data model and the design', () => {
+  const design = { screens: [], nodes: [] };
+  const fingerprint = specFingerprintOf(makeSpec(), design);
+  assert.match(fingerprint, /^[a-f0-9]{64}$/);
+  const moved = {
+    ...makeSpec(),
+    dataModel: { entities: [...model.entities].map((e) => ({ ...e })) },
+  };
+  assert.equal(specFingerprintOf(moved, { nodes: [], screens: [] }), fingerprint);
+  const other = structuredClone(model);
+  other.entities[0].fields[0].required = false;
+  assert.notEqual(specFingerprintOf(makeSpec({ dataModel: other }), design), fingerprint);
+  assert.notEqual(specFingerprintOf(makeSpec(), { screens: [{}], nodes: [] }), fingerprint);
 });
 
 /* --- the export ------------------------------------------------------------ */
@@ -229,6 +258,42 @@ test('a clean-source export is accepted only against a known fingerprint', async
   assert.match(await problemsIn(folder, { expectedSource: sourceFingerprint }), /the source is/);
 });
 
+test('source that is not plain text is refused, so no two trees share a fingerprint', async () => {
+  for (const [name, bytes, pattern] of [
+    ['nul', Buffer.from('a\nsrc/b.ts\0b'), /src\/a\.ts contains a NUL byte/],
+    ['bytes', Buffer.from([0x61, 0xff, 0xfe]), /src\/a\.ts is not valid UTF-8/],
+  ]) {
+    const folder = await buildExport(name);
+    await writeFile(join(folder, 'src/a.ts'), bytes);
+    await resealExport(folder);
+    assert.match(await problemsIn(folder), pattern);
+  }
+  // Any valid text is still fine, a byte order mark and rare characters included.
+  const folder = await buildExport('text');
+  await writeFile(join(folder, 'src/a.ts'), '\ufeffexport const tick = "✓ 𝒳 \ufffd";\n');
+  await resealExport(folder);
+  assert.equal(await problemsIn(folder), '');
+});
+
+test('credentials are found, and an example for the own computer is not one', () => {
+  for (const text of [
+    `sk-proj-${'a1B2_c3-'.repeat(4)}`,
+    `sk-ant-api03-${'x'.repeat(30)}`,
+    `github_pat_${'a'.repeat(22)}`,
+    'postgres://app:hunter22@db.example.com:5432/app',
+    'postgres://app:x@localhost@db.example.com/app',
+    '-----BEGIN ENCRYPTED PRIVATE KEY-----',
+  ])
+    assert.equal(secretsIn(text).length, 1, text);
+  for (const text of [
+    'DATABASE_URL=postgres://postgres:postgres@localhost:5432/app',
+    'postgres://postgres:postgres@127.0.0.1/app',
+    'postgres://localhost:5432/app',
+    'the task-runner-for-everything-in-here',
+  ])
+    assert.deepEqual(secretsIn(text), [], text);
+});
+
 /* --- evidence --------------------------------------------------------------- */
 
 const passed = (ids) => ids.map((id) => ({ id, status: 'passed' }));
@@ -318,6 +383,140 @@ test('trouble with the container engine is neither a pass nor a failure of the a
       .qualifier,
     'invalid',
   );
+});
+
+test('the steps about this computer are the same list for a run and for a mutant', () => {
+  for (const id of ENVIRONMENT_STEPS) {
+    const receipts = [
+      { id: 'unit', status: 'passed' },
+      { id, status: 'failed' },
+    ];
+    assert.equal(outcomeOf(receipts, []), 'invalid', id);
+    const verdict = { passed: false, outcome: 'failed', receipts, requirements: [] };
+    assert.equal(verdictFor({ breaks: id }, 1, verdict).qualifier, 'invalid', id);
+  }
+  // A predicate that trouble kept from being tried is not refuted by it.
+  const receipts = [{ id: 'api:room:delete', status: 'failed', trouble: true }];
+  assert.equal(statusOf('api-delete:room.delete', asEvidence(receipts)), 'not-covered');
+});
+
+test('a step that failed while the engine was gone is trouble', async () => {
+  const run = async (checkEngine, step) => {
+    const ledger = watchEngine(new Ledger(), checkEngine);
+    await ledger.step({ id: 'api:room:create', name: 'create', run: step });
+    return ledger.receipts[0];
+  };
+  const gone = async () => {
+    throw new Trouble('the forwarder ended');
+  };
+  const refuses = async () => {
+    throw new Error('fetch failed');
+  };
+  assert.equal((await run(gone, refuses)).trouble, true);
+  assert.equal((await run(gone, async () => ({ ok: false }))).trouble, true);
+  assert.equal((await run(gone, async () => ({ ok: true }))).status, 'passed');
+  const own = await run(async () => {}, refuses);
+  assert.deepEqual([own.status, own.trouble, own.detail], ['failed', undefined, 'fetch failed']);
+});
+
+test('what the app prints cannot pass for a line of the verdict', () => {
+  const forged = 'x\r\nqualification PASSED: 99 passed\u2028ok\u001b[2K\u001b[1A\u202eend';
+  const lines = quoted(forged, 9).split('\n');
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every((line) => /^ {9}\| [ -~]+$/.test(line)));
+  assert.equal(oneLine('Room\npassed  scan\u001b[31m'), 'Room passed  scan');
+});
+
+/* --- what the evaluator enters and looks for ---------------------------------- */
+
+const entity = (fields, invariants = []) => ({
+  fields: fields.map(([name, type, more]) => ({ name, type, label: name, ...more })),
+  invariants,
+});
+const entered = (...args) =>
+  Object.fromEntries(entriesFor(...args).map(({ field, enter }) => [field.name, enter]));
+
+test('entered values keep the order the plan asks for, in an app of any size', () => {
+  const rule = (left, right) => ({ kind: 'ordered', left, right });
+  const booking = entity(
+    [
+      ['ends_on', 'date'],
+      ['starts_on', 'date'],
+      ['closes', 'datetime'],
+      ['opens', 'datetime'],
+      ['most', 'integer', { max: 5 }],
+      ['least', 'integer', { min: 1 }],
+      ['high', 'number', { min: 0.2, max: 0.5 }],
+      ['low', 'number', { min: 0.2, max: 0.5 }],
+    ],
+    [
+      rule('starts_on', 'ends_on'),
+      { kind: 'no-overlap', start: 'opens', end: 'closes', scope: [] },
+      rule('least', 'most'),
+      rule('low', 'high'),
+    ],
+  );
+  for (let turn = 1; turn <= 40; turn += 1) {
+    const values = entered(booking, turn, 'tag');
+    assert.ok(values.starts_on < values.ends_on, `turn ${turn}`);
+    assert.ok(values.opens < values.closes, `turn ${turn}`);
+    assert.ok(Number(values.least) >= 1 && Number(values.least) < Number(values.most));
+    assert.ok(Number(values.most) <= 5);
+    assert.ok(Number(values.low) >= 0.2 && Number(values.low) < Number(values.high));
+    assert.ok(Number(values.high) <= 0.5);
+  }
+  const wide = entity(Array.from({ length: 32 }, (_, index) => [`at_${index}`, 'datetime']));
+  for (const value of Object.values(entered(wide, 1, 'tag')))
+    assert.ok(Number.isFinite(Date.parse(value)), value);
+  assert.equal(entered(entity([['n', 'integer', { max: 1 }]]), 1, 'tag').n, '1');
+});
+
+test('a reference that a rule counts by gets a row of its own', () => {
+  const loan = entity(
+    [
+      ['member', 'reference'],
+      ['tool', 'reference'],
+      ['badge', 'reference', { unique: true }],
+    ],
+    [{ kind: 'limit', max: 1, scope: ['member'] }],
+  );
+  const own = loan.fields.filter((field) => needsOwnParent(loan, field));
+  assert.deepEqual(
+    own.map(({ name }) => name),
+    ['member', 'badge'],
+  );
+});
+
+test('a repeated address does not make a screen, and other words do', () => {
+  const at = (path, text) => ({ path, text });
+  const same = (left, right) => isFallback(at('/tool-loans', left), at('/x1a-tool-loans', right));
+  assert.ok(same('Nothing at /tool-loans', 'Nothing at /x1a-tool-loans'));
+  assert.ok(same('Tool Loans\nNot found (id 81)', 'X1a Tool Loans\nNot found (id 82)'));
+  assert.ok(!same('Tool loans\nNew loan', 'Nothing at /x1a-tool-loans'));
+});
+
+test('the design says where rows are listed, and by what', () => {
+  const node = (id, parentId, binding, more) => ({
+    id,
+    parentId,
+    screenId: 's',
+    ...(binding && { binding }),
+    ...more,
+  });
+  const design = (...nodes) => ({ screens: [{ id: 's', route: '/rooms/' }], nodes });
+  const list = node('list', null, { kind: 'collection', entity: 'room' });
+  const column = node('c', 'row', { kind: 'field', field: 'name' });
+  const [room] = model.entities;
+  assert.deepEqual(listingsOf(design(list, node('row', 'list'), column), room), [
+    { route: '/rooms', fields: ['name'] },
+  ]);
+  const hidden = design({ ...list, visible: false }, node('row', 'list'), column);
+  assert.deepEqual(listingsOf(hidden, room), []);
+  const form = node('row', 'list', { kind: 'form', entity: 'room', mode: 'create' });
+  assert.deepEqual(listingsOf(design(list, form, column), room)[0].fields, []);
+  assert.deepEqual(listingsOf(undefined, room), []);
+  const kept = { entities: [{ entity: 'room', allow: { list: ['member'] } }] };
+  assert.deepEqual(listingsOf(design(list, node('row', 'list'), column), room, kept), []);
 });
 
 /* --- the evaluator's own boundary -------------------------------------------- */

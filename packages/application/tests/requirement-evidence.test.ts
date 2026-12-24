@@ -253,6 +253,62 @@ describe('what proves a requirement', () => {
     expect(last.output).toContain('failed step api:openapi');
   });
 
+  const refusing = async (message: string, engine = true) => {
+    const fixture = await setup();
+    Object.assign(fixture.sandbox, {
+      openAcceptance: async () => {
+        throw new Error(message);
+      },
+      probe: async () => ({ ok: engine, backend: 'fake', detail: 'test' }),
+    });
+    return fixture.checks();
+  };
+
+  it('fails an app that does not start, and keeps the results before it', async () => {
+    const result = await refusing('The app did not answer. TypeError: boom');
+    expect(result.ok).toBe(false);
+    expect(result.checks.length).toBeGreaterThan(1);
+    expect(result.checks.at(-1)).toMatchObject({
+      task: 'requirements',
+      ok: false,
+      exitCode: 1,
+      output: expect.stringContaining('FAILED: the app does not start'),
+      requirements: { basis: 'evaluator', passed: 0 },
+    });
+  });
+
+  it('does not blame the app for a sandbox that gave way', async () => {
+    const said = 'Preview build failed: Cannot connect to the Docker daemon';
+    for (const result of [
+      await refusing('docker network failed'),
+      // The same first words mean nothing when the sandbox itself is gone.
+      await refusing(said, false),
+    ])
+      expect(result.checks.at(-1)).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        output: expect.stringContaining('This says nothing about the app'),
+      });
+  });
+
+  it('keeps what was seen when the copy cannot be cleared away', async () => {
+    const target = await targetFor(shelfApp());
+    const { checks } = await setup({
+      ...target,
+      close: async () => {
+        throw new Error('The volume is in use.');
+      },
+    });
+    const last = (await checks()).checks.at(-1)!;
+    expect(last.requirements).toMatchObject({ passed: API_PREDICATES - 1 });
+    expect(last.output).toContain('could not be removed: The volume is in use.');
+  });
+
+  it('never reads as fully verified while something was not observed', async () => {
+    const last = (await (await setup(await targetFor(shelfApp()))).checks()).checks.at(-1)!;
+    expect(last.output).toMatch(/^Not fully verified: \d+ of \d+ requirements.*\d+ could not be/u);
+  });
+
   it('proves nothing where no copy of the app can be observed', async () => {
     const result = await (await setup()).checks();
     // Not having looked is not a pass.
@@ -317,6 +373,47 @@ describe('what proves a requirement', () => {
     expect(last.ok, last.output).toBe(true);
     // Everything but the form, which is not tried here.
     expect(last.requirements!.total - last.requirements!.passed).toBe(1);
+  });
+
+  it('still checks the rest when nobody can sign up for the screens', async () => {
+    const plain = fullstackApp();
+    const { dataModel: model } = plain.implementation!;
+    const operations = model.entities[0]!.operations;
+    const access = {
+      roles: ['admin', 'member'].map((name) => ({ name, label: name })),
+      entities: [
+        {
+          entity: 'shelf',
+          allow: Object.fromEntries(operations.map((name) => [name, ['admin', 'member']])),
+        },
+      ],
+      brainstormRefs: ['core-use-cases'],
+    };
+    const fixture = await setup(await targetFor(shelfApp()), browserFor(pages, links));
+    const record = fixture.repository.record!;
+    const payload = structuredClone(record.project.arenas.Product.workingState!.payload) as {
+      implementation: { dataModel: { access?: unknown } };
+    };
+    payload.implementation.dataModel.access = access;
+    const edited = editArenaWorking(
+      record.project,
+      projectId,
+      'Product',
+      payload as never,
+      2,
+      'user-manual',
+      '2026-12-23T00:00:00.000Z',
+    );
+    if (!edited.ok) throw new Error(edited.error.message);
+    fixture.repository.record = { ...record, project: edited.value.project };
+    const result = await fixture.service.checkPrototype(context('check', 3));
+    if (!result.success) throw new Error(result.error.message);
+    const last = result.data.checks.at(-1)!;
+    expect(last).toMatchObject({ task: 'requirements', ok: false, exitCode: 1 });
+    expect(last.output).toContain('failed step sign up for the screens: signing up returned 404');
+    expect(last.output).toMatch(/not observed ui-screen:.*Nobody could sign up/u);
+    // The API was still tried, by an account of its own.
+    expect(last.output).toContain('failed step signed-in');
   });
 
   it('sees a link that leads elsewhere and a screen that shows another one', async () => {
