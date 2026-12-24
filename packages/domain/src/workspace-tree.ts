@@ -132,6 +132,9 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
     return fail('INVALID_PATH', path, 'Workspace path is longer than the allowed limit.');
   if (/[\u0000-\u001f\u007f]/u.test(path))
     return fail('INVALID_PATH', path, 'Workspace path contains control characters.');
+  // Half of a surrogate pair is no character: written to disk it becomes another name.
+  if (/\p{Surrogate}/u.test(path))
+    return fail('INVALID_PATH', path, 'Workspace path contains a broken character.');
   if (path.includes('\\'))
     return fail('INVALID_PATH', path, 'Workspace paths use forward slashes only.');
   if (path.startsWith('/'))
@@ -165,7 +168,8 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
         path,
         'Workspace path segments must not end with a dot or space.',
       );
-    const stem = segment.split('.')[0]!.toUpperCase();
+    // Windows drops spaces before the extension, so `COM1 .ts` is the device too.
+    const stem = segment.split('.')[0]!.trimEnd().toUpperCase();
     if (DEVICE_NAME.test(stem))
       return fail('INVALID_PATH', path, 'Workspace path uses a reserved Windows device name.');
   }
@@ -518,6 +522,8 @@ export const applyWorkspaceOperations = (
           operation.path,
           'Rename target must differ from its source.',
         );
+      // A change of case only is no collision: the file it meets is the one that moves.
+      state.delete(operation.path);
       const occupant = occupantOf(operation.to);
       if (occupant !== undefined)
         return fail(
@@ -528,7 +534,6 @@ export const applyWorkspaceOperations = (
       const content = operation.content ?? current.content;
       const checked = checkContent(operation.to, content);
       if (!checked.ok) return checked;
-      state.delete(operation.path);
       state.set(operation.to, { path: operation.to, content });
     }
   }
