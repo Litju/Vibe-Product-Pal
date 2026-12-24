@@ -6,11 +6,13 @@
  * Nothing the repository says about itself counts, with one exception that is marked: whether the
  * repository's own tests ran is known only from their output.
  */
+import { posix } from 'node:path';
+import { referenceApp } from '../controls/apps.ts';
 import type { Row, Rule } from '../probes/api.ts';
 import { PAGE_TERMS } from '../probes/terms.ts';
 import { Box, inRoom } from '../runner/box.ts';
 import type { Tree } from '../runner/files.ts';
-import { DEMANDS, REPORT_KEY, requirementLines } from '../runner/tasks.ts';
+import { DEMANDS, publicFamilies, REPORT_KEY, requirementLines } from '../runner/tasks.ts';
 import {
   type AppTask,
   type CheckResult,
@@ -28,14 +30,16 @@ const SECRETS: readonly (readonly [string, RegExp])[] = [
 ];
 const SAYS = {
   repository:
-    'It is a complete repository with a `package.json`, and holds no installed packages, keys or outside links.',
+    'It is a complete repository with a `package.json`, and holds no installed packages, keys or links.',
   install: 'Its packages come from the public registry and install from its lockfile.',
   build: 'Its `build` script, if it has one, succeeds.',
   tests: "Its own tests run and pass. (Known only from the repository's own output.)",
   start: 'It starts and answers at the address it is given.',
   described: 'It describes an API that has what the brief speaks about.',
+  folder: 'It keeps its data in the folder named by `DATA_DIR`, and nowhere else.',
 };
 interface Package {
+  readonly workspaces?: unknown;
   readonly scripts?: Record<string, unknown>;
   readonly dependencies?: Record<string, unknown>;
   readonly devDependencies?: Record<string, unknown>;
@@ -45,6 +49,8 @@ interface Probed {
   readonly answered: boolean;
   /** Why the API could not be found, when it could not. */
   readonly problem?: string;
+  /** Why the checks end before the last one. */
+  readonly cut?: string;
   readonly checks: CheckResult[];
   readonly saved: { path: string; row: Row }[];
 }
@@ -164,80 +170,166 @@ const demandProblem = (
   }
 };
 
-/** The first package a lockfile would take from anywhere but the public registry. */
-export const foreignSource = (lock: string, text: string): string | undefined => {
-  const registry = 'https://registry.npmjs.org/';
-  if (lock === 'pnpm-lock.yaml')
-    return [
-      ...text.matchAll(
+interface Locked {
+  readonly version?: unknown;
+  readonly resolved?: unknown;
+  readonly link?: unknown;
+  readonly inBundle?: unknown;
+  readonly bundled?: unknown;
+  readonly dependencies?: Readonly<Record<string, Locked>>;
+}
+const REGISTRY = 'https://registry.npmjs.org/';
+/**
+ * The first package a lockfile would take from anywhere but the public registry. The folders of
+ * the repository that are packages themselves may be taken from there.
+ */
+export const foreignSource = (
+  lock: string,
+  text: string,
+  folders: ReadonlySet<string> = new Set(),
+): string | undefined => {
+  if (lock === 'pnpm-lock.yaml') {
+    let importer = '.';
+    for (const line of text.split('\n')) {
+      // Of the names that stand this far in, those of the repository's own packages matter here.
+      importer = /^ {2}(?! )['"]?([^'":]+)['"]?:\s*(?:\{\})?$/u.exec(line)?.[1] ?? importer;
+      for (const match of line.matchAll(
         /\b(?:tarball|repo|directory):\s*([^\s,}]+)|(?:version|specifier):\s*((?:file|link|git|github|https?)[:+][^\s]*)/gu,
-      ),
-    ]
-      .map((match) => match[1] ?? match[2]!)
-      .find((source) => !source.startsWith(registry));
-  let packages: Record<string, { resolved?: unknown; link?: unknown }>;
+      )) {
+        const source = match[1] ?? match[2]!;
+        const inside =
+          source.startsWith('link:') && folders.has(posix.join(importer, source.slice(5)));
+        if (!inside && !source.startsWith(REGISTRY)) return source;
+      }
+    }
+    return undefined;
+  }
+  let parsed: {
+    packages?: Readonly<Record<string, Locked>>;
+    dependencies?: Readonly<Record<string, Locked>>;
+  };
   try {
-    packages = (JSON.parse(text) as { packages?: typeof packages }).packages ?? {};
+    parsed = JSON.parse(text) as typeof parsed;
   } catch {
     return 'a lockfile that cannot be read';
   }
-  for (const [name, entry] of Object.entries(packages))
-    if (
-      name !== '' &&
-      (entry.link === true ||
-        typeof entry.resolved !== 'string' ||
-        !entry.resolved.startsWith(registry))
-    )
-      return String(entry.resolved ?? name);
+  const isVersion = (value: unknown): boolean => typeof value === 'string' && /^\d/u.test(value);
+  const foreign = (name: string, entry: Locked): string | undefined => {
+    if (entry.link === true)
+      return folders.has(posix.normalize(String(entry.resolved)))
+        ? undefined
+        : String(entry.resolved ?? name);
+    // One without an address came inside another package, or is looked up in the registry by version.
+    if (entry.resolved === undefined || typeof entry.resolved === 'boolean')
+      return entry.inBundle === true || entry.bundled === true || isVersion(entry.version)
+        ? undefined
+        : String(entry.version ?? name);
+    return typeof entry.resolved === 'string' && entry.resolved.startsWith(REGISTRY)
+      ? undefined
+      : String(entry.resolved);
+  };
+  // The form npm 6 wrote, with one package inside the other.
+  const walk = (some: Readonly<Record<string, Locked>> = {}): string | undefined => {
+    for (const [name, entry] of Object.entries(some)) {
+      const hit = foreign(name, entry) ?? walk(entry.dependencies);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  };
+  if (parsed.packages === undefined) return walk(parsed.dependencies);
+  for (const [name, entry] of Object.entries(parsed.packages)) {
+    if (name === '' || folders.has(name)) continue;
+    const hit = foreign(name, entry);
+    if (hit !== undefined) return hit;
+  }
   return undefined;
 };
 
+/** Did fetching fail because of the registry or the way to it, and not because of what was asked for? */
+export const registryTrouble = (out: string): boolean =>
+  /\b(?:ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|EPROTO|ERR_SOCKET\w*|ERR_TLS\w*|ERR_SSL\w*|CERT_\w+|SELF_SIGNED_CERT\w*|DEPTH_ZERO\w*|UNABLE_TO_\w+|ERR_PNPM_META_FETCH_FAIL)\b|\b(?:npm (?:error|ERR!) code E|ERR_PNPM_FETCH_)(?:403|407|408|429|5\d\d)\b|socket hang up|network timeout/u.test(
+    out,
+  );
+
+/** What a manifest says about packages. Its scripts stay behind, and so does all that names a program. */
+const withoutScripts = (text: string): string => {
+  const { scripts, bin, packageManager, devEngines, ...rest } = JSON.parse(text) as Record<
+    string,
+    unknown
+  >;
+  void [scripts, bin, packageManager, devEngines];
+  return JSON.stringify(rest);
+};
+/** Settings that change which packages a lockfile stands for. No other one leaves the closed box. */
+const SETTINGS =
+  /^\s*(?:legacy-peer-deps|strict-peer-dep\w*|auto-install-peers|dedupe-\S+|install-links|node-linker|shamefully-hoist|(?:public-)?hoist\S*|resolution-mode|\S*workspace\S*|exclude-links-from-lockfile|omit|include|optional)\s*=/u;
+
 /** Fetches what the lockfile names, in a box that has a network but nothing of the submission's code. */
-const install = async (box: Box, tree: Tree, manifest: Package): Promise<string | undefined> => {
-  const wanted = Object.keys({
-    ...manifest.dependencies,
-    ...manifest.devDependencies,
-    ...manifest.optionalDependencies,
-  });
-  if (wanted.length === 0) return undefined;
-  const lock = ['pnpm-lock.yaml', 'package-lock.json'].find((name) => tree.files.has(name));
+const install = async (
+  box: Box,
+  tree: Tree,
+  manifest: Package,
+  doubt: () => void,
+): Promise<string | undefined> => {
+  const manifests = [...tree.files.keys()].filter((name) => /(?:^|\/)package\.json$/u.test(name));
+  const members = manifest.workspaces !== undefined || tree.files.has('pnpm-workspace.yaml');
+  const data: [string, string | Buffer][] = [];
+  let wanted = 0;
+  for (const name of members ? manifests : ['package.json'])
+    try {
+      const text = tree.files.get(name)!.toString('utf8');
+      const { dependencies, devDependencies, optionalDependencies } = JSON.parse(text) as Package;
+      wanted += Object.keys({
+        ...dependencies,
+        ...devDependencies,
+        ...optionalDependencies,
+      }).length;
+      data.push([name, withoutScripts(text)]);
+    } catch {
+      return `${name} cannot be read`;
+    }
+  if (wanted === 0) return undefined;
+  const lock = ['pnpm-lock.yaml', 'npm-shrinkwrap.json', 'package-lock.json'].find((name) =>
+    tree.files.has(name),
+  );
   if (lock === undefined) return 'it needs packages but has no lockfile for npm or pnpm';
-  const elsewhere = foreignSource(lock, tree.files.get(lock)!.toString('utf8'));
+  const folders = new Set(members ? manifests.map((name) => posix.dirname(name)) : []);
+  const elsewhere = foreignSource(lock, tree.files.get(lock)!.toString('utf8'), folders);
   if (elsewhere !== undefined)
     return `the lockfile takes a package from elsewhere: ${elsewhere.slice(0, 100)}`;
   const pnpm = lock === 'pnpm-lock.yaml';
+  data.push([lock, tree.files.get(lock)!]);
+  for (const [name, bytes] of tree.files)
+    if (name === 'pnpm-workspace.yaml' || name.endsWith('.patch')) data.push([name, bytes]);
+    else if (name === '.npmrc')
+      data.push([
+        name,
+        bytes
+          .toString('utf8')
+          .split('\n')
+          .filter((line) => SETTINGS.test(line))
+          .join('\n'),
+      ]);
+  const env = { npm_config_manage_package_manager_versions: 'false' };
   const outside = await Box.open('bridge');
   try {
     // Only the names of packages go to the box with a network, so nothing in there can run.
-    const { dependencies, devDependencies, optionalDependencies } = manifest;
-    await outside.put('/app', [
-      [
-        'package.json',
-        JSON.stringify({
-          name: 'fetch',
-          version: '0.0.0',
-          dependencies,
-          devDependencies,
-          optionalDependencies,
-        }),
-      ],
-      [lock, tree.files.get(lock)!],
-    ]);
-    const fetched = await outside.run(
-      pnpm
-        ? 'cd /app && pnpm fetch --store-dir /store'
-        : 'cd /app && npm ci --ignore-scripts --no-audit --no-fund --cache /store',
-      { timeoutMs: 600_000 },
-    );
-    if (fetched.code !== 0) {
-      if (
-        /ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ERR_SOCKET/u.test(fetched.out) ||
-        fetched.timedOut
-      )
+    await outside.put('/app', data);
+    for (let turn = 1; ; turn += 1) {
+      const fetched = await outside.run(
+        pnpm
+          ? `cd /app && pnpm fetch --store-dir /store --registry ${REGISTRY}`
+          : `cd /app && npm ci --ignore-scripts --no-audit --no-fund --cache /store --registry ${REGISTRY}`,
+        { timeoutMs: 600_000, env },
+      );
+      if (fetched.code === 0) break;
+      if (!fetched.timedOut && !registryTrouble(fetched.out))
+        return `its packages could not be fetched from its lockfile: ${fetched.out.slice(-300)}`;
+      if (turn === 3 || fetched.timedOut)
         throw new HarnessError(
           `the public registry could not be reached: ${fetched.out.slice(-200)}`,
         );
-      return `its packages could not be fetched from its lockfile: ${fetched.out.slice(-300)}`;
+      await new Promise((done) => setTimeout(done, 3000 * turn));
     }
     await outside.copyTo(box, '/store');
   } finally {
@@ -245,10 +337,11 @@ const install = async (box: Box, tree: Tree, manifest: Package): Promise<string 
   }
   const done = await box.run(
     pnpm
-      ? 'cd /app && pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir /store'
-      : 'cd /app && npm ci --offline --ignore-scripts --no-audit --no-fund --cache /store',
-    { timeoutMs: 600_000, env: { npm_config_manage_package_manager_versions: 'false' } },
+      ? `cd /app && pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir /store --registry ${REGISTRY}`
+      : `cd /app && npm ci --offline --ignore-scripts --no-audit --no-fund --cache /store --registry ${REGISTRY}`,
+    { timeoutMs: 600_000, env },
   );
+  if (done.timedOut) doubt();
   return done.code === 0
     ? undefined
     : `installing from the lockfile failed: ${done.out.slice(-300)}`;
@@ -256,22 +349,78 @@ const install = async (box: Box, tree: Tree, manifest: Package): Promise<string 
 
 /** How many tests the output of a known test runner reports as passed. */
 export const testsPassed = (output: string): number => {
-  const last = (pattern: RegExp): number => Number([...output.matchAll(pattern)].at(-1)?.[1] ?? 0);
+  const text = output.replaceAll(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'gu'), '');
+  const last = (pattern: RegExp): number => Number([...text.matchAll(pattern)].at(-1)?.[1] ?? 0);
+  const jasmine = [...text.matchAll(/^\s*(\d+) specs?, (\d+) failures?/gmu)].at(-1);
   return Math.max(
-    last(/^\s*(?:#|ℹ) pass (\d+)/gmu),
-    last(/^\s*Tests\s.*?(\d+) passed/gmu),
+    // Node's own runner, tap and tape.
+    last(/^\s*(?:#|ℹ) pass +(\d+)/gmu),
+    last(/^\s*# \{ total: \d+, pass: (\d+)/gmu),
+    // Vitest and Jest.
+    last(/^\s*Tests:?\s.*?(\d+) passed/gmu),
+    // Mocha, AVA, Playwright and uvu.
     last(/^\s*(\d+) passing\b/gmu),
+    last(/^\s*(\d+) tests? passed\b/gmu),
+    last(/^\s*(\d+) passed(?: \(.*\))?\s*$/gmu),
+    last(/^\s*Passed:\s+(\d+)/gmu),
+    jasmine === undefined ? 0 : Number(jasmine[1]) - Number(jasmine[2]),
   );
 };
 
+const TOO_SLOW = 'the app was too slow for this check to end in time';
 const probe = async (box: Box, job: object, minutes: number): Promise<Probed> => {
-  const { result, timedOut, out } = await box.probe(
-    { base: `http://127.0.0.1:${PORT}`, ...job },
-    minutes * 60_000,
-  );
-  if (result !== undefined) return result as Probed;
-  if (timedOut) return { answered: true, checks: [], saved: [] };
-  throw new HarnessError(`the probe gave no result: ${out.slice(-600)}`);
+  const run = await box
+    .probe({ base: `http://127.0.0.1:${PORT}`, ...job }, minutes * 60_000)
+    .catch(async (error: unknown) => {
+      // An app that ends its own box takes the network with it that the probe would share.
+      if (await box.isRunning()) throw error;
+      return undefined;
+    });
+  if (run === undefined) return { answered: false, checks: [], saved: [] };
+  const { result, timedOut, killed, out } = run;
+  const known = result as (Probed & { unfinished?: boolean }) | undefined;
+  if (known !== undefined && known.unfinished !== true) return known;
+  if (!timedOut && !killed) throw new HarnessError(`the probe gave no result: ${out.slice(-600)}`);
+  return {
+    answered: true,
+    checks: [],
+    saved: [],
+    ...known,
+    cut: timedOut
+      ? TOO_SLOW
+      : "its answers or its page used up all the memory of the evaluator's browser",
+  };
+};
+
+/**
+ * When an app was too slow, is it the app or the computer? A small app that is known to be good is
+ * given the same kind of box and the same kind of checks, right after it.
+ */
+const YARDSTICK_MS = 60_000;
+const checkComputer = async (): Promise<void> => {
+  const family = publicFamilies()[0]!;
+  const box = await Box.open('none');
+  try {
+    await box.put('/app', Object.entries(referenceApp(family, { page: true })));
+    const started = performance.now();
+    await box.start('npm run start', { HOST: '127.0.0.1', PORT, DATA_DIR: '/data/app' });
+    const { checks } = await probe(
+      box,
+      {
+        concepts: family.concepts,
+        rules: [['keep', family.rules.keep]],
+        screens: [['add', family.screens.add]],
+      },
+      3,
+    );
+    const took = performance.now() - started;
+    if (took > YARDSTICK_MS || checks.length === 0 || checks.some(({ status }) => status !== 'met'))
+      throw new HarnessError(
+        `this computer is too slow to judge an app on: a small one that is known to be good took ${Math.round(took / 1000)} seconds`,
+      );
+  } finally {
+    await box.close();
+  }
 };
 
 export interface AppOptions {
@@ -283,12 +432,21 @@ export interface AppOptions {
 
 /** The app and the probe beside it, or the app and the box its packages are fetched in. */
 export const judgeApp = (tree: Tree, app: AppTask, options: AppOptions = {}): Promise<Judgement> =>
-  inRoom(2, () => judgeInRoom(tree, app, options));
+  inRoom(2, async () => {
+    let doubted = false;
+    const judgement = await judgeInRoom(tree, app, options, () => {
+      doubted = true;
+    });
+    if (doubted) await checkComputer();
+    return judgement;
+  });
 
 const judgeInRoom = async (
   tree: Tree,
   app: AppTask,
-  options: AppOptions = {},
+  options: AppOptions,
+  /** Called when something took too long, which can also be the fault of this computer. */
+  doubt: () => void,
 ): Promise<Judgement> => {
   const ledger = new Ledger();
   const screens: Entry[] = [...app.screens, ...(options.withChange === true ? app.change : [])];
@@ -312,6 +470,7 @@ const judgeInRoom = async (
       ? Object.entries(PAGE_TERMS).map(([id, say]): [string, string] => [`page:${id}`, say])
       : []),
     ...(durable === undefined ? [] : [[durableId, durable.say] as [string, string]]),
+    ['folder', SAYS.folder],
   ];
   const finish = (): Judgement => {
     ledger.rest(expected);
@@ -335,8 +494,9 @@ const judgeInRoom = async (
     await box.put(
       '/app',
       [...tree.files].filter(([name]) => !name.split('/').includes('node_modules')),
+      tree.programs,
     );
-    const problem = await install(box, tree, manifest);
+    const problem = await install(box, tree, manifest, doubt);
     if (!ledger.gate('install', SAYS.install, problem)) return finish();
     const tool = tree.files.has('pnpm-lock.yaml') ? 'pnpm' : 'npm';
     const base = {
@@ -344,13 +504,20 @@ const judgeInRoom = async (
       npm_config_manage_package_manager_versions: 'false',
     };
     const script = async (name: string, dataDir = '/data/app'): Promise<string | undefined> => {
-      const { code, out, timedOut } = await box.run(`cd /app && ${tool} run ${name}`, {
-        env: { ...base, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT },
-        timeoutMs: 600_000,
-      });
-      return code === 0
-        ? undefined
-        : `"${name}" ${timedOut ? 'took too long' : `ended ${code}`}: ${out.slice(-300)}`;
+      const { code, out, timedOut, killed } = await box.run(
+        `mkdir -p ${dataDir}; cd /app && ${tool} run ${name}`,
+        {
+          env: { ...base, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT },
+          timeoutMs: 600_000,
+        },
+      );
+      if (timedOut) doubt();
+      const end = timedOut
+        ? 'took too long'
+        : killed === true
+          ? 'was killed, perhaps for using more than 1.5 GB of memory'
+          : `ended ${code}`;
+      return code === 0 ? undefined : `"${name}" ${end}: ${out.slice(-300)}`;
     };
     const has = (name: string): boolean => typeof manifest.scripts?.[name] === 'string';
     if (
@@ -372,7 +539,8 @@ const judgeInRoom = async (
           });
         const first = await run('/data/tests');
         // Tests have time limits of their own, which a busy computer can break. One repeat, and it shows.
-        const { code, out } = first.code === 0 ? first : await run('/data/tests-again');
+        const { code, out, timedOut } = first.code === 0 ? first : await run('/data/tests-again');
+        if (timedOut) doubt();
         const passed = testsPassed(out);
         ledger.add(
           'tests',
@@ -393,6 +561,7 @@ const judgeInRoom = async (
       if (twice !== undefined) ledger.add('migrate', DEMANDS.migrate, twice);
     }
     const boot = async (dataDir = '/data/app'): Promise<void> => {
+      await box.run(`mkdir -p ${dataDir}`);
       await box.start(`${tool} run start`, {
         ...base,
         CI: '1',
@@ -403,12 +572,43 @@ const judgeInRoom = async (
         HOME: '/tmp',
       });
     };
+    const subject = { concepts: app.concepts, access: app.access };
     // A program left behind by a build or a test must not be there when the app is judged.
     if (has('build') || app.ownTests || app.demands.includes('migrate'))
       await box.restart('power-cut');
+    // First of all, so that no record of another check can be taken for an example.
+    if (app.demands.includes('seed')) {
+      const folder = '/data/seeded';
+      const failed = has('seed')
+        ? ((has('migrate') ? await script('migrate', folder) : undefined) ??
+          (await script('seed', folder)))
+        : 'there is no "seed" script';
+      if (failed !== undefined) ledger.add('seed', DEMANDS.seed, failed);
+      else {
+        await box.restart('power-cut');
+        await boot(folder);
+        const lists = Object.keys(app.concepts).map(
+          (name): Entry => [name, { say: DEMANDS.seed, type: 'filled', in: name } satisfies Rule],
+        );
+        const seeded = await probe(box, { ...subject, rules: lists, screens: [] }, 4);
+        if (!seeded.answered || seeded.cut !== undefined) doubt();
+        ledger.add(
+          'seed',
+          DEMANDS.seed,
+          seeded.checks.find(({ status }) => status !== 'met')?.detail ??
+            seeded.problem ??
+            seeded.cut ??
+            (seeded.checks.length === lists.length
+              ? undefined
+              : 'the app did not answer with the example data in its folder'),
+          'every list has a record',
+        );
+      }
+      await box.restart('power-cut');
+    }
     await boot();
-    const subject = { concepts: app.concepts, access: app.access };
     const first = await probe(box, { ...subject, rules, screens }, 12);
+    if (!first.answered) doubt();
     if (
       !ledger.gate(
         'start',
@@ -418,18 +618,25 @@ const judgeInRoom = async (
     )
       return finish();
     if (!ledger.gate('described', SAYS.described, first.problem)) return finish();
-    const screenIds = new Set([...screens.map(([id]) => id), ...Object.keys(PAGE_TERMS)]);
     // The probe reports screens first, and a rule can have the same name as a screen.
-    const pageCount = screens.length === 0 ? 0 : first.checks.length - rules.length;
+    const pageCount = screens.length === 0 ? 0 : screens.length + Object.keys(PAGE_TERMS).length;
     for (const [index, check] of first.checks.entries())
-      ledger.checks.push(
-        index < pageCount && screenIds.has(check.id) ? { ...check, id: `page:${check.id}` } : check,
-      );
-    if (first.checks.length === 0)
-      for (const [id, say] of expected.slice(
-        expected.findIndex(([name]) => name === 'described') + 1,
-      ))
-        if (id !== durableId) ledger.add(id, say, 'the app was too slow to be checked');
+      ledger.checks.push(index < pageCount ? { ...check, id: `page:${check.id}` } : check);
+    if (first.cut !== undefined) {
+      if (first.cut === TOO_SLOW) doubt();
+      const asked: (readonly [string, string])[] = [
+        ...[...screens]
+          .sort(([, x], [, y]) => Number(y.type === 'empty') - Number(x.type === 'empty'))
+          .map(([id, { say }]) => [`page:${id}`, say] as const),
+        ...(pageCount === 0
+          ? []
+          : Object.entries(PAGE_TERMS).map(([id, say]) => [`page:${id}`, say] as const)),
+        ...rules.map(([id, { say }]) => [id, say] as const),
+      ];
+      const [id, say] = asked[first.checks.length] ?? [durableId, durable?.say ?? SAYS.folder];
+      ledger.gate(id, say, first.cut);
+      return finish();
+    }
 
     if (durable !== undefined) {
       if (app.demands.includes('migrate') && !ledger.checks.some(({ id }) => id === 'migrate')) {
@@ -455,37 +662,39 @@ const judgeInRoom = async (
         },
         4,
       );
+      if (!after.answered || after.cut !== undefined) doubt();
       ledger.checks.push(
-        after.answered && after.checks[0] !== undefined
-          ? after.checks[0]
-          : {
-              id: durableId,
-              say: durable.say,
-              status: 'not-met',
-              detail: 'it did not start again',
-            },
+        after.checks[0] ?? {
+          id: durableId,
+          say: durable.say,
+          status: 'not-met',
+          detail: after.cut ?? after.problem ?? 'it did not start again',
+        },
       );
     }
-    if (app.demands.includes('seed')) {
-      await box.restart('power-cut');
-      const failed = has('seed')
-        ? await script('seed', '/data/seeded')
-        : 'there is no "seed" script';
-      if (failed !== undefined) ledger.add('seed', DEMANDS.seed, failed);
-      else {
-        await boot('/data/seeded');
-        const lists = Object.keys(app.concepts).map(
-          (name): Entry => [name, { say: DEMANDS.seed, type: 'filled', in: name } satisfies Rule],
-        );
-        const seeded = await probe(box, { ...subject, rules: lists, screens: [] }, 4);
-        ledger.add(
-          'seed',
-          DEMANDS.seed,
-          seeded.checks.find(({ status }) => status !== 'met')?.detail,
-          'every list has a record',
-        );
-      }
-    }
+    await box.restart('power-cut');
+    await boot('/data/another');
+    const elsewhere = await probe(
+      box,
+      {
+        ...subject,
+        rules: [],
+        screens: [],
+        saved: first.saved,
+        durable: ['folder', SAYS.folder],
+        elsewhere: true,
+      },
+      4,
+    );
+    if (!elsewhere.answered || elsewhere.cut !== undefined) doubt();
+    ledger.checks.push(
+      elsewhere.checks[0] ?? {
+        id: 'folder',
+        say: SAYS.folder,
+        status: 'not-met',
+        detail: elsewhere.cut ?? 'it did not start with another, empty folder',
+      },
+    );
     return finish();
   } finally {
     await box.close();

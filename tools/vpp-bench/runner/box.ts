@@ -24,6 +24,8 @@ export interface Done {
   readonly code: number;
   readonly out: string;
   readonly timedOut: boolean;
+  /** It was killed long before its time was up, as happens when the memory is used up. */
+  readonly killed?: boolean;
 }
 interface Answer {
   readonly status: number;
@@ -276,14 +278,42 @@ export class Box {
     }
   }
 
-  async put(folder: string, files: Iterable<readonly [string, string | Buffer]>): Promise<void> {
-    await must('PUT', `/containers/${this.id}/archive?path=${folder}`, { body: tar(files) });
+  async put(
+    folder: string,
+    files: Iterable<readonly [string, string | Buffer]>,
+    programs?: ReadonlySet<string>,
+  ): Promise<void> {
+    await must('PUT', `/containers/${this.id}/archive?path=${folder}`, {
+      body: tar(files, programs),
+    });
+  }
+
+  /** What runs in a box can end the whole box. That is its own doing, and no fault of Docker's. */
+  async isRunning(): Promise<boolean> {
+    const { State } = await parsed<{ State: { Running: boolean } }>(
+      'GET',
+      `/containers/${this.id}/json`,
+    );
+    return State.Running;
   }
 
   async run(
     command: string,
     { env = {}, timeoutMs = 300_000 }: { env?: Record<string, string>; timeoutMs?: number } = {},
   ): Promise<Done> {
+    try {
+      return await this.execute(command, env, timeoutMs);
+    } catch (error) {
+      if (await this.isRunning()) throw error;
+      return { code: -1, out: 'it ended every program in its box', timedOut: false };
+    }
+  }
+  private async execute(
+    command: string,
+    env: Record<string, string>,
+    timeoutMs: number,
+  ): Promise<Done> {
+    const started = performance.now();
     // The time limit is kept inside the box, so that nothing goes on running after it.
     const limit = ['timeout', '--kill-after=5', String(Math.ceil(timeoutMs / 1000))];
     const { Id } = await parsed<{ Id: string }>('POST', `/containers/${this.id}/exec`, {
@@ -300,7 +330,10 @@ export class Box {
     });
     const { ExitCode } = await parsed<{ ExitCode: number | null }>('GET', `/exec/${Id}/json`);
     const code = ExitCode ?? -1;
-    return { code, out: unframe(raw), timedOut: code === 124 || code === 137 };
+    const stopped = code === 124 || code === 137;
+    // A little early still counts, since the two clocks do not start together.
+    const timedOut = stopped && performance.now() - started >= timeoutMs - 1000;
+    return { code, out: unframe(raw), timedOut, killed: code === 137 && !timedOut };
   }
 
   async start(command: string, env: Record<string, string>): Promise<void> {
@@ -314,7 +347,11 @@ export class Box {
     await must('POST', `/exec/${Id}/start`, { json: { Detach: true, Tty: false } });
   }
   async log(): Promise<string> {
-    return (await this.run('tail -c 600 /tmp/start.log', { timeoutMs: 10_000 })).out.trim();
+    // An app that has used up all the processes of its box leaves none for this either.
+    const said = await this.run('tail -c 600 /tmp/start.log', { timeoutMs: 10_000 }).catch(
+      () => undefined,
+    );
+    return said?.out.trim() ?? 'its output could not be read';
   }
 
   /** Ends everything in the box and starts it again with its files. */
@@ -324,8 +361,11 @@ export class Box {
       await this.run(
         'for p in /proc/[0-9]*; do n=${p#/proc/}; [ "$n" = 1 ] || [ "$n" = $$ ] || [ "$n" = $PPID ] || grep -qa "^sleep" "$p/cmdline" 2>/dev/null || kill -TERM "$n" 2>/dev/null; done; sleep 1.5',
         { timeoutMs: 30_000 },
-      );
-    await must('POST', `/containers/${this.id}/kill`);
+      ).catch(() => undefined);
+    const { status } = await engine('POST', `/containers/${this.id}/kill`);
+    // 409: it does not run, because the app ended it.
+    if (status >= 300 && status !== 409)
+      throw new HarnessError(`Docker answered ${status} when a box was to be stopped`);
     await must('POST', `/containers/${this.id}/wait`);
     await must('POST', `/containers/${this.id}/start`);
   }
@@ -345,7 +385,7 @@ export class Box {
   async probe(
     job: object,
     timeoutMs: number,
-  ): Promise<{ result?: unknown; timedOut: boolean; out: string }> {
+  ): Promise<{ result?: unknown; timedOut: boolean; killed: boolean; out: string }> {
     const mark = `VPPBENCH-${randomBytes(12).toString('hex')}:`;
     const id = await create(
       PROBE_IMAGE,
@@ -359,11 +399,12 @@ export class Box {
       await must('PUT', `/containers/${id}/archive?path=/tmp`, {
         body: tar([['job.json', JSON.stringify({ ...job, mark })]]),
       });
-      const { out, timedOut } = await finish(id, timeoutMs);
+      const { code, out, timedOut } = await finish(id, timeoutMs);
       const line = out.split('\n').findLast((text) => text.startsWith(mark));
       return {
         ...(line === undefined ? {} : { result: JSON.parse(line.slice(mark.length)) as unknown }),
         timedOut,
+        killed: code === 137 && !timedOut,
         out,
       };
     } finally {
