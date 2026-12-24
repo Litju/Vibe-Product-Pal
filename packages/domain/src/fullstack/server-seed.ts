@@ -1,4 +1,5 @@
 import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { swap } from './access-server';
 import { jsLiteral, jsString } from './naming';
 import { dependencyOrder } from './server-sql';
 
@@ -25,17 +26,23 @@ const rowLiteral = (
   entity: SystemEntity,
   row: Readonly<Record<string, string | number | boolean | null>>,
   plurals: ReadonlyMap<string, string>,
+  scoped: boolean,
 ): string => {
-  const cells: string[] = [];
+  const cells: string[] = scoped ? ['...owner'] : [];
   for (const field of entity.fields) {
-    const value = row[field.name];
+    // The table type asks for a required column even when the database has a default for it.
+    const value = row[field.name] ?? (scoped && field.required ? field.defaultValue : undefined);
     if (value === undefined) continue;
     cells.push(jsString(field.name) + ': ' + renderValue(field, value, plurals));
   }
   return '{ ' + cells.join(', ') + ' }';
 };
 
-const seedBlock = (entity: SystemEntity, plurals: ReadonlyMap<string, string>): string => {
+const seedBlock = (
+  entity: SystemEntity,
+  plurals: ReadonlyMap<string, string>,
+  scoped: boolean,
+): string => {
   const table = entity.plural + 'Table';
   const existing = entity.plural + 'Existing';
   const inserts = (entity.seed ?? []).map(
@@ -45,7 +52,7 @@ const seedBlock = (entity: SystemEntity, plurals: ReadonlyMap<string, string>): 
       '.push(first(await tx.insert(' +
       table +
       ').values(' +
-      rowLiteral(entity, row, plurals) +
+      rowLiteral(entity, row, plurals, scoped) +
       ').returning({ id: ' +
       table +
       '.id })));',
@@ -58,6 +65,7 @@ const seedBlock = (entity: SystemEntity, plurals: ReadonlyMap<string, string>): 
       table +
       '.id }).from(' +
       table +
+      (scoped ? ').where(eq(' + table + '.organization_id, owner.organization_id)' : '') +
       ').orderBy(asc(' +
       table +
       '.id));',
@@ -71,6 +79,7 @@ const seedBlock = (entity: SystemEntity, plurals: ReadonlyMap<string, string>): 
 
 /** seed.ts: synthetic rows in dependency order, each entity seeded only when its table is empty. */
 export const seedTs = (model: SystemDataModel): string => {
+  const scoped = model.access !== undefined;
   const seeded = dependencyOrder(model.entities).filter((entity) => (entity.seed ?? []).length > 0);
   const tables = seeded.map((entity) => entity.plural + 'Table');
   const keys = model.entities.map((entity) => entity.plural + ': []').join(', ');
@@ -100,7 +109,7 @@ export const seedTs = (model: SystemDataModel): string => {
     'export const seedDatabase = async (opened: OpenedDatabase): Promise<void> => {',
     '  await opened.db.transaction(async (tx) => {',
     '    const ids: Ids = { ' + keys + ' };',
-    ...seeded.map((entity) => seedBlock(entity, plurals)),
+    ...seeded.map((entity) => seedBlock(entity, plurals, scoped)),
     '  });',
     '};',
     '',
@@ -116,5 +125,40 @@ export const seedTs = (model: SystemDataModel): string => {
     '}',
     '',
   ];
-  return lines.join('\n');
+  const source = lines.join('\n');
+  return scoped ? seedForAccount(source) : source;
 };
+
+/**
+ * With accounts, the rows go to an organization that someone created by signing up. The seed
+ * makes no account of its own: a known password would be a way in.
+ */
+const seedForAccount = (source: string): string =>
+  (
+    [
+      ['an entity whose table already has rows is', 'what an organization already has rows of is'],
+      ["import { asc } from 'drizzle-orm';", "import { asc, eq } from 'drizzle-orm';"],
+      [
+        "import { openDatabase, type OpenedDatabase } from './db.ts';",
+        "import { membershipsTable, usersTable } from './auth/tables.ts';\nimport { openDatabase, type OpenedDatabase } from './db.ts';",
+      ],
+      [
+        'export const seedDatabase = async (opened: OpenedDatabase): Promise<void> => {\n  await opened.db.transaction(async (tx) => {\n',
+        [
+          '/** Rows go to the organization of SEED_EMAIL, or to the only account there is. */',
+          'export const seedDatabase = async (opened: OpenedDatabase, email = process.env.SEED_EMAIL): Promise<void> => {',
+          '  await opened.db.transaction(async (tx) => {',
+          '    const accounts = await tx',
+          '      .select({ organization_id: membershipsTable.organization_id, created_by: membershipsTable.user_id })',
+          '      .from(membershipsTable)',
+          '      .innerJoin(usersTable, eq(usersTable.id, membershipsTable.user_id))',
+          '      .where(email === undefined ? undefined : eq(usersTable.email, email.trim().toLowerCase()))',
+          '      .limit(2);',
+          '    const [owner] = accounts;',
+          '    if (owner === undefined || accounts.length > 1)',
+          "      throw new Error('Sign up in the app first, then set SEED_EMAIL to the email of that account. The seed creates no account.');",
+          '',
+        ].join('\n'),
+      ],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), source);

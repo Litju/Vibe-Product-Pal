@@ -1,4 +1,5 @@
 import type { GeneratedFile, ImplementationSpecV1 } from '../implementation-spec';
+import { ACCESS_NOT_SUPPORTED, accessRuleLines } from './access-docs';
 import { entityPaths } from './naming';
 
 /** A markdown table cell: pipes and line breaks would break the table, so both are neutralised. */
@@ -34,7 +35,8 @@ const requirementsDoc = (spec: ImplementationSpecV1): string => {
   const traced = (id: string): string[] =>
     spec.dataModel.entities
       .filter((entity) => entity.brainstormRefs.includes(id))
-      .map((entity) => entity.name);
+      .map((entity) => entity.name)
+      .concat(spec.dataModel.access?.brainstormRefs.includes(id) ? ['the access rules'] : []);
   const rows = spec.requirements.map((requirement) => {
     const by = traced(requirement.id);
     return [
@@ -134,6 +136,22 @@ const architectureDoc = (spec: ImplementationSpecV1): string => {
       '',
     );
   }
+  if (spec.dataModel.access !== undefined)
+    sections.push(
+      '## Access',
+      '',
+      '`users`, `organizations` and `memberships` are separate tables; a unique constraint keeps an account in',
+      'one organization. Every other table has `organization_id`, and its foreign keys include it, so the',
+      'database refuses a row that points into another organization. `server/auth/guard.ts` runs before every',
+      '`/api` route and applies `server/auth/policy.ts`. A route without a rule there is refused.',
+      '',
+      ...accessRuleLines(spec, spec.dataModel.access),
+      '',
+      'Not supported:',
+      '',
+      ...ACCESS_NOT_SUPPORTED.map((line) => '- ' + line),
+      '',
+    );
   sections.push('## Endpoints', '');
   sections.push(
     ...table(

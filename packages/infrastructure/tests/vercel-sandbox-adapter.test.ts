@@ -310,6 +310,11 @@ describe('RemoteProductionSandboxBackend', () => {
     const app = factory.machines[0]!.commands.find(({ detached }) => detached === true);
     expect(app).toMatchObject({ cmd: 'node', args: ['server/index.ts'] });
     expect(app!.timeoutMs).toBeGreaterThan(10 * 60_000);
+    // Sign-in works inside the frame, and only the preview's own page may send changes.
+    expect(app!.env).toMatchObject({
+      APP_ORIGIN: 'https://sandbox.example.test:3000',
+      SESSION_COOKIE: 'embedded',
+    });
   });
 
   it('stops the app here and in sandboxes other server instances opened, creating none', async () => {

@@ -5,6 +5,7 @@ import type {
 } from '../design-scene';
 import type { ImplementationGap, ImplementationSpecV1 } from '../implementation-spec';
 import type { SystemEntity } from '../system-data-model';
+import { ACCESS_ROUTE_PREFIX } from './access-client';
 import { apiKey, componentPrefix, entityModulePath, type EntityUsage } from './client-entity';
 import { entityModule } from './client-entity-module';
 import {
@@ -259,6 +260,18 @@ export const compileScreens = (
       file: 'src/screens/' + file + '.tsx',
     });
   }
+  if (model.access !== undefined)
+    for (const { path, title } of routes)
+      if (path.startsWith(ACCESS_ROUTE_PREFIX))
+        gaps.add(
+          'design',
+          path,
+          'Addresses under ' +
+            ACCESS_ROUTE_PREFIX +
+            ' belong to the account pages, so "' +
+            title +
+            '" may be hidden by one of them.',
+        );
   if (!usedRoutes.has('/') && routes.length > 0) {
     const first = routes[0]!;
     gaps.add(

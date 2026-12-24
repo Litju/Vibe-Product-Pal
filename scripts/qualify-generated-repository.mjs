@@ -24,6 +24,12 @@ import {
   runApiSteps,
   snapshotRows,
 } from '../packages/application/src/acceptance/api-checks.mjs';
+import {
+  Browser,
+  runAuthLimitSteps,
+  runAuthSteps,
+  signUpClient,
+} from '../packages/application/src/acceptance/auth-checks.mjs';
 import { runBrowserSteps } from './qualify/browser.mjs';
 import { IsolationUnavailable, POSTGRES_IMAGE, QualifierSandbox } from './qualify/container.mjs';
 import { coverageOf } from '../packages/application/src/acceptance/coverage.mjs';
@@ -275,26 +281,41 @@ const main = async () => {
       });
     const base = () => sandbox?.server?.base ?? '';
     const entities = spec?.dataModel.entities ?? [];
+    const access = spec?.dataModel.access;
 
     /** The API checks, then the same rows again after a restart on the same data. */
     const judge = async ({ prefix, ids, startIds, env, tag: runTag }) => {
       await start(ids.start, startIds.name, startIds.requires, env);
       await health(ids.health, [ids.start]);
+      // An app with sign-in is used by the administrator of a new organization.
+      let client = makeClient(base());
+      if (access !== undefined)
+        await ledger.step({
+          id: ids.signedIn,
+          name: 'sign up through the API',
+          requires: [ids.health],
+          run: async () => {
+            client = await signUpClient(base(), runTag);
+            return { ok: true, detail: 'signed in as the administrator of a new organization' };
+          },
+        });
+      const ready = access === undefined ? ids.health : ids.signedIn;
       const sampler = await runApiSteps({
+        client,
         ledger,
         prefix,
         base: base(),
         spec,
         tag: runTag,
-        requires: [ids.health],
+        requires: [ready],
       });
       let rows = new Map();
       await ledger.step({
         id: ids.rows,
         name: 'note every row before the restart',
-        requires: [ids.health, 'specification'],
+        requires: [ready, 'specification'],
         run: async () => {
-          rows = await snapshotRows({ base: base(), sampler });
+          rows = await snapshotRows({ base: base(), sampler, client });
           return { ok: true, detail: `${[...rows.values()].flat().length} rows` };
         },
       });
@@ -307,14 +328,25 @@ const main = async () => {
         entities,
         rows,
         requires: [ids.restart, ids.rows],
+        // The same person after the restart: a session is data the app has to keep too.
+        client: client.browser
+          ? (client = new Browser(base(), client.browser.cookies).client)
+          : makeClient(base()),
       });
+      return client;
     };
+    /** Accounts, roles and organizations. Last on its server, because it uses up its limits. */
+    const judgeAccess = (prefix, restart, runTag) =>
+      access === undefined
+        ? undefined
+        : runAuthSteps({ ledger, prefix, base: base(), spec, tag: runTag, requires: [restart] });
 
-    await judge({
+    const client = await judge({
       prefix: 'api',
       ids: {
         start: 'start',
         health: 'health',
+        signedIn: 'signed-in',
         rows: 'rows',
         stop: 'stop-1',
         restart: 'restart',
@@ -331,9 +363,32 @@ const main = async () => {
       tag,
       requires: ['restart'],
       repoRoot,
+      cookies: client.browser?.cookies,
     });
     await browser.close();
+    await judgeAccess('api', 'restart', `${tag}a`);
     await stop('stop-2', ['restart']);
+
+    // Expiry and the limits on signing up need a server of their own, with short lifetimes.
+    if (access !== undefined) {
+      const lifetimes = { idle: 4, max: 9, invitation: 3 };
+      await start('limits:start', 'start a server with short lifetimes', ['build', 'stop-2'], {
+        DATA_DIR: '/tmp/limits',
+        SESSION_IDLE_SECONDS: String(lifetimes.idle),
+        SESSION_MAX_SECONDS: String(lifetimes.max),
+        INVITATION_SECONDS: String(lifetimes.invitation),
+      });
+      await runAuthLimitSteps({
+        ledger,
+        prefix: 'api',
+        base: base(),
+        spec,
+        tag,
+        requires: ['limits:start'],
+        lifetimes,
+      });
+      await stop('limits:stop', ['limits:start']);
+    }
 
     // --- PostgreSQL -----------------------------------------------------
     if (options.postgres) {
@@ -358,6 +413,7 @@ const main = async () => {
         ids: {
           start: 'pg:start',
           health: 'pg:health',
+          signedIn: 'pg:signed-in',
           rows: 'pg:rows',
           stop: 'pg:stop',
           restart: 'pg:restart',
@@ -369,6 +425,7 @@ const main = async () => {
         env,
         tag: `${tag}p`,
       });
+      await judgeAccess('pg', 'pg:restart', `${tag}q`);
       await stop('pg:stop-2', ['pg:restart']);
     }
 

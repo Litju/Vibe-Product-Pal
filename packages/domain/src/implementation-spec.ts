@@ -8,7 +8,8 @@ import {
 } from './system-data-model';
 import { changedDecisions, type DecisionChange } from './plan-authority';
 import type { AcceptedDecision, AcceptedRequirementDetail, SystemPayloadV1 } from './system';
-import { endpointPath, entityPaths, screenFile } from './fullstack/naming';
+import { entityAccessFor, type SystemAccess } from './system-access';
+import { ACCESS_PATHS, endpointPath, entityPaths, screenFile } from './fullstack/naming';
 
 /**
  * What the Product arena is built from: one derived, versioned contract over the
@@ -42,7 +43,7 @@ export interface ImplementationEndpoint {
   readonly path: string;
   readonly entity: string;
   readonly successStatus: 200 | 201 | 204;
-  readonly errorStatuses: readonly (400 | 404 | 409 | 422)[];
+  readonly errorStatuses: readonly (400 | 401 | 403 | 404 | 409 | 415 | 422)[];
 }
 
 export type AcceptancePredicateKind =
@@ -57,7 +58,22 @@ export type AcceptancePredicateKind =
   | 'persistence-restart'
   | 'ui-screen'
   | 'ui-navigation'
-  | 'ui-form-submit';
+  | 'ui-form-submit'
+  /** Only where the data model has an `access` contract. */
+  | 'auth-registration'
+  | 'auth-sign-in'
+  | 'auth-session'
+  | 'auth-csrf'
+  | 'auth-rate-limit'
+  | 'auth-required'
+  | 'auth-invitation'
+  | 'auth-member'
+  | 'auth-last-admin'
+  | 'auth-tenant'
+  | 'auth-role'
+  | 'auth-own-rows'
+  | 'auth-guard'
+  | 'ui-auth';
 
 export interface AcceptancePredicate {
   readonly id: string;
@@ -139,7 +155,15 @@ const ERRORS_FOR: Readonly<Record<EntityOperation, ImplementationEndpoint['error
   delete: [404, 409],
 };
 
-const endpointsFor = (entity: SystemEntity): ImplementationEndpoint[] =>
+/** With sign-in, any request can lack a session or permission, and a body must be sent as JSON. */
+const withAccessErrors = (operation: EntityOperation): ImplementationEndpoint['errorStatuses'] =>
+  [
+    ...ERRORS_FOR[operation],
+    ...([401, 403] as const),
+    ...(operation === 'create' || operation === 'update' ? ([415] as const) : []),
+  ].sort((left, right) => left - right);
+
+const endpointsFor = (entity: SystemEntity, signedIn: boolean): ImplementationEndpoint[] =>
   entity.operations.map((operation) => {
     const oneRow = operation === 'read' || operation === 'update' || operation === 'delete';
     return {
@@ -148,7 +172,7 @@ const endpointsFor = (entity: SystemEntity): ImplementationEndpoint[] =>
       path: endpointPath(entity, oneRow),
       entity: entity.name,
       successStatus: SUCCESS_FOR[operation],
-      errorStatuses: ERRORS_FOR[operation],
+      errorStatuses: signedIn ? withAccessErrors(operation) : ERRORS_FOR[operation],
     };
   });
 
@@ -196,6 +220,157 @@ export const asksForAccessControl = (statement: string): boolean =>
         ),
     );
 
+/** Ways to sign in or recover an account that no generated app has. */
+const UNSUPPORTED_SIGN_IN: readonly (readonly [RegExp, string])[] = [
+  [
+    /\b(?:verif(?:y|ies|ied)|confirm(?:s|ed)?) (?:\w+ ){0,3}e-?mails?\b|\be-?mail (?:address )?(?:verification|confirmation)\b/giu,
+    'email verification',
+  ],
+  [
+    /\b(?:reset|recover|forg[oe]t(?:ten)?)\w* (?:\w+ ){0,3}(?:passwords?|accounts?)\b|\b(?:password|account) (?:reset|recovery)\b/giu,
+    'password recovery by email',
+  ],
+  [
+    /\b(?:oauth|open ?id|saml|sso|single sign[ -]?on|social (?:login|sign[ -]?in)|(?:sign|log)[ -]?in with (?:google|github|microsoft|apple|facebook))\b/giu,
+    'sign-in through another service',
+  ],
+  [
+    /\b(?:mfa|2fa|(?:two|multi)[ -]?factor|authenticator apps?|passkeys?)\b/giu,
+    'a second sign-in factor',
+  ],
+  [/\bmagic links?\b|\bpasswordless\b/giu, 'sign-in without a password'],
+  [
+    /\b(?:switch(?:es|ing)? (?:between )?|several |multiple |many |more than one )(?:organi[sz]ations?|workspaces?|teams?|tenants?)\b/giu,
+    'one account in several organizations',
+  ],
+];
+const OWN_ROWS_ASKED =
+  /\b(?:only (?:see|view|read|edit|change|delete|access|manage)|(?:see|view|read|edit|change|delete|access|manage)s? only) (?:their|his|her|its|his or her) own\b/iu;
+const RESTRICTED_ROLE_ASKED =
+  /\bonly (?:\w+ ){1,8}(?:can|may|should|is allowed to|are allowed to) (?:see|view|read|edit|change|delete|approve|access|manage)\b/iu;
+
+/**
+ * What a decision asks for that the access contract does not carry. The contract is the only
+ * evidence: a decision it does not trace to, a rule it does not contain and a way to sign in
+ * that is never generated all stay open.
+ */
+const openAccessRequests = (
+  requirement: ImplementationRequirement,
+  model: SystemDataModel,
+  access: SystemAccess,
+): string[] => {
+  const { statement } = requirement;
+  const open: string[] = [];
+  if (asksForAccessControl(statement) && !access.brainstormRefs.includes(requirement.id))
+    open.push(
+      'asks for sign-in, roles or private data, but the access rules do not say that they answer it.',
+    );
+  if (
+    OWN_ROWS_ASKED.test(statement) &&
+    !access.entities.some(({ ownRows }) => ownRows !== undefined)
+  )
+    open.push('limits people to their own rows, but no access rule does.');
+  const limits = model.entities.some((entity) => {
+    const rule = entityAccessFor(access, entity.name);
+    return (
+      rule.ownRows !== undefined ||
+      (rule.guards ?? []).length > 0 ||
+      entity.operations.some(
+        (operation) => (rule.allow[operation] ?? []).length < access.roles.length,
+      )
+    );
+  });
+  if (RESTRICTED_ROLE_ASKED.test(statement) && !limits)
+    open.push('limits something to one role, but every role may do everything.');
+  const missing = UNSUPPORTED_SIGN_IN.filter(([pattern]) =>
+    statement
+      .split(/[.;!?\n]/u)
+      .some((sentence) =>
+        [...sentence.matchAll(pattern)].some(
+          (match) =>
+            !RULED_OUT_BEFORE.test(sentence.slice(0, match.index)) &&
+            !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
+        ),
+      ),
+  ).map(([, what]) => what);
+  if (missing.length > 0) open.push(`asks for ${missing.join(' and ')}, which is not generated.`);
+  return open;
+};
+
+/** What the accounts, roles and organizations must be shown to do. */
+const accessPredicates = (
+  model: SystemDataModel,
+  access: SystemAccess,
+): readonly AcceptancePredicate[] => {
+  const predicates: AcceptancePredicate[] = [];
+  const add = (
+    kind: AcceptancePredicateKind,
+    target: string,
+    statement: string,
+    refs: readonly string[] = [],
+  ) =>
+    predicates.push({
+      id: `${kind}:${target}`,
+      kind,
+      statement,
+      requirementIds: [...new Set([...access.brainstormRefs, ...refs])],
+      target,
+    });
+  add('auth-registration', 'account', 'Signing up creates one organization and its administrator.');
+  add('auth-sign-in', 'account', 'An unknown email and a wrong password get the same refusal.');
+  add('auth-session', 'sign-out', 'Signing out ends the session on the server.');
+  add('auth-session', 'everywhere', 'Signing out everywhere ends every session of the account.');
+  add('auth-session', 'password', 'A new password ends the sessions the old one opened.');
+  add('auth-session', 'expiry', 'A session ends when it is idle too long or too old.');
+  add('auth-csrf', 'origin', 'A change sent from another site is refused.');
+  add('auth-rate-limit', 'sign-in', 'Repeated wrong passwords are refused for a while.');
+  add('auth-required', 'routes', 'Every API route without a rule, and every visitor, is refused.');
+  add(
+    'auth-invitation',
+    'single-use',
+    'An invitation link works once, even when used twice at once.',
+  );
+  add('auth-invitation', 'expiry', 'An expired or cancelled invitation link does not work.');
+  add('auth-member', 'role', 'A new role applies at once and ends the sessions of the member.');
+  add('auth-member', 'removal', 'A removed member loses access at once.');
+  add('auth-last-admin', 'organization', 'An organization always keeps an administrator.');
+  for (const entity of model.entities) {
+    const rule = entityAccessFor(access, entity.name);
+    add(
+      'auth-tenant',
+      entity.name,
+      `${entity.label} rows of another organization cannot be seen, changed or referenced.`,
+      entity.brainstormRefs,
+    );
+    if (
+      entity.operations.some(
+        (operation) => (rule.allow[operation] ?? []).length < access.roles.length,
+      )
+    )
+      add(
+        'auth-role',
+        entity.name,
+        `Each role can do with ${entity.label} rows only what its rule allows.`,
+        entity.brainstormRefs,
+      );
+    if (rule.ownRows?.roles.some((role) => rule.allow.create?.includes(role)))
+      add(
+        'auth-own-rows',
+        entity.name,
+        `People limited to their own ${entity.label} rows cannot reach the rows of others.`,
+        entity.brainstormRefs,
+      );
+    for (const guard of rule.guards ?? [])
+      add('auth-guard', `${entity.name}.${guard.id}`, guard.message, entity.brainstormRefs);
+  }
+  add('ui-auth', 'sign-in', 'A visitor sees the sign-in form and no data.');
+  add('ui-auth', 'sign-up', 'The sign-up form creates an account and opens the app.');
+  add('ui-auth', 'sign-out', 'The sign-out button returns to the sign-in form.');
+  add('ui-auth', 'accept-invite', 'An invitation link opens a form that joins the organization.');
+  add('ui-auth', 'members', 'An administrator can invite a member and copy the link.');
+  return predicates;
+};
+
 /**
  * Derives the implementation contract from exact accepted snapshots.
  *
@@ -209,6 +384,7 @@ export const deriveImplementationSpec = (
   const { system, design } = input;
   const model: SystemDataModel = system.dataModel ?? { entities: [] };
   const hasServer = model.entities.length > 0;
+  const access = hasServer ? model.access : undefined;
   const profile: ImplementationProfile = hasServer
     ? 'fullstack-hono-pglite.v1'
     : 'frontend-only.v1';
@@ -219,7 +395,9 @@ export const deriveImplementationSpec = (
       statement: decision.value,
       ...decision.requirement,
     }));
-  const endpoints = hasServer ? model.entities.flatMap(endpointsFor) : [];
+  const endpoints = hasServer
+    ? model.entities.flatMap((entity) => endpointsFor(entity, access !== undefined))
+    : [];
 
   const predicates: AcceptancePredicate[] = [];
   for (const entity of hasServer ? model.entities : []) {
@@ -291,6 +469,7 @@ export const deriveImplementationSpec = (
       else add('invariant', `${entity.name}.${invariant.id}`, invariant.message);
     }
   }
+  if (access !== undefined) predicates.push(...accessPredicates(model, access));
   for (const screen of design.screens) {
     predicates.push({
       id: `ui-screen:${screen.id}`,
@@ -313,6 +492,7 @@ export const deriveImplementationSpec = (
     const paths = model.entities
       .filter((entity) => entity.brainstormRefs.includes(requirement.id))
       .flatMap((entity) => entityPaths(entity));
+    if (access?.brainstormRefs.includes(requirement.id)) paths.push(...ACCESS_PATHS);
     traces.push({
       sourceId: requirement.id,
       sourceKind: 'requirement',
@@ -343,7 +523,7 @@ export const deriveImplementationSpec = (
   for (const screen of design.screens)
     traces.push({ sourceId: screen.id, sourceKind: 'screen', paths: [screenFile(screen.name)] });
   for (const component of system.components) {
-    const paths = componentPaths(component.kind, hasServer);
+    const paths = componentPaths(component.kind, hasServer, access !== undefined);
     if (paths !== null) traces.push({ sourceId: component.id, sourceKind: 'component', paths });
   }
 
@@ -358,7 +538,10 @@ export const deriveImplementationSpec = (
         requirement.id,
         `"${requirement.title}" is a quality of the whole app. No generated code or test shows that it is met, so check it by hand.`,
       );
-    else if (!model.entities.some((entity) => entity.brainstormRefs.includes(requirement.id)))
+    else if (
+      !model.entities.some((entity) => entity.brainstormRefs.includes(requirement.id)) &&
+      !access?.brainstormRefs.includes(requirement.id)
+    )
       gap(
         'requirement',
         requirement.id,
@@ -370,7 +553,15 @@ export const deriveImplementationSpec = (
         `${requirement.id}-criteria`,
         `"${requirement.title}" has ${criteria} acceptance ${criteria === 1 ? 'check' : 'checks'} written in the plan. The generated tests follow the data model, not that wording, so go through ${criteria === 1 ? 'it' : 'them'} by hand.`,
       );
-    if (hasServer && asksForAccessControl(requirement.statement))
+    if (access !== undefined) {
+      const open = openAccessRequests(requirement, model, access);
+      if (open.length > 0)
+        gap(
+          'requirement',
+          `${requirement.id}-access-control`,
+          `"${requirement.title}" ${open.join(' It also ')}`,
+        );
+    } else if (hasServer && asksForAccessControl(requirement.statement))
       gap(
         'requirement',
         `${requirement.id}-access-control`,
@@ -426,7 +617,7 @@ export const deriveImplementationSpec = (
         component.id,
         `${component.kind} component "${component.name}" is not generated in the frontend-only profile; the data model is empty.`,
       );
-    if (component.kind === 'Auth')
+    if (component.kind === 'Auth' && access === undefined)
       gap(
         'system',
         `${component.id}-access-control`,
@@ -521,7 +712,12 @@ export const outdatedRequirements = (
 };
 
 /** Generated paths for a System component; null when the component carries no implementation trace. */
-const componentPaths = (kind: string | undefined, hasServer: boolean): string[] | null => {
+const componentPaths = (
+  kind: string | undefined,
+  hasServer: boolean,
+  signedIn: boolean,
+): string[] | null => {
+  if (kind === 'Auth') return signedIn ? [...ACCESS_PATHS] : null;
   if (kind === 'Client') return ['src/App.tsx'];
   if (kind === 'API' || kind === 'Service') return hasServer ? ['server/app.ts'] : null;
   if (kind === 'Database') return hasServer ? ['server/db.ts', 'server/schema.ts'] : null;

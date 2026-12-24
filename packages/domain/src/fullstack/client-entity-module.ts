@@ -51,6 +51,12 @@ export const entityModule = (
   usage: EntityUsage,
 ): string => {
   const P = componentPrefix(entity);
+  /** With an access contract, a component asks what the role may do before it shows a control. */
+  const signedIn = model.access !== undefined;
+  const component = (name: string) =>
+    signedIn ? 'function ' + P + name + 'View' : 'export function ' + P + name;
+  const when = (condition: string, control: string) =>
+    signedIn ? '{' + condition + ' ? ' + control + ' : null}' : control;
   const key = apiKey(entity);
   const label = labelFunction(entity);
   const canEdit = entity.operations.includes('update');
@@ -93,6 +99,7 @@ export const entityModule = (
     "import { useReferenceOptions, type ReferenceLoaders } from '../components/useReferenceOptions';",
     "import { ErrorMessage, StatusMessage } from '../components/Feedback';",
     "import { useSearchParam } from '../router';",
+    ...(signedIn ? ["import { usePermissions } from '../auth/permissions';"] : []),
     '',
     comment(entity.description),
     'export type ' + P + 'Field = ' + union(fields.map((field) => field.name)) + ';',
@@ -154,11 +161,8 @@ export const entityModule = (
     comment(
       'Rows with paging, filters read from the address bar, and only the row actions the API allows.',
     ),
-    'export function ' +
-      P +
-      'Table({ columns }: { readonly columns: readonly ' +
-      P +
-      'Field[] }) {',
+    component('Table') + '({ columns }: { readonly columns: readonly ' + P + 'Field[] }) {',
+    ...(signedIn ? ['  const may = usePermissions(' + literal(entity.name) + ');'] : []),
     '  const [state, setState] = useState<' + P + "TableState>({ status: 'loading' });",
     '  const [offset, setOffset] = useState(0);',
     '  const [reloadKey, setReloadKey] = useState(0);',
@@ -259,21 +263,30 @@ export const entityModule = (
     );
   if (canEdit)
     rowButtons.push(
-      '<button type="button" className="button" onClick={() => setEditId(String(row.id), \'push\')}>Edit<span className="visually-hidden"> {' +
-        label +
-        '(row)}</span></button>',
+      when(
+        "may.can('update', row)",
+        '<button type="button" className="button" onClick={() => setEditId(String(row.id), \'push\')}>Edit<span className="visually-hidden"> {' +
+          label +
+          '(row)}</span></button>',
+      ),
     );
   if (canDelete)
     rowButtons.push(
-      '<button type="button" className="button danger" onClick={() => setConfirmId(row.id)}>Delete<span className="visually-hidden"> {' +
-        label +
-        '(row)}</span></button>',
+      when(
+        "may.can('delete', row)",
+        '<button type="button" className="button danger" onClick={() => setConfirmId(row.id)}>Delete<span className="visually-hidden"> {' +
+          label +
+          '(row)}</span></button>',
+      ),
     );
 
   const cellValue =
     transition !== undefined && transitionField !== undefined
       ? [
-          '{column === ' + literal(transitionField.name) + ' ? (',
+          '{column === ' +
+            literal(transitionField.name) +
+            (signedIn ? " && may.can('update', row)" : '') +
+            ' ? (',
           '                      <select',
           '                        aria-label={"Change state of " + ' + label + '(row)}',
           '                        value={String(row.' + transitionField.name + ')}',
@@ -284,7 +297,13 @@ export const entityModule = (
             T +
             'From(String(row.' +
             transitionField.name +
-            ')).map((option) => (',
+            '))' +
+            (signedIn
+              ? '.filter((option) => option === row.' +
+                transitionField.name +
+                ' || may.canSet(column, option))'
+              : '') +
+            '.map((option) => (',
           '                          <option key={option} value={option}>{option}</option>',
           '                        ))}',
           '                      </select>',
@@ -376,13 +395,14 @@ export const entityModule = (
     comment(
       'Create or edit one row. Checks in the browser, shows the server field errors, and keeps the values when a save fails.',
     ),
-    'export function ' + P + 'Form({ mode, id, fields, formId, submitLabel = "Save" }: {',
+    component('Form') + '({ mode, id, fields, formId, submitLabel = "Save" }: {',
     "  readonly mode: 'create' | 'edit';",
     '  readonly id?: number;',
     '  readonly fields: readonly ' + P + 'Field[];',
     '  readonly formId: string;',
     '  readonly submitLabel?: string;',
     '}) {',
+    ...(signedIn ? ['  const may = usePermissions(' + literal(entity.name) + ');'] : []),
     '  const uid = useId();',
     "  const [, setEditId] = useSearchParam('edit');",
     '  const references = useReferenceOptions(REFERENCE_LOADERS);',
@@ -423,7 +443,13 @@ export const entityModule = (
         'From(String(row.' +
         transitionField.name +
         '));',
-      '      return states.map((state) => ({ value: state, label: state }));',
+      '      return states' +
+        (signedIn
+          ? '.filter((state) => state === row?.' +
+            transitionField.name +
+            ' || may.canSet(name, state))'
+          : '') +
+        '.map((state) => ({ value: state, label: state }));',
       '    }',
     );
   out.push(
@@ -515,7 +541,7 @@ export const entityModule = (
   // Filter, metric and detail
   out.push(
     comment('One filter control, bound to the address bar so it survives a reload.'),
-    'export function ' + P + 'Filter({ field }: { readonly field: ' + P + 'FilterField }) {',
+    component('Filter') + '({ field }: { readonly field: ' + P + 'FilterField }) {',
     '  const uid = useId();',
     '  const [value, setValue] = useSearchParam(field);',
     '  const references = useReferenceOptions(REFERENCE_LOADERS);',
@@ -537,9 +563,8 @@ export const entityModule = (
     comment(
       'One aggregate over the rows the client reads. Sums and averages use the first 200 rows and say so.',
     ),
-    'export function ' +
-      P +
-      "Metric({ op, field }: { readonly op: 'count' | 'sum' | 'avg'; readonly field?: " +
+    component('Metric') +
+      "({ op, field }: { readonly op: 'count' | 'sum' | 'avg'; readonly field?: " +
       P +
       'NumericField }) {',
     "  const [state, setState] = useState<{ readonly status: 'loading' } | { readonly status: 'ready'; readonly value: number | null; readonly note: string } | { readonly status: 'error'; readonly message: string }>({ status: 'loading' });",
@@ -576,9 +601,8 @@ export const entityModule = (
     '}',
     '',
     comment('A read-only view of one row, opened from the table.'),
-    'export function ' +
-      P +
-      'Detail({ id, fields }: { readonly id: number; readonly fields: readonly ' +
+    component('Detail') +
+      '({ id, fields }: { readonly id: number; readonly fields: readonly ' +
       P +
       'Field[] }) {',
     "  const [, setViewId] = useSearchParam('view');",
@@ -614,5 +638,31 @@ export const entityModule = (
     '}',
     '',
   );
+  if (signedIn) {
+    const refusal = (what: string) =>
+      '<p className="hint">{' +
+      literal('Your role cannot ' + what + ' ' + entity.label + '.') +
+      '}</p>';
+    const wrap = (name: string, allowed: string, otherwise: string) => [
+      'export function ' + P + name + '(props: Parameters<typeof ' + P + name + 'View>[0]) {',
+      '  const may = usePermissions(' + literal(entity.name) + ');',
+      '  return ' + allowed + ' ? <' + P + name + 'View {...props} /> : ' + otherwise + ';',
+      '}',
+      '',
+    ];
+    out.push(
+      '// What a role may not do is not shown. The server refuses it in any case.',
+      '',
+      ...wrap('Table', "may.can('list')", refusal('see')),
+      ...wrap(
+        'Form',
+        "may.can(props.mode === 'edit' ? 'update' : 'create')",
+        refusal('add or change'),
+      ),
+      ...wrap('Filter', "may.can('list')", 'null'),
+      ...wrap('Metric', "may.can('list')", '<p className="metric-value">—</p>'),
+      ...wrap('Detail', "may.can('read')", refusal('see')),
+    );
+  }
   return out.join('\n');
 };

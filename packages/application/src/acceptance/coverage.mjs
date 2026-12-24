@@ -21,7 +21,28 @@ const API = {
   invariant: ({ name, member }) => [`${name}:invariant:${member}`],
   'persistence-restart': ({ name }) => [`${name}:persistence`],
 };
+/** Steps of auth-checks.mjs. `*` stands for the entity the predicate names. */
+const AUTH = {
+  'auth-registration:account': ['sign-up'],
+  'auth-sign-in:account': ['uniform-sign-in', 'cookie'],
+  'auth-session:sign-out': ['session-revoked', 'session-fixation'],
+  'auth-session:everywhere': ['session-revoked'],
+  'auth-session:password': ['session-revoked', 'password-race'],
+  'auth-session:expiry': ['session-expiry'],
+  'auth-csrf:origin': ['forged-origin'],
+  'auth-rate-limit:sign-in': ['rate-limit'],
+  'auth-required:routes': ['anonymous'],
+  'auth-invitation:single-use': ['invitations'],
+  'auth-invitation:expiry': ['invitations', 'invitation-expiry'],
+  'auth-member:role': ['members'],
+  'auth-member:removal': ['members'],
+  'auth-last-admin:organization': ['last-administrator'],
+  'auth-tenant': ['second-organization', 'account-tenant', '*:tenant'],
+  'auth-role': ['*:roles'],
+  'auth-own-rows': ['*:own-rows'],
+};
 const BROWSER = {
+  'ui-auth': (target) => [`browser:auth:${target}`],
   'ui-screen': (target) => [`browser:screen:${target}`],
   'ui-navigation': (target) => [`browser:navigation:${target}`],
   'ui-form-submit': (target) => [`browser:form:${target.split('.')[0]}`],
@@ -31,6 +52,13 @@ const BROWSER = {
 export const evidenceFor = (predicate, spec, { prefix = 'api', extra = {} } = {}) => {
   if (Object.hasOwn(extra, predicate.kind)) return extra[predicate.kind](predicate, prefix);
   if (Object.hasOwn(BROWSER, predicate.kind)) return BROWSER[predicate.kind](predicate.target);
+  if (predicate.kind === 'auth-guard') {
+    const [entityName, guard] = predicate.target.split('.');
+    return [`${prefix}:auth:${entityName}:guard:${guard}`];
+  }
+  const auth = AUTH[`${predicate.kind}:${predicate.target}`] ?? AUTH[predicate.kind];
+  if (auth !== undefined)
+    return auth.map((step) => `${prefix}:auth:${step.replace('*', () => predicate.target)}`);
   if (!Object.hasOwn(API, predicate.kind)) return null;
   const [name, member] = predicate.target.split('.');
   const entity = spec.dataModel.entities.find((candidate) => candidate.name === name);

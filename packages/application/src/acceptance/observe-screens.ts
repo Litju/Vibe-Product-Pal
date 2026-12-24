@@ -3,7 +3,12 @@ import type {
   ImplementationSpecV1,
   PredicateObservation,
 } from '@vibeproductpal/domain';
-import { APP_VIEWPORTS, type AppPageReport, type RunningAppBrowserPort } from '../app-browser';
+import {
+  APP_VIEWPORTS,
+  type AppBrowserStep,
+  type AppPageReport,
+  type RunningAppBrowserPort,
+} from '../app-browser';
 
 interface NamedScreen {
   readonly predicate: AcceptancePredicate;
@@ -37,8 +42,10 @@ export const observeScreens = async (input: {
   readonly spec: ImplementationSpecV1;
   readonly url: string;
   readonly browser: RunningAppBrowserPort;
+  /** For an app with sign-in: an account to type into its own sign-in form. */
+  readonly account?: { readonly email: string; readonly password: string };
 }): Promise<readonly PredicateObservation[]> => {
-  const { spec, url, browser } = input;
+  const { spec, url, browser, account } = input;
   const named = (kind: AcceptancePredicate['kind']) =>
     spec.predicates.flatMap((predicate) =>
       predicate.kind === kind ? (screenOf(predicate) ?? []) : [],
@@ -58,17 +65,34 @@ export const observeScreens = async (input: {
     }
     observations.push({ predicateId: predicate.id, ...seen });
   };
-  const visit = (path: string, link?: string) =>
-    browser.visit({
+  /** Every visit is a new browser profile, so each one signs in like a person would. */
+  const signIn: readonly AppBrowserStep[] =
+    account === undefined
+      ? []
+      : [
+          { action: 'fill', target: { label: 'Email' }, value: account.email },
+          { action: 'fill', target: { label: 'Password' }, value: account.password },
+          { action: 'click', target: { role: 'button', name: 'Sign in' } },
+        ];
+  const visit = async (path: string, link?: string) => {
+    const report = await browser.visit({
       origin: url,
-      path,
+      path: account === undefined ? path : '/',
       viewport: APP_VIEWPORTS[1280],
-      steps:
-        link === undefined
+      steps: [
+        ...signIn,
+        ...(account === undefined ? [] : [{ action: 'navigate' as const, path }]),
+        ...(link === undefined
           ? []
-          : [{ action: 'click', target: { role: 'link', name: link, nth: 1 } }],
+          : [{ action: 'click' as const, target: { role: 'link', name: link, nth: 1 } }]),
+      ],
       screenshot: false,
     });
+    const own = link === undefined ? report.steps.length : report.steps.length - 1;
+    const stopped = report.steps.slice(0, own).find(({ ok }) => !ok);
+    if (stopped !== undefined) throw new Error(`Not reached: ${stopped.detail}`);
+    return report;
+  };
   const judge = (page: AppPageReport, { route, name }: NamedScreen, how: string) => {
     if (page.httpStatus !== null && page.httpStatus !== 200)
       return { status: 'failed' as const, detail: `${route} answered ${page.httpStatus}.` };
@@ -98,9 +122,10 @@ export const observeScreens = async (input: {
         return judge(page, screen, 'Opening the app');
       }
       const { steps, page } = await visit(from, screen.name);
-      return steps[0]?.ok === true
+      const clicked = steps.at(-1);
+      return clicked?.ok === true
         ? judge(page, screen, `The link on ${from}`)
-        : { status: 'not-observed', detail: steps[0]?.detail ?? 'No link was tried.' };
+        : { status: 'not-observed', detail: clicked?.detail ?? 'No link was tried.' };
     });
   return observations;
 };

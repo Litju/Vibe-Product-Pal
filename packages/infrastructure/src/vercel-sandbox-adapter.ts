@@ -679,7 +679,15 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
             cwd: ROOT,
             timeoutMs: PREVIEW_LIFETIME,
             detached: true,
-            env: { PORT: String(port), HOST: '0.0.0.0', DATA_DIR: PREVIEW_DATA },
+            // An app with sign-in is shown in a frame of another site here, on an address of its
+            // own. An app without sign-in ignores the last two.
+            env: {
+              PORT: String(port),
+              HOST: '0.0.0.0',
+              DATA_DIR: PREVIEW_DATA,
+              APP_ORIGIN: address.origin,
+              SESSION_COOKIE: 'embedded',
+            },
           }
         : {
             cmd: 'pnpm',

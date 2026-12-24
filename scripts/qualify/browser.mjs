@@ -157,8 +157,175 @@ const entryFor = (field, index, turn, tag) => {
   }
 };
 
+/**
+ * What a person does with an account, in browser profiles of their own: a visitor sees no data,
+ * signs up, signs out, comes back, invites someone, and that person joins with the link.
+ */
+const runAccountSteps = async ({ step, chrome, base, tag, localLinks, plurals }) => {
+  const person = async () => {
+    const context = await chrome.browser.createBrowserContext();
+    const page = await context.newPage();
+    await page.evaluateOnNewDocument(pageHelpers);
+    const data = [];
+    page.on('response', (response) => {
+      const [, api, plural] = new URL(response.url()).pathname.split('/');
+      if (api === 'api' && plurals.includes(plural) && response.ok()) data.push(plural);
+    });
+    const go = (path) =>
+      page.goto(new URL(path, base).href, { waitUntil: 'networkidle0', timeout: 45_000 });
+    const hasForm = (labels) =>
+      page
+        .waitForFunction(
+          (wanted) => Boolean(window.vppFormWith(wanted)),
+          { timeout: 10_000 },
+          labels,
+        )
+        .then(() => true)
+        .catch(() => false);
+    const fillAndSend = async (values, path) => {
+      const labels = Object.keys(values);
+      const answered = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'POST' && new URL(response.url()).pathname === path,
+        { timeout: 20_000 },
+      );
+      answered.catch(() => {});
+      await page.evaluate(
+        (wanted, entries) => {
+          for (const [label, value] of entries) {
+            const control = window.vppControl(wanted, label);
+            if (control.tagName === 'SELECT') continue;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(
+              control,
+              value,
+            );
+            control.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          window.vppFormWith(wanted).querySelector('button[type="submit"]').click();
+        },
+        labels,
+        Object.entries(values),
+      );
+      const response = await answered;
+      await page.waitForNetworkIdle({ idleTime: 300, timeout: 20_000 });
+      return response.status();
+    };
+    const session = () =>
+      page.evaluate(async () => (await (await fetch('/api/auth/session')).json()).session);
+    const press = (name) =>
+      page.evaluate((text) => {
+        const found = Array.from(document.querySelectorAll('button,a[href]')).find(
+          (item) => item.textContent.trim().toLowerCase() === text && item.checkVisibility(),
+        );
+        found?.click();
+        return found !== undefined;
+      }, name);
+    return { page, data, go, hasForm, fillAndSend, session, press };
+  };
+  const email = `browser-${tag}@qualify.example`;
+  const password = 'browser long passphrase';
+  const signInForm = { Email: email, Password: password };
+  let admin;
+  let link;
+
+  await step(
+    'auth:sign-in',
+    'a visitor sees the sign-in form and no data',
+    async () => {
+      admin = await person();
+      for (const path of ['/', ...plurals.map((plural) => `/${plural}`)]) {
+        await admin.go(path);
+        if (!(await admin.hasForm(['Email', 'Password'])))
+          throw new Error(`${path} shows a visitor no sign-in form`);
+      }
+      if (admin.data.length > 0) throw new Error(`a visitor was sent ${admin.data.join(', ')}`);
+      return `${plurals.length + 1} addresses`;
+    },
+    ['load'],
+  );
+  await step(
+    'auth:sign-up',
+    'the sign-up form creates an account and opens the app',
+    async () => {
+      await admin.go('/');
+      const labels = ['Organization', 'Your name', 'Email', 'Password'];
+      let found = false;
+      for (const path of await localLinks(admin.page)) {
+        await admin.go(path);
+        if ((found = await admin.hasForm(labels))) break;
+      }
+      if (!found) throw new Error('no link of the sign-in page leads to a sign-up form');
+      const values = { Organization: `Browser ${tag}`, 'Your name': 'Browser', ...signInForm };
+      const status = await admin.fillAndSend(values, '/api/auth/register');
+      if (status !== 201) throw new Error(`signing up returned ${status}`);
+      const session = await admin.session();
+      if (session?.user?.email !== email) throw new Error('the browser is not signed in');
+      if (await admin.page.evaluate(() => Boolean(window.vppFormWith(['Email', 'Password']))))
+        throw new Error('the app did not open after signing up');
+      return `signed in as ${session.role}`;
+    },
+    ['auth:sign-in'],
+  );
+  await step(
+    'auth:sign-out',
+    'the sign-out button returns to the sign-in form',
+    async () => {
+      if (!(await admin.press('sign out'))) throw new Error('there is no sign-out button');
+      if (!(await admin.hasForm(['Email', 'Password'])))
+        throw new Error('no sign-in form appeared after signing out');
+      if ((await admin.session()) !== null) throw new Error('the browser is still signed in');
+      return 'signed out';
+    },
+    ['auth:sign-up'],
+  );
+  await step(
+    'auth:members',
+    'an administrator can invite a member and copy the link',
+    async () => {
+      const status = await admin.fillAndSend(signInForm, '/api/auth/sign-in');
+      if (status !== 200) throw new Error(`signing in returned ${status}`);
+      if (!(await admin.press('members'))) throw new Error('there is no link to the members');
+      if (!(await admin.hasForm(['Email', 'Role']))) throw new Error('there is no invitation form');
+      const invited = await admin.fillAndSend(
+        { Email: `joiner-${tag}@qualify.example`, Role: null },
+        '/api/auth/invitations',
+      );
+      if (invited !== 201) throw new Error(`inviting returned ${invited}`);
+      link = await admin.page.evaluate(
+        () =>
+          Array.from(document.querySelectorAll('input,textarea')).find(({ value }) =>
+            value.startsWith(`${location.origin}/`),
+          )?.value,
+      );
+      if (link === undefined) throw new Error('no link is shown to copy');
+      return 'a link is shown';
+    },
+    ['auth:sign-out'],
+  );
+  await step(
+    'auth:accept-invite',
+    'an invitation link opens a form that joins the organization',
+    async () => {
+      const joiner = await person();
+      await joiner.go(link);
+      if (!(await joiner.hasForm(['Your name', 'Password'])))
+        throw new Error('the link opens no form to join');
+      const status = await joiner.fillAndSend(
+        { 'Your name': 'Joiner', Password: password },
+        '/api/auth/invitations/accept',
+      );
+      if (status !== 201) throw new Error(`joining returned ${status}`);
+      const [joined, inviter] = [await joiner.session(), await admin.session()];
+      if (joined?.organization?.id !== inviter?.organization?.id || joined === null)
+        throw new Error('the person did not join the organization of the link');
+      return `joined as ${joined.role}`;
+    },
+    ['auth:members'],
+  );
+};
+
 /** Browser checks: load, screens at their addresses, links, forms, widths, axe, console. */
-export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoRoot, signIn }) => {
+export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoRoot, cookies }) => {
   const entities = spec?.dataModel?.entities ?? [];
   const predicates = spec?.predicates ?? [];
   const id = (name) => `browser:${name}`;
@@ -228,14 +395,15 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
   };
 
   await step('load', 'the start page renders', async () => {
-    if (signIn) await signIn(page, base);
+    if (cookies?.size > 0)
+      await page.setCookie(...[...cookies].map(([name, value]) => ({ name, value, url: base })));
     await open('/');
     if ((await seen()).text === '') throw new Error('the start page rendered no text');
     return 'status 200';
   });
 
-  const localLinks = () =>
-    page.evaluate(() => [
+  const localLinks = (on = page) =>
+    on.evaluate(() => [
       ...new Set(
         Array.from(document.querySelectorAll('a[href]'), (link) => new URL(link.href))
           .filter((url) => url.origin === location.origin && !url.hash)
@@ -466,6 +634,16 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       ['load'],
     );
   }
+
+  if (spec?.dataModel?.access !== undefined)
+    await runAccountSteps({
+      step,
+      chrome,
+      base,
+      tag,
+      localLinks,
+      plurals: entities.map(({ plural }) => plural),
+    });
 
   const screens = [...new Set(['/', ...routes, ...(await localLinks().catch(() => []))])];
   await step(

@@ -31,9 +31,32 @@ export const routeNamedBy = (predicate) => {
 /** The screen name a screen or navigation predicate quotes. */
 export const screenNamedBy = (predicate) => /"(.+)"/.exec(predicate.statement)?.[1] ?? null;
 
+/** Who may do what cannot be approved without saying how each rule is shown to hold. */
+const accessPredicatesOwedBy = ({ entities, access }) =>
+  access === undefined
+    ? []
+    : [
+        'auth-registration:account',
+        'auth-sign-in:account',
+        'auth-session:sign-out',
+        'auth-session:expiry',
+        'auth-csrf:origin',
+        'auth-rate-limit:sign-in',
+        'auth-required:routes',
+        'auth-invitation:single-use',
+        'auth-invitation:expiry',
+        'auth-member:removal',
+        'auth-last-admin:organization',
+        ...entities.map(({ name }) => `auth-tenant:${name}`),
+        ...(access.entities ?? []).flatMap(({ entity, guards }) =>
+          (guards ?? []).map(({ id }) => `auth-guard:${entity}.${id}`),
+        ),
+      ];
+
 /** What the data model alone obliges the specification to have predicates for. */
-export const predicatesOwedBy = (model) =>
-  model.entities.flatMap((entity) => {
+export const predicatesOwedBy = (model) => [
+  ...accessPredicatesOwedBy(model),
+  ...model.entities.flatMap((entity) => {
     const can = (operation) => entity.operations.includes(operation);
     const owed = [];
     const owe = (kind, target) => owed.push(`${kind}:${entity.name}.${target}`);
@@ -53,7 +76,8 @@ export const predicatesOwedBy = (model) =>
     for (const invariant of entity.invariants)
       owe(invariant.kind === 'unique-together' ? 'db-unique' : 'invariant', invariant.id);
     return owed;
-  });
+  }),
+];
 
 const modelProblems = (model) => {
   if (!isRecord(model) || !Array.isArray(model.entities)) return ['dataModel.entities is missing'];
@@ -146,6 +170,9 @@ export const specProblems = (spec) => {
     )
       problems.push(`predicate ${predicate.id} names no screen and address`);
   }
+  const { access } = spec.dataModel;
+  if (access !== undefined && (!Array.isArray(access?.roles) || !Array.isArray(access?.entities)))
+    problems.push('the access contract is incomplete');
   const present = new Set(spec.predicates.map(({ kind, target }) => `${kind}:${target}`));
   for (const owed of predicatesOwedBy(spec.dataModel))
     if (!present.has(owed)) problems.push(`the data model calls for ${owed}, which is not listed`);

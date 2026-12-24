@@ -248,6 +248,56 @@ export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =
     };
   });
 
+const OPERATION_WORDS = {
+  list: 'see the list',
+  read: 'open one',
+  create: 'add',
+  update: 'change',
+  delete: 'delete',
+} as const;
+
+/** Who may do what, one entity at a time, in the words a person approves. */
+export const accessRows = (
+  model: SystemDataModel,
+): readonly { readonly entity: string; readonly rules: readonly string[] }[] => {
+  const { access } = model;
+  if (access === undefined) return [];
+  const people = (roles: readonly string[] = []) =>
+    roles.map((name) => access.roles.find((role) => role.name === name)?.label ?? name).join(', ');
+  return access.entities.map((rule) => {
+    const entity = model.entities.find(({ name }) => name === rule.entity);
+    const fieldLabel = (name: string) =>
+      entity?.fields.find((field) => field.name === name)?.label ?? name;
+    return {
+      entity: entity?.label ?? rule.entity,
+      rules: [
+        ...(entity?.operations ?? []).map(
+          (operation) =>
+            'May ' + OPERATION_WORDS[operation] + ': ' + people(rule.allow[operation]) + '.',
+        ),
+        ...(rule.ownRows === undefined
+          ? []
+          : [
+              people(rule.ownRows.roles) +
+                ': only what they added themselves (' +
+                rule.ownRows.operations.join(', ') +
+                ').',
+            ]),
+        ...(rule.guards ?? []).map(
+          (guard) =>
+            'Only ' +
+            people(guard.roles) +
+            ' may set ' +
+            fieldLabel(guard.field) +
+            ' to ' +
+            guard.values.join(', ') +
+            ', or change a row that has it.',
+        ),
+      ],
+    };
+  });
+};
+
 /** The gaps as "Not built" lines, in the order the spec gives them. */
 export const notBuiltLines = (
   gaps: readonly { readonly reason: string }[] | undefined,

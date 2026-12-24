@@ -4,6 +4,8 @@ import type {
   ImplementationSpecV1,
 } from '../implementation-spec';
 import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { swap } from './access-server';
+import { UI_SESSION, uiAuthTest } from './access-tests';
 import { componentPrefix } from './client-entity';
 
 const lit = (value: unknown): string => JSON.stringify(value);
@@ -71,6 +73,22 @@ const HEADER = [
   '};',
   '',
 ].join('\n');
+
+const SIGNED_IN_HEADER =
+  (
+    [
+      [
+        "import { afterEach, describe, expect, it, vi } from 'vitest';",
+        "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';",
+      ],
+      [
+        "import App from '../src/App.tsx';\n",
+        "import App from '../src/App.tsx';\nimport { setSession, type Session } from '../src/auth/session.ts';\n",
+      ],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), HEADER) +
+  '\n' +
+  UI_SESSION;
 
 /** The route a screen or navigation predicate names in its statement, or null. */
 export const routeOf = (predicate: AcceptancePredicate): string | null => {
@@ -330,10 +348,15 @@ export const uiTestSource = (
   const tests = [
     ...assertableScreens(spec.dataModel, spec.predicates).map((entry) => entry.test),
     ...interactionTests(spec, client),
+    ...spec.predicates.flatMap((predicate) =>
+      predicate.kind === 'ui-auth' ? (uiAuthTest(predicate) ?? []) : [],
+    ),
   ];
+  const signedIn = spec.dataModel.access !== undefined;
   return [
-    HEADER,
+    signedIn ? SIGNED_IN_HEADER : HEADER,
     "describe('generated UI', () => {",
+    ...(signedIn ? ['  beforeEach(() => setSession(ADMIN));'] : []),
     '  afterEach(() => {',
     '    cleanup();',
     '    vi.unstubAllGlobals();',

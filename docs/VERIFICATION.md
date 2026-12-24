@@ -100,6 +100,28 @@ one `201` and three `409`.
 Everything a run creates carries its label and is removed at the end, also after an error or an
 interruption. The step `cleanup` fails if anything is left.
 
+## Sign-in, roles and tenants
+
+`packages/application/src/acceptance/auth-checks.mjs` checks an app whose data model has an `access` contract. It reads the
+contract from the specification and works out again what each role may do. It exports:
+
+- `runAuthSteps({ ledger, prefix, base, spec, tag, requires })`: visitors, cookies, uniform sign-in
+  errors, session fixation and revocation, forged origins, invitations, members, the last
+  administrator, the limit on guesses, every role with every entity, own rows, guards, and a second
+  organization that tries to reach the first. It signs up about 20 organizations, and the app allows
+  30 from one address in an hour.
+- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation } })`: expiry, and the limits on signing
+  up and on guessing links. It uses the limits up, so give it a server and database of its own, started
+  with those lifetimes in seconds.
+- `signUpClient(base, tag)`: a signed-in client for `runApiSteps` and `checkPersistence`, which take it
+  as `client`. `client.browser.cookies` holds its cookies for a real browser.
+
+`scripts/qualify/mutations/claimwell-auth.json` lists defects for the Claimwell application
+(`scripts/lifecycle/claimwell.json`). One of them, `last-admin-race`, shows only on PostgreSQL.
+
+The qualifier and the product's Run checks both call these. In Run checks the limits and expiry are not
+tried, because they need a server of their own, so those two predicates stay unproved there.
+
 ## Mutation controls
 
 `scripts/qualify/mutation-controls.mjs` plants named defects in a clean export of a known-good
@@ -122,7 +144,8 @@ the computer, and a build that rewrites the source.
 
 The API predicates share one file, `tests/api.test.ts`. Migrations run once per test file
 into a template database, which is copied for each test, so every test has its own fresh
-database. Splitting the file over four was measured and removed: with one worker it only
+database. An app with sign-in has about twice as many tests, so each of its files opens one
+database and empties every table before each test. Splitting the file over four was measured and removed: with one worker it only
 starts the database more often (114 s against 91 s for the same 23 tests on Windows).
 
 `pnpm test` runs `tests/run.ts`, which uses one worker. A file's database takes about
@@ -148,8 +171,8 @@ run, and 2 when it could not judge, for example without a container engine.
 - PGlite is one exclusive connection. A pass proves a single-process app. The
   `--postgres` run is the only evidence for concurrency, and it covers one race
   shape.
-- Authentication, roles and tenancy are not generated. The qualifier does not
-  test them.
+- The sign-in checks compare the time of a wrong password with that of an unknown email only roughly.
+  They run over http, so `Secure` and `__Host-` cookies are not covered by them.
 - The browser checks cover one headless Chrome, three widths, and axe-core's
   serious and critical rules. They do not prove visual design or every accessible
   name.

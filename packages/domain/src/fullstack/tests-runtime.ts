@@ -1,4 +1,5 @@
 import type { SystemDataModel } from '../system-data-model';
+import { accessHelpers, ownReadRoles } from './access-tests';
 
 /**
  * tests/helpers.ts for a generated repository. Fixture building and HTTP calls
@@ -231,7 +232,11 @@ export const helpersSource = (model: SystemDataModel): string => {
     fields: entity.fields.map((field) => ({ ...field })),
     operations: [...entity.operations],
     invariants: entity.invariants.map((invariant) => ({ ...invariant })),
+    ...(model.access === undefined
+      ? {}
+      : { ownReadRoles: ownReadRoles(model.access, entity.name) }),
   }));
   const json = JSON.stringify(slim, null, 2);
-  return HELPERS.replace('__ENTITIES__', () => json) + '\n';
+  const source = HELPERS.replace('__ENTITIES__', () => json) + '\n';
+  return model.access === undefined ? source : accessHelpers(source, model.access);
 };

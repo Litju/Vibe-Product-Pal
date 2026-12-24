@@ -24,6 +24,7 @@ import {
   type WorkspaceErrorCode,
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
+import { signUpAccount } from './acceptance/auth-checks.mjs';
 import { observeRequirements } from './acceptance/observe.mjs';
 import { observeScreens } from './acceptance/observe-screens';
 import { sha256FileContent } from './export-service';
@@ -873,7 +874,14 @@ export class PrototypeApplicationService {
       const { browser } = this.options;
       const screens =
         browser !== undefined && (await browser.availability()).available
-          ? await observeScreens({ spec, url: target.url, browser })
+          ? await observeScreens({
+              spec,
+              url: target.url,
+              browser,
+              ...(spec.dataModel.access === undefined
+                ? {}
+                : { account: await signUpAccount(target.url, 'screens') }),
+            })
           : [];
       const seen = new Set(screens.map(({ predicateId }) => predicateId));
       const { complete, observations } = await observeRequirements({ spec, target });
