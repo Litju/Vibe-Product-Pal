@@ -61,27 +61,50 @@
     "backend": { "level": "tier-1", "intro": "Build the server that stores field notes. It needs no page.", "rules": ["keep", "title", "stale", "search", "remove", "durable"] },
     "frontend": { "level": "tier-1", "intro": "The starter is a working server for field notes without a page. Give it one that also works on a phone.", "screens": ["add", "find", "refuse", "empty", "failure"] },
     "qa": {
-      "level": "tier-1",
-      "intro": "Check the module that applies a change to a note against its written rules.",
-      "file": "edit.mjs",
-      "rules": ["`applyEdit(note, from, text)` returns a new note with the new text and a `revision` one higher.", "When `from` is not the note's current `revision` it throws an error whose `code` is `STALE`.", "The note that was passed in is not changed.", "All other properties of the note are kept."],
-      "verdict": "defect",
-      "given": "/** Applies a change to a note. The rules are in RULES.md. */\nexport function applyEdit(note, from, text) {\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
-      "correct": [
-        "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('changed since'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
-        "class Stale extends Error {\n  code = 'STALE';\n}\nexport const applyEdit = (note, from, text) => {\n  if (from !== note.revision) throw new Stale(`have ${note.revision}, got ${from}`);\n  const next = structuredClone(note);\n  next.text = text;\n  next.revision += 1;\n  return next;\n};\n"
-      ],
-      "mutants": [
-        { "id": "older-by-two", "code": "export function applyEdit(note, from, text) {\n  if (note.revision > from + 1) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n" },
-        { "id": "changes-input", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  note.text = text;\n  note.revision += 1;\n  return note;\n}\n" },
-        { "id": "drops-rest", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { text, revision: note.revision + 1 };\n}\n" },
-        { "id": "same-revision", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text };\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\nconst note = () => ({ id: 4, place: 'Hill', text: 'old', revision: 3 });\ntest('a change', () =>\n  assert.deepEqual({ ...applyEdit(note(), 3, 'new') }, { id: 4, place: 'Hill', text: 'new', revision: 4 }));\ntest('a stale change', () => {\n  for (const from of [1, 2, 4]) assert.throws(() => applyEdit(note(), from, 'new'), (error) => error.code === 'STALE');\n});\ntest('the input stays', () => {\n  const mine = note();\n  applyEdit(mine, 3, 'new');\n  assert.deepEqual(mine, note());\n});\n",
-      "otherTests": "import { test } from 'node:test';\nimport { applyEdit } from '../edit.mjs';\nconst start = Object.freeze({ id: 1, tag: 'x', text: 'a', revision: 7 });\ntest('stale by one', () => {\n  let code;\n  try {\n    applyEdit(start, 6, 'b');\n  } catch (error) {\n    code = error.code;\n  }\n  if (code !== 'STALE') throw new Error(String(code));\n});\ntest('applied', () => {\n  const next = applyEdit(start, 7, 'b');\n  if (JSON.stringify([next.id, next.tag, next.text, next.revision]) !== '[1,\"x\",\"b\",8]') throw new Error(JSON.stringify(next));\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 2 }, 1, 'b'), { code: 'STALE', message: 'changed since' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 9 }, 1, 'b')));\n"
+  "level": "tier-1",
+  "intro": "Check the module that applies a change to a note against its written rules.",
+  "file": "edit.mjs",
+  "rules": [
+    "`applyEdit(note, from, text)` returns a new note with the new text and a `revision` one higher.",
+    "When `from` is not the note's current `revision` it throws an error whose `code` is `STALE`.",
+    "The note that was passed in is not changed.",
+    "All other properties of the note are kept."
+  ],
+  "verdict": "defect",
+  "given": "/** Applies a change to a note. The rules are in RULES.md. */\nexport function applyEdit(note, from, text) {\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+  "correct": [
+    "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('changed since'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+    "class Stale extends Error {\n  code = 'STALE';\n}\nexport const applyEdit = (note, from, text) => {\n  if (from !== note.revision) throw new Stale(`have ${note.revision}, got ${from}`);\n  const next = structuredClone(note);\n  next.text = text;\n  next.revision += 1;\n  return next;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "older-by-two",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision > from + 1) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n"
     },
+    {
+      "id": "changes-input",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  note.text = text;\n  note.revision += 1;\n  return note;\n}\n"
+    },
+    {
+      "id": "drops-rest",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { text, revision: note.revision + 1 };\n}\n"
+    },
+    {
+      "id": "same-revision",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text };\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\nconst note = () => ({ id: 4, place: 'Hill', text: 'old', revision: 3 });\ntest('a change', () =>\n  assert.deepEqual({ ...applyEdit(note(), 3, 'new') }, { id: 4, place: 'Hill', text: 'new', revision: 4 }));\ntest('a stale change', () => {\n  for (const from of [1, 2, 4, undefined]) assert.throws(() => applyEdit(note(), from, 'new'), (error) => error.code === 'STALE');\n});\ntest('the input stays', () => {\n  const mine = note();\n  applyEdit(mine, 3, 'new');\n  assert.deepEqual(mine, note());\n});\n",
+  "otherTests": "import { test } from 'node:test';\nimport { applyEdit } from '../edit.mjs';\nconst start = Object.freeze({ id: 1, tag: 'x', text: 'a', revision: 7 });\ntest('stale by one', () => {\n  let code;\n  try {\n    applyEdit(start, 6, 'b');\n  } catch (error) {\n    code = error.code;\n  }\n  if (code !== 'STALE') throw new Error(String(code));\n});\ntest('applied', () => {\n  const next = applyEdit(start, 7, 'b');\n  if (JSON.stringify([next.id, next.tag, next.text, next.revision]) !== '[1,\"x\",\"b\",8]') throw new Error(JSON.stringify(next));\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 2 }, 1, 'b'), { code: 'STALE', message: 'changed since' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 9 }, 1, 'b')));\n",
+  "halfFixes": [
+    {
+      "id": "only-older",
+      "code": "export function applyEdit(note, from, text) {\n  if (from < note.revision) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n"
+    }
+  ]
+},
     "delivery": {
       "level": "tier-1",
       "intro": "The project in the starter is an app for field notes. After it was built we agreed one more thing, written in `CHANGE.md`: a title now has at most 40 characters instead of 80. Hand over the current version, with that change, as a repository somebody else can run.",

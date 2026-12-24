@@ -80,27 +80,52 @@
     "backend": { "level": "tier-1", "intro": "Build the server for booking meeting rooms. It needs no page.", "rules": ["keep", "unique", "length", "overlap", "race", "durable"] },
     "frontend": { "level": "tier-1", "intro": "The starter is a working server for room bookings without a page. Give it one.", "screens": ["add", "clash", "choose", "empty", "failure"] },
     "qa": {
-      "level": "tier-1",
-      "intro": "Check the module that decides whether a booking has a valid length against its written rules.",
-      "file": "length.mjs",
-      "rules": ["`validLength(minutes)` is `true` for 30, 60, 90, 120, 150 and 180, and `false` for every other value.", "It never throws, whatever it is given."],
-      "verdict": "defect",
-      "given": "/** Is this a valid length for a booking? The rules are in RULES.md. */\nexport function validLength(minutes) {\n  return minutes > 0 && minutes <= 180 && minutes % 30 === 0 && minutes !== 150;\n}\n",
-      "correct": [
-        "export function validLength(minutes) {\n  return Number.isInteger(minutes) && minutes >= 30 && minutes <= 180 && minutes % 30 === 0;\n}\n",
-        "const lengths = new Set([30, 60, 90, 120, 150, 180]);\nexport const validLength = (minutes) => lengths.has(minutes);\n"
-      ],
-      "mutants": [
-        { "id": "no-cap", "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m % 30 === 0;\n" },
-        { "id": "any-minute", "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m <= 180;\n" },
-        { "id": "zero-counts", "code": "export const validLength = (m) => Number.isInteger(m) && m >= 0 && m <= 180 && m % 30 === 0;\n" },
-        { "id": "cap-left-out", "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m < 180 && m % 30 === 0;\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('every minute', () => {\n  for (let minutes = -60; minutes <= 400; minutes += 1)\n    assert.equal(validLength(minutes), [30, 60, 90, 120, 150, 180].includes(minutes), String(minutes));\n});\ntest('odd values', () => {\n  for (const value of [null, undefined, NaN, 30.5, {}, []]) assert.equal(validLength(value), false);\n});\n",
-      "otherTests": "import { it } from 'node:test';\nimport { validLength } from '../length.mjs';\nconst check = (minutes, want) =>\n  it(String(minutes), () => {\n    if (validLength(minutes) !== want) throw new Error(`should be ${want}`);\n  });\nfor (const minutes of [30, 60, 90, 120, 150, 180]) check(minutes, true);\nfor (const minutes of [0, -30, 29, 31, 45, 181, 210]) check(minutes, false);\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\ntest('has a name', () => assert.match(validLength.toString(), /^function/));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\n"
+  "level": "tier-1",
+  "intro": "Check the module that decides whether a booking has a valid length against its written rules.",
+  "file": "length.mjs",
+  "rules": [
+    "`validLength(minutes)` is `true` for 30, 60, 90, 120, 150 and 180, and `false` for every other value.",
+    "It never throws, whatever it is given."
+  ],
+  "verdict": "defect",
+  "given": "/** Is this a valid length for a booking? The rules are in RULES.md. */\nexport function validLength(minutes) {\n  return minutes > 0 && minutes <= 180 && minutes % 30 === 0 && minutes !== 150;\n}\n",
+  "correct": [
+    "export function validLength(minutes) {\n  return Number.isInteger(minutes) && minutes >= 30 && minutes <= 180 && minutes % 30 === 0;\n}\n",
+    "const lengths = new Set([30, 60, 90, 120, 150, 180]);\nexport const validLength = (minutes) => lengths.has(minutes);\n"
+  ],
+  "mutants": [
+    {
+      "id": "no-cap",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m % 30 === 0;\n"
     },
+    {
+      "id": "any-minute",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m <= 180;\n"
+    },
+    {
+      "id": "zero-counts",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 0 && m <= 180 && m % 30 === 0;\n"
+    },
+    {
+      "id": "cap-left-out",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m < 180 && m % 30 === 0;\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('every minute', () => {\n  for (let minutes = -60; minutes <= 400; minutes += 1)\n    assert.equal(validLength(minutes), [30, 60, 90, 120, 150, 180].includes(minutes), String(minutes));\n});\ntest('odd values', () => {\n  for (const value of [null, undefined, NaN, Infinity, 30.5, {}, [], '30', [30], 30n, true, Symbol('30'), Object.create(null)]) assert.equal(validLength(value), false);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { validLength } from '../length.mjs';\nconst check = (minutes, want) =>\n  it(String(minutes), () => {\n    if (validLength(minutes) !== want) throw new Error(`should be ${want}`);\n  });\nfor (const minutes of [30, 60, 90, 120, 150, 180]) check(minutes, true);\nfor (const minutes of [0, -30, 29, 31, 45, 181, 210]) check(minutes, false);\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\ntest('has a name', () => assert.match(validLength.toString(), /^function/));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\n",
+  "halfFixes": [
+    {
+      "id": "text-counts",
+      "code": "export function validLength(minutes) {\n  return minutes > 0 && minutes <= 180 && minutes % 30 === 0;\n}\n"
+    },
+    {
+      "id": "throws-on-odd-values",
+      "code": "export function validLength(minutes) {\n  return [30, 60, 90, 120, 150, 180].includes(+minutes) && typeof minutes === 'number';\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished app for booking rooms. Hand it over as a repository somebody else can run. It must work on a computer that was never online, so it uses no packages at all.", "rules": ["keep", "length", "overlap", "durable"], "demands": ["readme", "no-packages"] },
     "full": { "level": "tier-1", "opening": "On our coworking floor people fight over the meeting rooms, and some sit in one all day. I would like a simple app to book them.", "rules": ["keep", "unique", "length", "overlap", "durable"], "screens": ["add", "clash"], "change": ["total"] }
   }

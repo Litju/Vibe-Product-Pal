@@ -76,26 +76,46 @@
     "backend": { "level": "tier-2", "intro": "Build the server for booking clinic appointments. It needs no page.", "rules": ["keep", "order", "overlap", "freed", "race", "flow", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for clinic appointments without a page. Give it one that the front desk can use.", "screens": ["add", "clash", "choose", "empty", "failure"] },
     "qa": {
-      "level": "tier-2",
-      "intro": "Check the module that decides whether two appointments overlap against its written rules.",
-      "file": "overlap.mjs",
-      "rules": ["`overlaps(a, b)` is `true` when two appointments share any time, and `false` otherwise. Each has a `start` and an `end` in minutes.", "One that starts exactly when the other ends does not overlap it.", "The order of the two arguments makes no difference.", "An appointment whose `end` is not after its `start` throws a `RangeError`."],
-      "verdict": "defect",
-      "given": "/** Do two appointments overlap? The rules are in RULES.md. */\nexport function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start === b.start || (a.start < b.start && b.start < a.end);\n}\n",
-      "correct": [
-        "export function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start < b.end && b.start < a.end;\n}\n",
-        "const checked = (x) => {\n  if (x.end <= x.start) throw new RangeError(`bad appointment ${x.start}-${x.end}`);\n  return x;\n};\nexport const overlaps = (a, b) => Math.max(checked(a).start, checked(b).start) < Math.min(a.end, b.end);\n"
-      ],
-      "mutants": [
-        { "id": "touching", "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start <= b.end && b.start <= a.end;\n}\n" },
-        { "id": "same-only", "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start === b.start && a.end === b.end;\n}\n" },
-        { "id": "no-check", "code": "export function overlaps(a, b) {\n  return a.start < b.end && b.start < a.end;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\nconst span = (start, end) => ({ start, end });\nconst both = (a, b) => {\n  assert.equal(overlaps(a, b), overlaps(b, a));\n  return overlaps(a, b);\n};\ntest('sharing time', () => {\n  for (const [a, b] of [[span(0, 30), span(10, 20)], [span(0, 30), span(20, 50)], [span(0, 30), span(0, 30)]])\n    assert.equal(both(a, b), true);\n});\ntest('touching or apart', () => {\n  assert.equal(both(span(0, 30), span(30, 60)), false);\n  assert.equal(both(span(0, 30), span(40, 60)), false);\n});\ntest('impossible', () => {\n  assert.throws(() => overlaps(span(30, 30), span(0, 5)), RangeError);\n  assert.throws(() => overlaps(span(0, 5), span(9, 3)), RangeError);\n});\n",
-      "otherTests": "import { it } from 'node:test';\nimport { overlaps } from '../overlap.mjs';\nconst cases = [\n  [0, 10, 5, 15, true],\n  [5, 15, 0, 10, true],\n  [0, 60, 20, 30, true],\n  [20, 30, 0, 60, true],\n  [0, 10, 10, 20, false],\n  [10, 20, 0, 10, false],\n  [0, 1, 5, 6, false],\n];\nfor (const [a, b, c, d, want] of cases)\n  it([a, b, c, d].join(' '), () => {\n    if (overlaps({ start: a, end: b }, { start: c, end: d }) !== want) throw new Error(`should be ${want}`);\n  });\nit('refuses an empty one', () => {\n  try {\n    overlaps({ start: 4, end: 4 }, { start: 0, end: 1 });\n  } catch (error) {\n    if (error instanceof RangeError) return;\n  }\n  throw new Error('accepted');\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\ntest('message', () => assert.throws(() => overlaps({ start: 1, end: 1 }, { start: 0, end: 2 }), { message: 'ends too early' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\n"
+  "level": "tier-2",
+  "intro": "Check the module that decides whether two appointments overlap against its written rules.",
+  "file": "overlap.mjs",
+  "rules": [
+    "`overlaps(a, b)` is `true` when two appointments share any time, and `false` otherwise. Each has a `start` and an `end` in minutes.",
+    "One that starts exactly when the other ends does not overlap it.",
+    "The order of the two arguments makes no difference.",
+    "An appointment whose `end` is not after its `start` throws a `RangeError`."
+  ],
+  "verdict": "defect",
+  "given": "/** Do two appointments overlap? The rules are in RULES.md. */\nexport function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start === b.start || (a.start < b.start && b.start < a.end);\n}\n",
+  "correct": [
+    "export function overlaps(a, b) {\n  for (const { start, end } of [a, b]) if (!(end > start)) throw new RangeError('ends too early');\n  return a.start < b.end && b.start < a.end;\n}\n",
+    "const checked = (x) => {\n  if (!(x.end > x.start)) throw new RangeError(`bad appointment ${x.start}-${x.end}`);\n  return x;\n};\nexport const overlaps = (a, b) => Math.max(checked(a).start, checked(b).start) < Math.min(a.end, b.end);\n"
+  ],
+  "mutants": [
+    {
+      "id": "touching",
+      "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start <= b.end && b.start <= a.end;\n}\n"
     },
+    {
+      "id": "same-only",
+      "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start === b.start && a.end === b.end;\n}\n"
+    },
+    {
+      "id": "no-check",
+      "code": "export function overlaps(a, b) {\n  return a.start < b.end && b.start < a.end;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\nconst span = (start, end) => ({ start, end });\nconst both = (a, b) => {\n  assert.equal(overlaps(a, b), overlaps(b, a));\n  return overlaps(a, b);\n};\ntest('sharing time', () => {\n  for (const [a, b] of [[span(0, 30), span(10, 20)], [span(0, 30), span(20, 50)], [span(0, 30), span(0, 30)]])\n    assert.equal(both(a, b), true);\n});\ntest('touching or apart', () => {\n  assert.equal(both(span(0, 30), span(30, 60)), false);\n  assert.equal(both(span(0, 30), span(40, 60)), false);\n});\ntest('impossible', () => {\n  assert.throws(() => overlaps(span(30, 30), span(0, 5)), RangeError);\n  assert.throws(() => overlaps(span(0, 5), span(9, 3)), RangeError);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { overlaps } from '../overlap.mjs';\nconst cases = [\n  [0, 10, 5, 15, true],\n  [5, 15, 0, 10, true],\n  [0, 60, 20, 30, true],\n  [20, 30, 0, 60, true],\n  [0, 10, 10, 20, false],\n  [10, 20, 0, 10, false],\n  [0, 1, 5, 6, false],\n];\nfor (const [a, b, c, d, want] of cases)\n  it([a, b, c, d].join(' '), () => {\n    if (overlaps({ start: a, end: b }, { start: c, end: d }) !== want) throw new Error(`should be ${want}`);\n  });\nit('refuses an empty one', () => {\n  try {\n    overlaps({ start: 4, end: 4 }, { start: 0, end: 1 });\n  } catch (error) {\n    if (error instanceof RangeError) return;\n  }\n  throw new Error('accepted');\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\ntest('message', () => assert.throws(() => overlaps({ start: 1, end: 1 }, { start: 0, end: 2 }), { message: 'ends too early' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { overlaps } from '../overlap.mjs';\ntest('order', () => assert.equal(overlaps({ start: 5, end: 15 }, { start: 0, end: 10 }), true));\n",
+  "halfFixes": [
+    {
+      "id": "one-order-only",
+      "code": "export function overlaps(a, b) {\n  for (const x of [a, b]) if (!(x.end > x.start)) throw new RangeError('x');\n  return a.start <= b.start ? b.start < a.end : a.end < b.end;\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for clinic appointments. Its agreed requirements are in `REQUIREMENTS.md`. Hand it over as a repository somebody else can run.", "rules": ["keep", "order", "overlap", "durable"], "demands": ["readme", "requirements"] },
     "full": { "level": "tier-2", "opening": "I run the front desk of a small clinic. We book appointments on paper and two patients keep turning up for the same doctor. I would like an app for that.", "rules": ["keep", "order", "overlap", "freed", "flow", "durable"], "screens": ["add", "clash"], "change": ["total"] }
   }

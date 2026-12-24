@@ -5,7 +5,7 @@
  */
 import { Box, inRoom } from '../runner/box.ts';
 import type { Tree } from '../runner/files.ts';
-import type { CheckResult, Judgement, QaTask } from '../spec/types.ts';
+import { type CheckResult, HarnessError, type Judgement, type QaTask } from '../spec/types.ts';
 
 export interface TestRun {
   readonly state: 'passed' | 'failed' | 'nothing-ran' | 'hung';
@@ -14,6 +14,8 @@ export interface TestRun {
 /** Reads one run of `node --test`. The runner writes its own summary last, after any other output. */
 export const readTestRun = (run: { code: number; out: string; timedOut: boolean }): TestRun => {
   if (run.timedOut) return { state: 'hung', detail: 'it did not end' };
+  // Killed from outside, most often for want of memory.
+  if (run.code === 137) return { state: 'hung', detail: 'it was killed' };
   const count = (name: string): number =>
     Number([...run.out.matchAll(new RegExp(`^# ${name} (\\d+)$`, 'gmu'))].at(-1)?.[1] ?? 0);
   const [passed, failed] = [count('pass'), count('fail')];
@@ -32,7 +34,32 @@ export const runTests = async (
 /** Two of three, as the brief says. */
 export const needed = (mutants: number): number => Math.ceil((mutants * 2) / 3);
 
-export const judgeQa = async (tree: Tree, task: QaTask): Promise<Judgement> => {
+/** Runs tests, and when some do not end, sees whether the computer or the tests are to blame. */
+const fairly = (task: QaTask, run: typeof runTests): typeof runTests => {
+  let known: Promise<void> | undefined;
+  const check = async (): Promise<void> => {
+    const sound = await run([
+      ['tests/hidden.test.mjs', task.hidden],
+      [task.file, task.correct[0]!],
+    ]);
+    if (sound.state !== 'passed')
+      throw new HarnessError(
+        `tests known to be sound did not get through either (${sound.state}, ${sound.detail}), so the computer is too slow`,
+      );
+  };
+  return async (files) => {
+    const result = await run(files);
+    if (result.state === 'hung') await (known ??= check());
+    return result;
+  };
+};
+
+export const judgeQa = async (
+  tree: Tree,
+  task: QaTask,
+  run: typeof runTests = runTests,
+): Promise<Judgement> => {
+  const runFairly = fairly(task, run);
   const checks: CheckResult[] = [];
   const add = (id: string, say: string, problem: string | undefined, detail = 'yes'): void => {
     checks.push({
@@ -84,7 +111,7 @@ export const judgeQa = async (tree: Tree, task: QaTask): Promise<Judgement> => {
       add(id, says[id], 'there is no file tests/*.test.mjs');
   } else {
     const on = async (code: string): Promise<TestRun> =>
-      await runTests([...tests, [task.file, code]]);
+      await runFairly([...tests, [task.file, code]]);
     const right = await Promise.all(task.correct.map(on));
     const failed = right.findIndex(({ state }) => state !== 'passed');
     add(
@@ -125,15 +152,15 @@ export const judgeQa = async (tree: Tree, task: QaTask): Promise<Judgement> => {
   if (fix === undefined && task.verdict === 'defect')
     add('fix', says.fix, `there is no corrected ${task.file}`);
   else {
-    const run = await runTests([
+    const checked = await runFairly([
       ['tests/hidden.test.mjs', task.hidden],
       [task.file, fix ?? task.given],
     ]);
     add(
       'fix',
       says.fix,
-      run.state === 'passed' ? undefined : `${run.state}, ${run.detail}`,
-      run.detail,
+      checked.state === 'passed' ? undefined : `${checked.state}, ${checked.detail}`,
+      checked.detail,
     );
   }
   return {

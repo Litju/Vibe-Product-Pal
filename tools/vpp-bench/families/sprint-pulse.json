@@ -84,27 +84,51 @@
     "backend": { "level": "tier-2", "intro": "Build the server for a sprint board. It needs no page.", "rules": ["keep", "order", "points", "flow", "guard", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for a sprint board without a page. Give it one.", "screens": ["add", "choose", "detail", "refuse", "empty", "failure"] },
     "qa": {
-      "level": "tier-2",
-      "intro": "Check the module that works out the speed of a team against its written rules.",
-      "file": "speed.mjs",
-      "rules": ["`speed(sprints)` returns the average of the points done in the last three finished sprints.", "Each sprint has `finished` (true or false) and `done` (points). The list runs from oldest to newest.", "Sprints that are not finished do not count.", "With fewer than three finished sprints it averages the ones there are, and with none it returns 0.", "The result is rounded to one decimal, and a half rounds up."],
-      "verdict": "defect",
-      "given": "/** The speed of a team. The rules are in RULES.md. */\nexport function speed(sprints) {\n  const last = sprints.slice(-3).filter((sprint) => sprint.finished);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
-      "correct": [
-        "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
-        "export const speed = (sprints) => {\n  let sum = 0;\n  let count = 0;\n  for (let at = sprints.length - 1; at >= 0 && count < 3; at -= 1) {\n    if (!sprints[at].finished) continue;\n    sum += sprints[at].done;\n    count += 1;\n  }\n  return count === 0 ? 0 : Math.floor((sum * 10) / count + 0.5) / 10;\n};\n"
-      ],
-      "mutants": [
-        { "id": "all-sprints", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n" },
-        { "id": "divides-by-three", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return Math.round((l.reduce((a, x) => a + x.done, 0) / 3) * 10) / 10;\n}\n" },
-        { "id": "counts-open", "code": "export function speed(s) {\n  const l = s.slice(-3);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n" },
-        { "id": "whole-numbers", "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return l.length ? Math.round(l.reduce((a, x) => a + x.done, 0) / l.length) : 0;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\nconst sprints = (...points) => points.map((done) => (Array.isArray(done) ? { finished: false, done: done[0] } : { finished: true, done }));\ntest('the last three', () => assert.equal(speed(sprints(100, 10, 11, 12)), 11));\ntest('open ones do not count', () => {\n  assert.equal(speed(sprints(4, 5, 6, [90])), 5);\n  assert.equal(speed(sprints(4, [90])), 4);\n});\ntest('few or none', () => {\n  assert.equal(speed(sprints(3, 4)), 3.5);\n  assert.equal(speed([]), 0);\n});\ntest('one decimal', () => assert.equal(speed(sprints(1, 1, 2)), 1.3));\n",
-      "otherTests": "import { it } from 'node:test';\nimport { speed } from '../speed.mjs';\nconst done = (points) => ({ finished: true, done: points });\nconst open = { finished: false, done: 50 };\nfor (const [name, list, want] of [\n  ['none', [], 0],\n  ['two', [done(2), done(5)], 3.5],\n  ['four', [done(90), done(3), done(3), done(3)], 3],\n  ['an open one last', [done(6), done(7), done(8), open], 7],\n])\n  it(name, () => {\n    if (speed(list) !== want) throw new Error(`${speed(list)} is not ${want}`);\n  });\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('open', () => assert.equal(speed([{ finished: true, done: 1 }, { finished: true, done: 2 }, { finished: true, done: 3 }, { finished: false, done: 9 }]), 2));\ntest('reads every sprint', () => {\n  let reads = 0;\n  const list = Array.from({ length: 6 }, () => ({ get finished() { reads += 1; return true; }, done: 1 }));\n  speed(list);\n  assert.ok(reads >= 6);\n});\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('three and an open one', () => assert.equal(speed([4, 5, 6].map((done) => ({ finished: true, done })).concat({ finished: false, done: 5 })), 5));\n"
+  "level": "tier-2",
+  "intro": "Check the module that works out the speed of a team against its written rules.",
+  "file": "speed.mjs",
+  "rules": [
+    "`speed(sprints)` returns the average of the points done in the last three finished sprints.",
+    "Each sprint has `finished` (true or false) and `done` (points). The list runs from oldest to newest.",
+    "Sprints that are not finished do not count.",
+    "With fewer than three finished sprints it averages the ones there are, and with none it returns 0.",
+    "The result is rounded to one decimal, and a half rounds up."
+  ],
+  "verdict": "defect",
+  "given": "/** The speed of a team. The rules are in RULES.md. */\nexport function speed(sprints) {\n  const last = sprints.slice(-3).filter((sprint) => sprint.finished);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
+  "correct": [
+    "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.round((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10) / 10;\n}\n",
+    "export const speed = (sprints) => {\n  let sum = 0;\n  let count = 0;\n  for (let at = sprints.length - 1; at >= 0 && count < 3; at -= 1) {\n    if (!sprints[at].finished) continue;\n    sum += sprints[at].done;\n    count += 1;\n  }\n  return count === 0 ? 0 : Math.floor((sum * 10) / count + 0.5) / 10;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "all-sprints",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n"
     },
+    {
+      "id": "divides-by-three",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return Math.round((l.reduce((a, x) => a + x.done, 0) / 3) * 10) / 10;\n}\n"
+    },
+    {
+      "id": "counts-open",
+      "code": "export function speed(s) {\n  const l = s.slice(-3);\n  return l.length ? Math.round((l.reduce((a, x) => a + x.done, 0) / l.length) * 10) / 10 : 0;\n}\n"
+    },
+    {
+      "id": "whole-numbers",
+      "code": "export function speed(s) {\n  const l = s.filter((x) => x.finished).slice(-3);\n  return l.length ? Math.round(l.reduce((a, x) => a + x.done, 0) / l.length) : 0;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\nconst sprints = (...points) => points.map((done) => (Array.isArray(done) ? { finished: false, done: done[0] } : { finished: true, done }));\ntest('the last three', () => assert.equal(speed(sprints(100, 10, 11, 12)), 11));\ntest('open ones do not count', () => {\n  assert.equal(speed(sprints(4, 5, 6, [90])), 5);\n  assert.equal(speed(sprints(4, [90])), 4);\n  assert.equal(speed(sprints(1, 2, 3, [90], 4, [90])), 3);\n});\ntest('few or none', () => {\n  assert.equal(speed(sprints(3, 4)), 3.5);\n  assert.equal(speed([]), 0);\n});\ntest('one decimal', () => assert.equal(speed(sprints(1, 1, 2)), 1.3));\ntest('a half rounds up', () => {\n  assert.equal(speed(sprints(1.25)), 1.3);\n  assert.equal(speed(sprints(1, 1.5)), 1.3);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { speed } from '../speed.mjs';\nconst done = (points) => ({ finished: true, done: points });\nconst open = { finished: false, done: 50 };\nfor (const [name, list, want] of [\n  ['none', [], 0],\n  ['two', [done(2), done(5)], 3.5],\n  ['four', [done(90), done(3), done(3), done(3)], 3],\n  ['an open one last', [done(6), done(7), done(8), open], 7],\n])\n  it(name, () => {\n    if (speed(list) !== want) throw new Error(`${speed(list)} is not ${want}`);\n  });\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('open', () => assert.equal(speed([{ finished: true, done: 1 }, { finished: true, done: 2 }, { finished: true, done: 3 }, { finished: false, done: 9 }]), 2));\ntest('reads every sprint', () => {\n  let reads = 0;\n  const list = Array.from({ length: 6 }, () => ({ get finished() { reads += 1; return true; }, done: 1 }));\n  speed(list);\n  assert.ok(reads >= 6);\n});\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { speed } from '../speed.mjs';\ntest('three and an open one', () => assert.equal(speed([4, 5, 6].map((done) => ({ finished: true, done })).concat({ finished: false, done: 5 })), 5));\n",
+  "halfFixes": [
+    {
+      "id": "half-rounds-down",
+      "code": "export function speed(sprints) {\n  const last = sprints.filter((sprint) => sprint.finished).slice(-3);\n  if (last.length === 0) return 0;\n  return Math.ceil((last.reduce((sum, sprint) => sum + sprint.done, 0) / last.length) * 10 - 0.5) / 10;\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished sprint board. Hand it over as a repository somebody else can run. They may run the setup more than once.", "rules": ["keep", "order", "flow", "durable"], "demands": ["readme", "migrate"] },
     "full": { "level": "tier-2", "opening": "Our team plans in two week sprints on a whiteboard, and blocked work goes unnoticed until the end. I would like a small board of our own.", "rules": ["keep", "order", "points", "flow", "guard", "durable"], "screens": ["add", "choose"], "change": ["total"] }
   }

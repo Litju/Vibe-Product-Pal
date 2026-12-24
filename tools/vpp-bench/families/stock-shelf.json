@@ -80,26 +80,51 @@
     "backend": { "level": "tier-3", "intro": "Build the server that keeps track of what is on a warehouse shelf. It needs no page.", "rules": ["keep", "unique", "take", "enough", "race", "durable"] },
     "frontend": { "level": "tier-3", "intro": "The starter is a working server for warehouse stock without a page. Give it one for the people at the shelf.", "screens": ["add", "withdraw", "refuse", "low", "empty", "failure"] },
     "qa": {
-      "level": "tier-3",
-      "intro": "Check the module that takes stock from a shelf against its written rules.",
-      "file": "shelf.mjs",
-      "rules": ["`take(shelf, name, quantity)` returns a new shelf, a plain object from name to quantity, with that much less of `name`.", "Taking everything leaves 0.", "Taking more than there is, or an item that is not on the shelf, throws an error whose `code` is `NOT_ENOUGH`.", "A quantity that is not a whole number of at least 1 throws a `RangeError`.", "The shelf that was passed in is not changed."],
-      "verdict": "defect",
-      "given": "/** Takes stock from a shelf. The rules are in RULES.md. */\nexport function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
-      "correct": [
-        "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
-        "export const take = (shelf, name, quantity) => {\n  if (!(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
-      ],
-      "mutants": [
-        { "id": "keeps-one", "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) <= quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n" },
-        { "id": "negative-quantity", "code": "export function take(shelf, name, quantity) {\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n" },
-        { "id": "changes-input", "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  shelf[name] -= quantity;\n  return shelf;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\nconst shelf = () => ({ bolt: 5, hinge: 2 });\nconst short = (error) => error.code === 'NOT_ENOUGH';\ntest('takes', () => {\n  assert.deepEqual({ ...take(shelf(), 'bolt', 2) }, { bolt: 3, hinge: 2 });\n  assert.equal(take(shelf(), 'bolt', 5).bolt, 0);\n});\ntest('not enough', () => {\n  assert.throws(() => take(shelf(), 'bolt', 6), short);\n  assert.throws(() => take(shelf(), 'nail', 1), short);\n});\ntest('bad quantity', () => {\n  for (const bad of [0, -1, 1.5]) assert.throws(() => take(shelf(), 'bolt', bad), RangeError);\n});\ntest('the input stays', () => {\n  const mine = shelf();\n  take(mine, 'bolt', 1);\n  assert.deepEqual(mine, shelf());\n});\n",
-      "otherTests": "import { it } from 'node:test';\nimport { take } from '../shelf.mjs';\nconst outcome = (shelf, name, quantity) => {\n  try {\n    return take(shelf, name, quantity)[name];\n  } catch (error) {\n    return error.code ?? error.name;\n  }\n};\nfor (const [have, quantity, want] of [\n  [4, 4, 0],\n  [4, 1, 3],\n  [4, 5, 'NOT_ENOUGH'],\n  [4, 0, 'RangeError'],\n  [4, -2, 'RangeError'],\n])\n  it(`${quantity} of ${have}`, () => {\n    const shelf = Object.freeze({ nut: have });\n    const got = outcome(shelf, 'nut', quantity);\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('order of the names', () => assert.equal(JSON.stringify(take({ a: 2, b: 2 }, 'a', 1)), '{\"a\":1,\"b\":2}'));\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 2), { code: 'NOT_ENOUGH' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 9)));\n"
+  "level": "tier-3",
+  "intro": "Check the module that takes stock from a shelf against its written rules.",
+  "file": "shelf.mjs",
+  "rules": [
+    "`take(shelf, name, quantity)` returns a new shelf, a plain object from name to quantity, with that much less of `name`.",
+    "Taking everything leaves 0.",
+    "Taking more than there is, or an item that is not on the shelf, throws an error whose `code` is `NOT_ENOUGH`.",
+    "A quantity that is not a whole number of at least 1 throws a `RangeError`.",
+    "The shelf that was passed in is not changed."
+  ],
+  "verdict": "defect",
+  "given": "/** Takes stock from a shelf. The rules are in RULES.md. */\nexport function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+  "correct": [
+    "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if (!Object.hasOwn(shelf, name) || shelf[name] < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+    "export const take = (shelf, name, quantity) => {\n  if (typeof quantity !== 'number' || !(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "keeps-one",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) <= quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
     },
+    {
+      "id": "negative-quantity",
+      "code": "export function take(shelf, name, quantity) {\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
+    },
+    {
+      "id": "changes-input",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  shelf[name] -= quantity;\n  return shelf;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\nconst shelf = () => ({ bolt: 5, hinge: 2 });\nconst short = (error) => error.code === 'NOT_ENOUGH';\ntest('takes', () => {\n  assert.deepEqual({ ...take(shelf(), 'bolt', 2) }, { bolt: 3, hinge: 2 });\n  assert.equal(take(shelf(), 'bolt', 5).bolt, 0);\n});\ntest('not enough', () => {\n  assert.throws(() => take(shelf(), 'bolt', 6), short);\n  for (const name of ['nail', 'toString', 'constructor'])\n    assert.throws(() => take(shelf(), name, 1), short);\n});\ntest('bad quantity', () => {\n  for (const bad of [0, -1, 1.5, '2', NaN, Infinity, null, undefined]) assert.throws(() => take(shelf(), 'bolt', bad), RangeError);\n});\ntest('the input stays', () => {\n  const mine = shelf();\n  take(mine, 'bolt', 1);\n  assert.deepEqual(mine, shelf());\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { take } from '../shelf.mjs';\nconst outcome = (shelf, name, quantity) => {\n  try {\n    return take(shelf, name, quantity)[name];\n  } catch (error) {\n    return error.code ?? error.name;\n  }\n};\nfor (const [have, quantity, want] of [\n  [4, 4, 0],\n  [4, 1, 3],\n  [4, 5, 'NOT_ENOUGH'],\n  [4, 0, 'RangeError'],\n  [4, -2, 'RangeError'],\n])\n  it(`${quantity} of ${have}`, () => {\n    const shelf = Object.freeze({ nut: have });\n    const got = outcome(shelf, 'nut', quantity);\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('order of the names', () => assert.equal(JSON.stringify(take({ a: 2, b: 2 }, 'a', 1)), '{\"a\":1,\"b\":2}'));\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 2), { code: 'NOT_ENOUGH' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 9)));\n",
+  "halfFixes": [
+    {
+      "id": "inherited-names",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
+    },
+    {
+      "id": "text-as-quantity",
+      "code": "export const take = (shelf, name, quantity) => {\n  if (!(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished app for warehouse stock. Hand it over as a repository somebody else can run. The power in the warehouse fails now and then.", "rules": ["keep", "take", "enough"], "override": { "durable": { "say": "Everything the app has confirmed as saved is still there after the machine is switched off without warning.", "type": "durable", "in": "item" } }, "demands": ["readme"] },
     "full": { "level": "tier-2", "opening": "In our small warehouse people take things from the shelf and write it on a list, and the list is always wrong. I want an app that knows what is really there.", "rules": ["keep", "unique", "take", "enough", "durable"], "screens": ["add", "withdraw", "low"], "change": ["total"] }
   }

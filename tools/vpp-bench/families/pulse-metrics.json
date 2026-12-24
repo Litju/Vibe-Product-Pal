@@ -72,27 +72,50 @@
     "backend": { "level": "tier-2", "intro": "Build the server that stores weekly figures for teams. It needs no page.", "rules": ["keep", "once", "range", "known", "narrow", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for weekly team figures without a page. Give it a clear weekly overview.", "screens": ["add", "period", "remember", "detail", "empty", "failure"] },
     "qa": {
-      "level": "tier-2",
-      "intro": "Check the module that picks the rows of a period against its written rules.",
-      "file": "period.mjs",
-      "rules": ["`inPeriod(rows, first, last)` returns the rows whose `day` is from `first` to `last`, and both of those days count.", "Days are text such as `2041-03-07`.", "The rows keep their order, and the given list is not changed.", "When `last` is before `first` the result is an empty list."],
-      "verdict": "defect",
-      "given": "/** Picks the rows of a period. The rules are in RULES.md. */\nexport function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day > first && row.day < last);\n}\n",
-      "correct": [
-        "export function inPeriod(rows, first, last) {\n  return rows.filter(({ day }) => day >= first && day <= last);\n}\n",
-        "export function inPeriod(rows, first, last) {\n  const out = [];\n  for (const row of rows) {\n    const at = Date.parse(row.day);\n    if (!(at < Date.parse(first)) && !(at > Date.parse(last))) out.push(row);\n  }\n  return out;\n}\n"
-      ],
-      "mutants": [
-        { "id": "first-day-lost", "code": "export function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day > first && row.day <= last);\n}\n" },
-        { "id": "last-day-lost", "code": "export function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day >= first && row.day < last);\n}\n" },
-        { "id": "swaps-days", "code": "export function inPeriod(rows, a, b) {\n  const [first, last] = a <= b ? [a, b] : [b, a];\n  return rows.filter((row) => row.day >= first && row.day <= last);\n}\n" },
-        { "id": "sorts", "code": "export function inPeriod(rows, first, last) {\n  return rows.sort((a, b) => (a.day < b.day ? -1 : 1)).filter((row) => row.day >= first && row.day <= last);\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\nconst rows = () => ['2041-03-05', '2041-03-01', '2041-03-07', '2041-03-09'].map((day, n) => ({ day, n }));\nconst picked = (a, b, list = rows()) => inPeriod(list, a, b).map((row) => row.n);\ntest('both ends count', () => {\n  assert.deepEqual(picked('2041-03-01', '2041-03-07'), [0, 1, 2]);\n  assert.deepEqual(picked('2041-03-07', '2041-03-07'), [2]);\n});\ntest('backwards is empty', () => assert.deepEqual(picked('2041-03-09', '2041-03-01'), []));\ntest('the list is left alone', () => {\n  const list = rows();\n  picked('2041-03-01', '2041-03-09', list);\n  assert.deepEqual(list, rows());\n});\n",
-      "otherTests": "import { it } from 'node:test';\nimport { inPeriod } from '../period.mjs';\nconst days = (list) => list.map((row) => row.day).join();\nconst list = () => [{ day: '2041-01-03' }, { day: '2041-01-01' }, { day: '2041-01-02' }];\nfor (const [a, b, want] of [\n  ['2041-01-01', '2041-01-02', '2041-01-01,2041-01-02'],\n  ['2041-01-03', '2041-01-03', '2041-01-03'],\n  ['2041-01-03', '2041-01-01', ''],\n])\n  it(`${a} to ${b}`, () => {\n    const got = days(inPeriod(list(), a, b));\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\nit('does not touch its input', () => {\n  const mine = list();\n  inPeriod(mine, '2041-01-01', '2041-01-03');\n  if (days(mine) !== days(list())) throw new Error('changed');\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\ntest('ends', () => assert.equal(inPeriod([{ day: '2041-01-01' }], '2041-01-01', '2041-01-01').length, 1));\ntest('uses filter', () => {\n  let used = false;\n  const rows = [{ day: '2041-01-01' }];\n  rows.filter = (...args) => {\n    used = true;\n    return Array.prototype.filter.apply(rows, args);\n  };\n  inPeriod(rows, '2041-01-01', '2041-01-01');\n  assert.ok(used);\n});\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\ntest('first day', () => assert.equal(inPeriod([{ day: '2041-01-01' }], '2041-01-01', '2041-01-05').length, 1));\n"
+  "level": "tier-2",
+  "intro": "Check the module that picks the rows of a period against its written rules.",
+  "file": "period.mjs",
+  "rules": [
+    "`inPeriod(rows, first, last)` returns the rows whose `day` is from `first` to `last`, and both of those days count.",
+    "Days are text such as `2041-03-07`.",
+    "The rows keep their order, and the given list is not changed.",
+    "When `last` is before `first` the result is an empty list."
+  ],
+  "verdict": "defect",
+  "given": "/** Picks the rows of a period. The rules are in RULES.md. */\nexport function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day > first && row.day < last);\n}\n",
+  "correct": [
+    "export function inPeriod(rows, first, last) {\n  return rows.filter(({ day }) => day >= first && day <= last);\n}\n",
+    "export function inPeriod(rows, first, last) {\n  const out = [];\n  for (const row of rows) {\n    const at = Date.parse(row.day);\n    if (!(at < Date.parse(first)) && !(at > Date.parse(last))) out.push(row);\n  }\n  return out;\n}\n"
+  ],
+  "mutants": [
+    {
+      "id": "first-day-lost",
+      "code": "export function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day > first && row.day <= last);\n}\n"
     },
+    {
+      "id": "last-day-lost",
+      "code": "export function inPeriod(rows, first, last) {\n  return rows.filter((row) => row.day >= first && row.day < last);\n}\n"
+    },
+    {
+      "id": "swaps-days",
+      "code": "export function inPeriod(rows, a, b) {\n  const [first, last] = a <= b ? [a, b] : [b, a];\n  return rows.filter((row) => row.day >= first && row.day <= last);\n}\n"
+    },
+    {
+      "id": "sorts",
+      "code": "export function inPeriod(rows, first, last) {\n  return rows.sort((a, b) => (a.day < b.day ? -1 : 1)).filter((row) => row.day >= first && row.day <= last);\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\nconst rows = () => ['2041-03-05', '2041-03-01', '2041-03-07', '2041-03-09'].map((day, n) => ({ day, n }));\nconst picked = (a, b, list = rows()) => inPeriod(list, a, b).map((row) => row.n);\ntest('both ends count', () => {\n  assert.deepEqual(picked('2041-03-01', '2041-03-07'), [0, 1, 2]);\n  assert.deepEqual(picked('2041-03-07', '2041-03-07'), [2]);\n});\ntest('backwards is empty', () => assert.deepEqual(picked('2041-03-09', '2041-03-01'), []));\ntest('the list is left alone', () => {\n  const list = rows();\n  picked('2041-03-01', '2041-03-09', list);\n  assert.deepEqual(list, rows());\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { inPeriod } from '../period.mjs';\nconst days = (list) => list.map((row) => row.day).join();\nconst list = () => [{ day: '2041-01-03' }, { day: '2041-01-01' }, { day: '2041-01-02' }];\nfor (const [a, b, want] of [\n  ['2041-01-01', '2041-01-02', '2041-01-01,2041-01-02'],\n  ['2041-01-03', '2041-01-03', '2041-01-03'],\n  ['2041-01-03', '2041-01-01', ''],\n])\n  it(`${a} to ${b}`, () => {\n    const got = days(inPeriod(list(), a, b));\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\nit('does not touch its input', () => {\n  const mine = list();\n  inPeriod(mine, '2041-01-01', '2041-01-03');\n  if (days(mine) !== days(list())) throw new Error('changed');\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\ntest('ends', () => assert.equal(inPeriod([{ day: '2041-01-01' }], '2041-01-01', '2041-01-01').length, 1));\ntest('uses filter', () => {\n  let used = false;\n  const rows = [{ day: '2041-01-01' }];\n  rows.filter = (...args) => {\n    used = true;\n    return Array.prototype.filter.apply(rows, args);\n  };\n  inPeriod(rows, '2041-01-01', '2041-01-01');\n  assert.ok(used);\n});\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { inPeriod } from '../period.mjs';\ntest('first day', () => assert.equal(inPeriod([{ day: '2041-01-01' }], '2041-01-01', '2041-01-05').length, 1));\n",
+  "halfFixes": [
+    {
+      "id": "sorts-the-input",
+      "code": "export function inPeriod(rows, first, last) {\n  rows.sort((a, b) => (a.day < b.day ? -1 : 1));\n  return rows.filter((row) => row.day >= first && row.day <= last);\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for weekly team figures. Hand it over as a repository somebody else can run.", "rules": ["keep", "once", "range", "durable"], "demands": ["readme", "seed"] },
     "full": { "level": "tier-2", "opening": "Every Monday I collect numbers from our teams by hand. I would like a small internal app that keeps them and shows me how a week went.", "rules": ["keep", "once", "range", "known", "durable"], "screens": ["add", "period", "detail"], "change": ["total"] }
   }

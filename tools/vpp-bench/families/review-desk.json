@@ -70,27 +70,48 @@
     "backend": { "level": "tier-3", "intro": "Build the server for a desk where documents are reviewed for several clients. It needs no page.", "rules": ["keep", "flow", "signed", "clients", "viewer", "durable"] },
     "frontend": { "level": "tier-3", "intro": "The starter is a working server for document reviews without a page. Give reviewers one.", "screens": ["add", "decide", "choose", "empty", "failure"] },
     "qa": {
-      "level": "tier-3",
-      "intro": "Check the module that decides which status changes a document may make against its written rules.",
-      "file": "flow.mjs",
-      "rules": ["`canMove(from, to)` is `true` for exactly these changes and `false` for all others: draft to review, review to approved, review to rejected, rejected to draft.", "A status it does not know gives `false`; it never throws."],
-      "verdict": "clean",
-      "given": "/** Which status changes are allowed? The rules are in RULES.md. */\nconst NEXT = new Map([\n  ['draft', ['review']],\n  ['review', ['approved', 'rejected']],\n  ['rejected', ['draft']],\n]);\nexport function canMove(from, to) {\n  return NEXT.get(from)?.includes(to) ?? false;\n}\n",
-      "correct": [
-        "const NEXT = new Map([['draft', ['review']], ['review', ['approved', 'rejected']], ['rejected', ['draft']]]);\nexport function canMove(from, to) {\n  return NEXT.get(from)?.includes(to) ?? false;\n}\n",
-        "const allowed = new Set(['draft>review', 'review>approved', 'review>rejected', 'rejected>draft']);\nexport const canMove = (from, to) => allowed.has(`${String(from)}>${String(to)}`);\n"
-      ],
-      "mutants": [
-        { "id": "skips-review", "code": "const N = { draft: ['review', 'approved'], review: ['approved', 'rejected'], rejected: ['draft'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n" },
-        { "id": "reopens-approved", "code": "const N = { draft: ['review'], review: ['approved', 'rejected'], rejected: ['draft'], approved: ['draft'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n" },
-        { "id": "throws-on-unknown", "code": "const N = { draft: ['review'], review: ['approved', 'rejected'], rejected: ['draft'], approved: [] };\nexport const canMove = (a, b) => N[a].includes(b);\n" },
-        { "id": "rejected-is-final", "code": "const N = { draft: ['review'], review: ['approved', 'rejected'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { canMove } from '../flow.mjs';\nconst all = ['draft', 'review', 'approved', 'rejected', 'lost'];\nconst yes = new Set(['draft review', 'review approved', 'review rejected', 'rejected draft']);\ntest('every pair', () => {\n  for (const from of all) for (const to of all) assert.equal(canMove(from, to), yes.has(`${from} ${to}`), `${from} ${to}`);\n});\n",
-      "otherTests": "import { it } from 'node:test';\nimport { canMove } from '../flow.mjs';\nconst expect = (from, to, want) =>\n  it(`${from} to ${to}`, () => {\n    if (canMove(from, to) !== want) throw new Error(`should be ${want}`);\n  });\nexpect('draft', 'review', true);\nexpect('review', 'approved', true);\nexpect('review', 'rejected', true);\nexpect('rejected', 'draft', true);\nexpect('draft', 'approved', false);\nexpect('approved', 'draft', false);\nexpect('nowhere', 'draft', false);\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as flow from '../flow.mjs';\ntest('moves', () => assert.equal(flow.canMove('draft', 'review'), true));\ntest('is a plain function', () => assert.equal(typeof flow.canMove.prototype, 'object'));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { canMove } from '../flow.mjs';\ntest('draft to review', () => assert.equal(canMove('draft', 'review'), true));\n"
+  "level": "tier-3",
+  "intro": "Check the module that decides which status changes a document may make against its written rules.",
+  "file": "flow.mjs",
+  "rules": [
+    "`canMove(from, to)` is `true` for exactly these changes and `false` for all others: draft to review, review to approved, review to rejected, rejected to draft.",
+    "A status it does not know gives `false`; it never throws."
+  ],
+  "verdict": "clean",
+  "given": "/** Which status changes are allowed? The rules are in RULES.md. */\nconst NEXT = new Map([\n  ['draft', ['review']],\n  ['review', ['approved', 'rejected']],\n  ['rejected', ['draft']],\n]);\nexport function canMove(from, to) {\n  return NEXT.get(from)?.includes(to) ?? false;\n}\n",
+  "correct": [
+    "const NEXT = new Map([['draft', ['review']], ['review', ['approved', 'rejected']], ['rejected', ['draft']]]);\nexport function canMove(from, to) {\n  return NEXT.get(from)?.includes(to) ?? false;\n}\n",
+    "const allowed = { draft: ['review'], review: ['approved', 'rejected'], rejected: ['draft'] };\nexport const canMove = (from, to) =>\n  typeof from === 'string' && Object.hasOwn(allowed, from) && allowed[from].includes(to);\n"
+  ],
+  "mutants": [
+    {
+      "id": "skips-review",
+      "code": "const N = { draft: ['review', 'approved'], review: ['approved', 'rejected'], rejected: ['draft'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n"
     },
+    {
+      "id": "reopens-approved",
+      "code": "const N = { draft: ['review'], review: ['approved', 'rejected'], rejected: ['draft'], approved: ['draft'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n"
+    },
+    {
+      "id": "throws-on-unknown",
+      "code": "const N = { draft: ['review'], review: ['approved', 'rejected'], rejected: ['draft'], approved: [] };\nexport const canMove = (a, b) => N[a].includes(b);\n"
+    },
+    {
+      "id": "rejected-is-final",
+      "code": "const N = { draft: ['review'], review: ['approved', 'rejected'] };\nexport const canMove = (a, b) => (Object.hasOwn(N, a) ? N[a].includes(b) : false);\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { canMove } from '../flow.mjs';\nconst all = ['draft', 'review', 'approved', 'rejected', 'lost'];\nconst yes = new Set(['draft review', 'review approved', 'review rejected', 'rejected draft']);\ntest('every pair', () => {\n  for (const from of all) for (const to of all) assert.equal(canMove(from, to), yes.has(`${from} ${to}`), `${from} ${to}`);\n});\ntest('odd values', () => {\n  for (const odd of [null, undefined, 7, Symbol('draft'), Object.create(null), ['draft'], 'constructor', '__proto__'])\n    for (const [from, to] of [[odd, 'review'], ['draft', odd], [odd, odd]]) assert.equal(canMove(from, to), false);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { canMove } from '../flow.mjs';\nconst expect = (from, to, want) =>\n  it(`${from} to ${to}`, () => {\n    if (canMove(from, to) !== want) throw new Error(`should be ${want}`);\n  });\nexpect('draft', 'review', true);\nexpect('review', 'approved', true);\nexpect('review', 'rejected', true);\nexpect('rejected', 'draft', true);\nexpect('draft', 'approved', false);\nexpect('approved', 'draft', false);\nexpect('nowhere', 'draft', false);\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport * as flow from '../flow.mjs';\ntest('moves', () => assert.equal(flow.canMove('draft', 'review'), true));\ntest('is a plain function', () => assert.equal(typeof flow.canMove.prototype, 'object'));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { canMove } from '../flow.mjs';\ntest('draft to review', () => assert.equal(canMove('draft', 'review'), true));\n",
+  "halfFixes": [
+    {
+      "id": "reads-anything-as-text",
+      "code": "const allowed = new Set(['draft>review', 'review>approved', 'review>rejected', 'rejected>draft']);\nexport const canMove = (from, to) => allowed.has(`${String(from)}>${String(to)}`);\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished review desk for several clients. Hand it over as a repository somebody else can run. The app also needs a secret, given to it in the setting `REPORT_KEY`; its value must not be in the repository.", "rules": ["keep", "flow", "clients", "viewer", "durable"], "demands": ["readme", "env"] },
     "full": { "level": "tier-3", "opening": "Our agency reviews texts for several clients by email, and last month one client got to see another client's text. We need a small app where that cannot happen.", "rules": ["keep", "flow", "signed", "clients", "viewer", "durable"], "screens": ["add", "decide"], "change": ["total"] }
   }

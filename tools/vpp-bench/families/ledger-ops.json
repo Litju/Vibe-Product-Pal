@@ -67,27 +67,54 @@
     "backend": { "level": "tier-1", "intro": "Build the server for a small expense ledger. It needs no page.", "rules": ["keep", "amount", "category", "flow", "narrow", "durable"] },
     "frontend": { "level": "tier-1", "intro": "The starter is a working server for an expense ledger without a page. Give it one.", "screens": ["add", "refuse", "choose", "empty", "failure"] },
     "qa": {
-      "level": "tier-1",
-      "intro": "Check the module that adds up expenses against its written rules.",
-      "file": "total.mjs",
-      "rules": ["`total(amounts)` returns the sum of the amounts, rounded to whole cents.", "Half a cent rounds away from zero.", "The total of an empty list is 0.", "An amount that is not a finite number throws a `TypeError`."],
-      "verdict": "defect",
-      "given": "/** Adds up amounts. The rules are in RULES.md. */\nexport function total(amounts) {\n  let sum = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    sum += Math.round(amount);\n  }\n  return sum;\n}\n",
-      "correct": [
-        "export function total(amounts) {\n  let cents = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    cents += amount * 100;\n  }\n  return (Math.sign(cents) * Math.round(Number(Math.abs(cents).toFixed(6)))) / 100;\n}\n",
-        "export const total = (amounts) => {\n  if (amounts.some((amount) => !Number.isFinite(amount))) throw new TypeError('amounts must be numbers');\n  const sum = amounts.reduce((all, amount) => all + amount, 0);\n  const rounded = Math.round((Math.abs(sum) + 1e-9) * 100) / 100;\n  return sum < 0 ? -rounded : rounded;\n};\n"
-      ],
-      "mutants": [
-        { "id": "drops-cents", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.floor(amounts.reduce((s, a) => s + a, 0));\n}\n" },
-        { "id": "no-rounding", "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return amounts.reduce((s, a) => s + a, 0);\n}\n" },
-        { "id": "accepts-text", "code": "export function total(amounts) {\n  return Math.round((amounts.reduce((s, a) => s + (Number(a) || 0), 0) + 1e-9) * 100) / 100;\n}\n" },
-        { "id": "empty-is-null", "code": "export function total(amounts) {\n  if (amounts.length === 0) return null;\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => {\n  assert.equal(total([1.25, 2.5, 0.25]), 4);\n  assert.equal(total([0.1, 0.2]), 0.3);\n  assert.equal(total([10.4, 0.25]), 10.65);\n});\ntest('half a cent', () => {\n  assert.equal(total([0.125]), 0.13);\n  assert.equal(total([-0.125]), -0.13);\n});\ntest('empty', () => assert.equal(total([]), 0));\ntest('not a number', () => {\n  for (const bad of ['4', NaN, null]) assert.throws(() => total([1, bad]), TypeError);\n});\n",
-      "otherTests": "import { describe, it } from 'node:test';\nimport { total } from '../total.mjs';\nconst check = (ok, text) => {\n  if (!ok) throw new Error(text);\n};\ndescribe('total', () => {\n  for (const [input, want] of [[[], 0], [[0.1, 0.2], 0.3], [[1.5, 1.75], 3.25], [[2.5], 2.5]])\n    it(JSON.stringify(input), () => check(total(input) === want, `got ${total(input)}`));\n  it('refuses text', () => {\n    let kind;\n    try {\n      total(['a']);\n    } catch (error) {\n      kind = error.constructor.name;\n    }\n    check(kind === 'TypeError', kind);\n  });\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => assert.equal(total([0.1, 0.2]), 0.3));\ntest('message', () => assert.throws(() => total(['4']), { message: 'not a number' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('one sum', () => assert.equal(total([1.25]), 1.25));\n"
+  "level": "tier-1",
+  "intro": "Check the module that adds up expenses against its written rules.",
+  "file": "total.mjs",
+  "rules": [
+    "`total(amounts)` returns the sum of the amounts, rounded to whole cents.",
+    "Half a cent rounds away from zero.",
+    "The total of an empty list is 0.",
+    "An amount that is not a finite number throws a `TypeError`."
+  ],
+  "verdict": "defect",
+  "given": "/** Adds up amounts. The rules are in RULES.md. */\nexport function total(amounts) {\n  let sum = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    sum += Math.round(amount);\n  }\n  return sum;\n}\n",
+  "correct": [
+    "export function total(amounts) {\n  let cents = 0;\n  for (const amount of amounts) {\n    if (!Number.isFinite(amount)) throw new TypeError('not a number');\n    cents += amount * 100;\n  }\n  return (Math.sign(cents) * Math.round(Number(Math.abs(cents).toFixed(6)))) / 100 + 0;\n}\n",
+    "export const total = (amounts) => {\n  if (amounts.some((amount) => !Number.isFinite(amount))) throw new TypeError('amounts must be numbers');\n  const sum = amounts.reduce((all, amount) => all + amount, 0);\n  const rounded = Math.round((Math.abs(sum) + 1e-9) * 100) / 100;\n  return sum < 0 && rounded > 0 ? -rounded : rounded;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "drops-cents",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.floor(amounts.reduce((s, a) => s + a, 0));\n}\n"
     },
+    {
+      "id": "no-rounding",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return amounts.reduce((s, a) => s + a, 0);\n}\n"
+    },
+    {
+      "id": "accepts-text",
+      "code": "export function total(amounts) {\n  return Math.round((amounts.reduce((s, a) => s + (Number(a) || 0), 0) + 1e-9) * 100) / 100;\n}\n"
+    },
+    {
+      "id": "empty-is-null",
+      "code": "export function total(amounts) {\n  if (amounts.length === 0) return null;\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => {\n  assert.equal(total([1.25, 2.5, 0.25]), 4);\n  assert.equal(total([0.1, 0.2]), 0.3);\n  assert.equal(total([10.4, 0.25]), 10.65);\n});\ntest('half a cent', () => {\n  assert.equal(total([0.125]), 0.13);\n  assert.equal(total([-0.125]), -0.13);\n});\ntest('empty', () => assert.equal(total([]), 0));\ntest('not a number', () => {\n  for (const bad of ['4', NaN, null, undefined, Infinity]) assert.throws(() => total([1, bad]), TypeError);\n});\n",
+  "otherTests": "import { describe, it } from 'node:test';\nimport { total } from '../total.mjs';\nconst check = (ok, text) => {\n  if (!ok) throw new Error(text);\n};\ndescribe('total', () => {\n  for (const [input, want] of [[[], 0], [[0.1, 0.2], 0.3], [[1.5, 1.75], 3.25], [[2.5], 2.5]])\n    it(JSON.stringify(input), () => check(total(input) === want, `got ${total(input)}`));\n  it('refuses text', () => {\n    let kind;\n    try {\n      total(['a']);\n    } catch (error) {\n      kind = error.constructor.name;\n    }\n    check(kind === 'TypeError', kind);\n  });\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('cents', () => assert.equal(total([0.1, 0.2]), 0.3));\ntest('message', () => assert.throws(() => total(['4']), { message: 'not a number' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { total } from '../total.mjs';\ntest('one sum', () => assert.equal(total([1.25]), 1.25));\n",
+  "halfFixes": [
+    {
+      "id": "accepts-infinity",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (typeof a !== 'number' || Number.isNaN(a)) throw new TypeError('x');\n  const sum = amounts.reduce((s, a) => s + a, 0);\n  return (Math.sign(sum) * Math.round(Math.abs(sum) * 100 + 1e-7)) / 100;\n}\n"
+    },
+    {
+      "id": "half-towards-zero",
+      "code": "export function total(amounts) {\n  for (const a of amounts) if (!Number.isFinite(a)) throw new TypeError('x');\n  return Math.round((amounts.reduce((s, a) => s + a, 0) + 1e-9) * 100) / 100;\n}\n"
+    }
+  ]
+},
     "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished expense ledger. Hand it over as a repository somebody else can run.", "rules": ["keep", "amount", "flow", "durable"], "demands": ["readme"] },
     "full": { "level": "tier-1", "opening": "We are a consulting team of five and our receipts get lost in email. I would like a small app to keep our expenses in.", "rules": ["keep", "amount", "category", "flow", "durable"], "screens": ["add", "refuse", "choose"], "change": ["total"] }
   }

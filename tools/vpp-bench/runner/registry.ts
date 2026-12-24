@@ -53,6 +53,7 @@ export const secretsIn = (task: Task): string[] => {
       task.qa.tooStrict,
       task.qa.weak,
       ...task.qa.mutants.map(({ code }) => code),
+      ...(task.qa.halfFixes ?? []).map(({ code }) => code),
       ...(task.qa.verdict === 'defect' ? task.qa.correct : []),
     );
   if (task.idea !== undefined)
