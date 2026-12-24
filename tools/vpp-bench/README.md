@@ -72,17 +72,17 @@ pnpm -C tools/vpp-bench run bench record VPP-IDEA-002 ../somewhere/result --run 
 
 ## Where things are
 
-| Path        | What                                                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `families/` | The tasks: eight products, each with its rules, its page, its tests                                                             |
-| `oracles/`  | The judges of plans, tests and repositories                                                                                     |
-| `probes/`   | What runs in the judge's container: the HTTP checks and the browser                                                             |
-| `controls/` | Two known-good apps built in different ways, and one defect for each rule                                                       |
-| `runner/`   | Containers, request limits, records, scoring, the live driver, commands                                                         |
-| `registry/` | Task list, results of the controls, sources, protected ids, earlier results                                                     |
-| `spec/`     | Types and the frozen scoring protocol                                                                                           |
-| `live/`     | The proposed live run, and the public half of the owner's key once there is one                                                 |
-| `docs/`     | [Audit](docs/AUDIT_V1.md), [method](docs/METHOD.md), [protected tasks](docs/HOLDOUT.md), [live proposal](docs/LIVE_PROPOSAL.md) |
+| Path        | What                                                                                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `families/` | The tasks: eight products, each with its rules, its page, its tests                                                                                           |
+| `oracles/`  | The judges of plans, tests and repositories                                                                                                                   |
+| `probes/`   | What runs in the judge's container: the HTTP checks and the browser                                                                                           |
+| `controls/` | Two known-good apps built in different ways, and one defect for each rule                                                                                     |
+| `runner/`   | Containers, request limits, records, scoring, the live driver, commands                                                                                       |
+| `registry/` | Task list, results of the controls, sources, protected ids, earlier results                                                                                   |
+| `spec/`     | Types and the frozen scoring protocol                                                                                                                         |
+| `live/`     | The proposed live run, and the public half of the owner's key once there is one                                                                               |
+| `docs/`     | [Audit](docs/AUDIT_V1.md), [method](docs/METHOD.md), [protected tasks](docs/HOLDOUT.md), [live proposal](docs/LIVE_PROPOSAL.md), [accounts](docs/ACCOUNTS.md) |
 
 Earlier results are in `registry/historical-ledger.json`, as they were recorded and with hashes only.
 They were not judged again and are not results of this version.

@@ -134,7 +134,9 @@ protocol, the commit, the model and the address. See [LIVE_PROPOSAL.md](LIVE_PRO
 - **A page nobody could look at.** In Frontend and Delivery trials the product works without a preview, so
   a failure there may be about that and not about how well it writes pages.
 - **Apps with accounts.** The judge tells people apart by headers the brief names. The product builds
-  sign-in with cookies, and no task asks for that yet.
+  sign-in with cookies, and no task asks for that yet. [ACCOUNTS.md](ACCOUNTS.md) says what is missing.
+- **A bad line to the package registry.** The product installs packages in its own sandbox. When that
+  fails during a trial, the record cannot tell the network from the product.
 - **Much from few tasks.** Ten tasks a suite, in families that share a product, support no broad claim.
 
 A page runs in the judge's browser, inside the judge's container. Chromium's own sandbox is off there, as

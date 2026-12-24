@@ -82,7 +82,8 @@ pnpm -C tools/vpp-bench run bench owner-key ~/vppbench-owner.pem
 ```
 
 It asks for a passphrase, writes your private key to that file, and puts the public half in
-`live/owner-key.pem`. Commit the public half. Keep the private file and the passphrase to yourself: never
+`live/owner-key.pem`. Commit the public half before you approve anything, because a new commit is a new
+version of the product. Keep the private file and the passphrase to yourself: never
 put them in the repository, in a chat, or on a computer where an agent works.
 
 For each run:
@@ -108,7 +109,9 @@ every record keeps it. Compare it with the one that `owner-key` showed you.
 2. `test:live` passes there. It goes all these ways with the stand-in, needs no model, and shows that the
    driver still finds its way through the product's pages.
 3. The product is a clean checkout of one commit.
-4. The owner has approved it.
+4. The public npm registry can be reached from containers without errors. The product installs packages
+   while it works, and a bad line there would be held against it.
+5. The owner has approved it.
 
 ```sh
 pnpm -C tools/vpp-bench run bench live VPP-IDEA-002 --plan live/plan-v2.json --approval approval.json
