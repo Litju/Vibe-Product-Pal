@@ -148,6 +148,26 @@ describe('whose words a new item is', () => {
     const right = 'Shall I leave this out of the plan: "Online payments"?';
     expect(confirm(wrong).refused).toContain(right);
     expect(discoveryAuthorityOf(planOf(confirm(right)).items[0]!)).toBe('user');
+    // The same yes also moves a proposal out, and makes that theirs.
+    const inside = planOf(act(talk(['Hello']), requirement('Online payments')));
+    const moved = act(
+      talk(['Hello', 'Yes'], right),
+      { change: [{ id: 'req-001', action: 'revise', scope: 'out', said: 'Yes' }] },
+      inside,
+    );
+    expect(planOf(moved).items[0]).toMatchObject({
+      content: { scope: 'out' },
+      stamp: { authority: 'user' },
+    });
+    const optional = planOf(
+      act(talk(['Hello']), requirement('A dark mode', { priority: 'could' })),
+    );
+    const agreed = act(
+      talk(['Hello', 'Yes'], 'Shall I make this optional: "A dark mode"?'),
+      { change: [{ id: 'req-001', action: 'confirm', said: 'Yes' }] },
+      optional,
+    );
+    expect(discoveryAuthorityOf(planOf(agreed).items[0]!)).toBe('user');
     const added = (question: string, more: object) =>
       act(talk(['Yes'], question), requirement('Online payments', { said: 'Yes', ...more }));
     expect(authorityOf(added(right, out))).toBe('user');
@@ -331,7 +351,15 @@ describe('what is not settled', () => {
     expect(answer('One thing: who pays?')).toBe(true);
     expect(answer('Who runs the desk?')).toBe(false);
     expect(answer('Who pays? And how much?')).toBe(false);
-    for (const reply of ['I will ask my wife', 'You decide', 'Whatever you think', 'Skip', 'Later'])
+    for (const reply of [
+      'I will ask my wife',
+      'You decide',
+      'Whatever you think',
+      'Skip',
+      'Later',
+      'Your call',
+      'Not decided yet',
+    ])
       expect(answer('Who pays?', reply), reply).toBe(false);
   });
 

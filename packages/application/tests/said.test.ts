@@ -237,6 +237,7 @@ describe('a yes', () => {
   it('may repeat what was asked, and nothing else', () => {
     expect(isYes('Yes, please remove them', 'remove')).toBe(true);
     expect(isYes('Sí, quítalo', 'remove')).toBe(true);
+    expect(isYes('Sí, déjalo fuera', 'remove')).toBe(true);
     expect(isYes('Yes, get rid of it', 'remove')).toBe(true);
     expect(isYes('Yes, change it', 'change')).toBe(true);
     expect(isYes('Yes, later is fine', 'later')).toBe(true);

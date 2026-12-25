@@ -136,7 +136,7 @@ export const wordsSince = (
 /** "I will ask my wife" is a reply and no answer. */
 const leavesOpen = (text: string): boolean =>
   doesNotKnow(text) ||
-  /\b(?:i ll|i will|let me|ask|check|think|you (?:decide|choose|tell)|up to you|whatever|either|any|skip|pass|later|next|good question|depends|maybe|perhaps|voy a|pregunto|preguntar|decide|decides|elige|lo que|cualquiera|luego|despues|depende|quizas|paso|buena pregunta)\b/u.test(
+  /\b(?:i ll|i will|let me|ask|check|think|you (?:decide|choose|tell)|up to you|your call|no preference|not decided|undecided|tomorrow|whatever|either|any|skip|pass|later|next|good question|depends|maybe|perhaps|voy a|pregunto|preguntar|decide|decides|elige|lo que|cualquiera|luego|despues|depende|quizas|paso|buena pregunta)\b/u.test(
     normalizedText(text),
   );
 

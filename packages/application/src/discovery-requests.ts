@@ -432,7 +432,9 @@ export const planDiscoveryChanges = (
         // saying it again says nothing about the other fields of what is theirs already.
         (owned
           ? text !== undefined || weaker.length > 0 || entry.detail !== undefined
-          : stands(person, found, text ?? item.content.text)));
+          : stands(person, found, text ?? item.content.text) ||
+            // The question about leaving it out or putting it off showed its whole text.
+            (text === undefined && entry.detail === undefined && weaker.length === 1)));
     if (entry.action === 'confirm') {
       const away = weakeningsIn(item.content, discoveryDefaultsFor(item.kind)).find(
         ({ field }) => field === 'scope',
@@ -445,7 +447,11 @@ export const planDiscoveryChanges = (
           early ||
           // What the plan leaves out or puts off is agreed to as that, not as a part of it.
           (away === undefined
-            ? !stands(person, found, item.content.text)
+            ? !stands(person, found, item.content.text) &&
+              !(
+                item.content.priority === 'could' &&
+                asksTo(person, found, item.content.text, 'lower')
+              )
             : !asksTo(person, found, item.content.text, away.how)))
       )
         problems.push(
