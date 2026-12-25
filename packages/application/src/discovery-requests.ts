@@ -310,14 +310,15 @@ export const planDiscoveryChanges = (
     const { content, ignored } = fieldsFrom(entry.kind, entry);
     if (ignored.length > 0)
       notes.push(`"${text}": left out ${ignored.join(', ')}, which a ${entry.kind} does not have.`);
-    const found = behind(text, said);
+    const weakened = byPerson ? [] : weakeningsIn(content, discoveryDefaultsFor(entry.kind));
+    // A yes to "leave this out" is a yes to an item that is out, and to no other.
+    const found =
+      weakened.length === 1
+        ? (wordsBehind(person, text, said, weakened[0]!.how) ?? behind(text, said))
+        : behind(text, said);
     // Out of the plan, later or optional is another thing than what they said. It is kept so, as a
     // proposal: storing it in the first version as theirs would turn "not needed" round.
-    const less = byPerson
-      ? undefined
-      : weakeningsIn(content, discoveryDefaultsFor(entry.kind)).find(
-          ({ how }) => found !== null && !asksTo(person, found, text, how),
-        );
+    const less = weakened.find(({ how }) => found !== null && !asksTo(person, found, text, how));
     const authority: DiscoveryAuthority =
       entry.kind === 'assumption' || (entry.assumed === true && found === null)
         ? 'assumption'
@@ -326,7 +327,7 @@ export const planDiscoveryChanges = (
           : 'product-pal';
     if (less !== undefined)
       notes.push(
-        `"${text}" is kept as your proposal, because the person did not say its ${less.field}.`,
+        `"${text}" is kept as your proposal, because the person did not say its ${less.field}. To make it theirs, ask: ${questionFor(less.how, [text])}`,
       );
     // Their words stand behind the text. A detail that the model adds has to be in them too.
     const added =
@@ -352,7 +353,7 @@ export const planDiscoveryChanges = (
     } else {
       if (said !== undefined && found === null && !byPerson)
         notes.push(
-          `"${text}" is kept as your proposal: "${said}" does not make it theirs. That takes this exact text as a whole sentence of their latest message, with every other sentence of it in the plan too. A proposal is fine. To make it theirs, ask: ${questionFor('keep', [text])}`,
+          `"${text}" is kept as your proposal: "${said}" does not make it theirs. That takes this exact text as a whole sentence of their latest message, with every other sentence of it in the plan too. A proposal is fine. To make it theirs, ask: ${questionFor(weakened[0]?.how ?? 'keep', [text])}`,
         );
       const reason =
         discoveryFieldsFor(entry.kind).includes('reason') && content.reason === undefined
@@ -433,13 +434,24 @@ export const planDiscoveryChanges = (
           ? text !== undefined || weaker.length > 0 || entry.detail !== undefined
           : stands(person, found, text ?? item.content.text)));
     if (entry.action === 'confirm') {
+      const away = weakeningsIn(item.content, discoveryDefaultsFor(item.kind)).find(
+        ({ field }) => field === 'scope',
+      );
       // The person cannot have agreed, in the same message, to something written after it.
       const early = !byPerson && latest.instructionReference === person.current?.id && !owned;
-      if (!byPerson && (found === null || early || !stands(person, found, item.content.text)))
+      if (
+        !byPerson &&
+        (found === null ||
+          early ||
+          // What the plan leaves out or puts off is agreed to as that, not as a part of it.
+          (away === undefined
+            ? !stands(person, found, item.content.text)
+            : !asksTo(person, found, item.content.text, away.how)))
+      )
         problems.push(
           early
             ? `The person has not seen ${id} yet. Show it to them and confirm it after they answer.`
-            : `To confirm ${id}, ask exactly this, as your only question: ${questionFor('keep', [item.content.text])} Several items can stand in one list below "Shall I put these in the plan?". When they say yes, put that answer in "said".`,
+            : `To confirm ${id}, ask exactly this, as your only question: ${questionFor(away?.how ?? 'keep', [item.content.text])} Several items of one sort can stand in one list below that question. When they say yes, put that answer in "said".`,
         );
       else changes.push({ type: 'confirm', id, stamp: stamp('user', why, found) });
       continue;

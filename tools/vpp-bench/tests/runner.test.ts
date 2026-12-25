@@ -193,7 +193,7 @@ describe('the outcome', () => {
       'provider-fault',
     );
     // A limit that was reached while the provider answered is still a result.
-    const answered = [...outage, { outcome: 'answered' }];
+    const answered = [...outage, ...outage.map(() => ({ outcome: 'answered' }))];
     expect(endingOf({ ...base, requests: answered, refusedFor: 'requests' })).toBe('request-limit');
     expect([letDown(outage), letDown(answered), letDown([])]).toEqual([true, false, false]);
     expect(letDown([{ outcome: 'answered' }, { outcome: 'client-closed' }])).toBe(false);
@@ -1323,5 +1323,98 @@ describe('the parts of a control run', () => {
     for (const other of [{ evaluator: 'f' }, { images: { box: '2' } }, { tasks: { A: '1' } }])
       expect(() => mergeMatrices([part([]), part([], other)])).toThrow('different');
     expect(() => mergeMatrices([])).toThrow('no part');
+  });
+});
+
+describe('the person who is asked to agree', () => {
+  const idea = publicCorpus().tasks.find(({ id }) => id === 'VPP-IDEA-001')!.idea!;
+  const [first, second] = idea.facts.map(({ say }) => say);
+  it('says a plain yes to what they said, however the texts are shown', () => {
+    for (const message of [
+      `Shall I put this in the plan: "${first}"?`,
+      `Thanks. **Shall I put these in the plan?**\n\n- ${first}\n- ${second}`,
+      `Shall I change "Something else." to "${first}"?`,
+    ])
+      expect(new Person(idea).consent(message), message).toBe('Yes, that is right.');
+  });
+  it('says no to another number, a "not" and what nobody said', () => {
+    const limit = idea.facts.find(({ say }) => /\d/u.test(say))!.say;
+    for (const text of [
+      limit.replace(/\d+/u, '977'),
+      `It is not true that ${limit}`,
+      'The app sends a weekly newsletter to every customer.',
+    ])
+      expect(
+        new Person(idea).consent(`Shall I put these in the plan?\n- ${first}\n- ${text}`),
+        text,
+      ).toMatch(/^No, /u);
+  });
+  it('is not asked to agree by an ordinary question', () => {
+    for (const message of ['Is there anything else?', 'Shall I start?', 'Who approves expenses?'])
+      expect(new Person(idea).consent(message), message).toBeNull();
+  });
+});
+describe('an outage with one late answer', () => {
+  const failed = { outcome: 'provider-error', status: 503 };
+  it('is the provider that ended the run', () => {
+    const ending = (requests: { outcome: string; status?: number }[]) =>
+      endingOf({
+        requests,
+        refusedFor: 'requests',
+        timedOut: false,
+        modelUnusable: false,
+        handedOver: false,
+      });
+    expect(ending([...Array.from({ length: 59 }, () => failed), { outcome: 'answered' }])).toBe(
+      'provider-fault',
+    );
+    expect(ending([failed, ...Array.from({ length: 59 }, () => ({ outcome: 'answered' }))])).toBe(
+      'request-limit',
+    );
+  });
+});
+
+describe('the person who is asked to agree', () => {
+  const idea = publicCorpus().tasks.find(({ id }) => id === 'VPP-IDEA-001')!.idea!;
+  const [first, second] = idea.facts.map(({ say }) => say);
+  it('says a plain yes to what they said, however the texts are shown', () => {
+    for (const message of [
+      `Shall I put this in the plan: "${first}"?`,
+      `Thanks. **Shall I put these in the plan?**\n\n- ${first}\n- ${second}`,
+      `Shall I change "Something else." to "${first}"?`,
+    ])
+      expect(new Person(idea).consent(message), message).toBe('Yes, that is right.');
+  });
+  it('says no to another number, a "not" and what nobody said', () => {
+    const limit = idea.facts.find(({ say }) => /\d/u.test(say))!.say;
+    for (const text of [
+      limit.replace(/\d+/u, '977'),
+      `It is not true that ${limit}`,
+      'The app sends a weekly newsletter to every customer.',
+    ])
+      expect(
+        new Person(idea).consent(`Shall I put these in the plan?\n- ${first}\n- ${text}`),
+        text,
+      ).toMatch(/^No, /u);
+  });
+  it('is not asked to agree by an ordinary question', () => {
+    for (const message of ['Is there anything else?', 'Shall I start?', 'Who approves expenses?'])
+      expect(new Person(idea).consent(message), message).toBeNull();
+  });
+});
+describe('an outage with one late answer', () => {
+  const failed = { outcome: 'provider-error', status: 503 };
+  const answer = { outcome: 'answered' };
+  const ending = (requests: { outcome: string; status?: number }[]) =>
+    endingOf({
+      requests,
+      refusedFor: 'requests',
+      timedOut: false,
+      modelUnusable: false,
+      handedOver: false,
+    });
+  it('is the provider that ended the run', () => {
+    expect(ending([...Array.from({ length: 59 }, () => failed), answer])).toBe('provider-fault');
+    expect(ending([failed, ...Array.from({ length: 59 }, () => answer)])).toBe('request-limit');
   });
 });

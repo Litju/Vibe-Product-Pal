@@ -15,6 +15,7 @@ import type { IdeaTask, Task } from '../spec/types.ts';
 interface Words {
   readonly messages: readonly { readonly id: string; readonly text: string }[];
   readonly current: { readonly id: string; readonly text: string };
+  readonly answered?: string;
 }
 type Discovery = { readonly items: readonly object[] };
 /** The product's own code. It lies outside this folder, so the paths are no plain text. */
@@ -49,9 +50,19 @@ const allSaid = (idea: IdeaTask): string => {
   return `${person.answer('I see.').text} That is everything. Please write it all into the plan.`;
 };
 type Payload = { discovery?: Discovery } & Record<string, unknown>;
-const send = (payload: Payload, request: object, text: string, byPerson = false): Payload => {
+const send = (
+  payload: Payload,
+  request: object,
+  text: string,
+  byPerson = false,
+  answered?: string,
+): Payload => {
   const current = { id: 'turn-1', text };
-  const person: Words = { messages: [current], current };
+  const person: Words = {
+    messages: [current],
+    current,
+    ...(answered === undefined ? {} : { answered }),
+  };
   const planned = planDiscoveryChanges(payload, request, {
     actor: byPerson ? 'person' : 'product-pal',
     person,
@@ -73,7 +84,7 @@ const kept = (
   beside: readonly object[] = [],
 ): Payload => {
   const said = allSaid(idea);
-  const { items, settle } = planItems(idea, change);
+  const { items, settle, ask } = planItems(idea, change);
   let payload: Payload = { decisions: [] };
   if (idea.before !== undefined)
     payload = send(
@@ -83,7 +94,11 @@ const kept = (
       true,
     );
   payload = send(payload, { add: [...items, ...beside] }, said);
-  if (settle.length > 0) payload = send(payload, { change: settle }, said);
+  if (settle.length > 0) {
+    // The person is asked, and says yes when it is what they said.
+    if (change === undefined) expect(new Person(idea).consent(ask!)).toBe('Yes, that is right.');
+    payload = send(payload, { change: settle }, 'Yes, that is right.', false, ask);
+  }
   // The product is careful: "Only members can book" may take back the sentence before it, so it
   // keeps that one as a proposal. The person presses "confirm" beside it in the plan.
   const proposed = (payload.discovery!.items as { id: string; stamp: { authority: string } }[])

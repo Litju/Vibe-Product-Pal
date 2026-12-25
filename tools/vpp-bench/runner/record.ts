@@ -177,20 +177,23 @@ type Sent = readonly {
 }[];
 /** The addresses every such provider has. "Not found" there means the model, not the address. */
 const KNOWN_ROUTE = /\/(?:responses|chat\/completions|messages)(?:\?|$)/u;
-/** Whether the last of these requests that came to an end was let down by the provider. */
+const failedByProvider = ({ outcome, status = 0, route }: Sent[number]): boolean =>
+  outcome !== 'answered' &&
+  (outcome !== 'provider-error' ||
+    [401, 402, 403, 408, 429].includes(status) ||
+    ([404, 410].includes(status) && KNOWN_ROUTE.test(route ?? '/responses')) ||
+    status >= 500);
+/**
+ * Whether the provider let these requests down: the last one that came to an end, or most of them.
+ * One late answer after an outage does not give back the requests that it used up.
+ */
 export const letDown = (requests: Sent): boolean => {
-  const last = requests.findLast(
+  const ended = requests.filter(
     ({ outcome }) =>
       !['unknown-in-flight-at-exit', 'client-closed', 'run-cancelled'].includes(outcome),
   );
-  return (
-    last !== undefined &&
-    last.outcome !== 'answered' &&
-    (last.outcome !== 'provider-error' ||
-      [401, 402, 403, 408, 429].includes(last.status ?? 0) ||
-      ([404, 410].includes(last.status ?? 0) && KNOWN_ROUTE.test(last.route ?? '/responses')) ||
-      (last.status ?? 0) >= 500)
-  );
+  const failed = ended.filter(failedByProvider);
+  return failed.length > 0 && (failed.at(-1) === ended.at(-1) || failed.length * 2 > ended.length);
 };
 /**
  * The last request that ended decides whether the provider or the product ended the run. It is

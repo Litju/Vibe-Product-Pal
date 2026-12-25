@@ -399,7 +399,7 @@ describe('a contradiction half way', () => {
     const refused = await talk.tool('brainstorm_revise', {
       changes: [{ id: 'req-003', action: 'remove', said: 'Forget the private notes' }],
     });
-    const question = 'Shall I remove this from the plan: "Each volunteer keeps private notes"?';
+    const question = 'Shall I leave this out of the plan: "Each volunteer keeps private notes"?';
     expect(refused.message).toContain(question);
     await talk.pal(question);
     await talk.person('Yes, remove it');

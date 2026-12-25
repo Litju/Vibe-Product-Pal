@@ -12,6 +12,8 @@ export interface Asked {
   /** Sentences the person has said so far, this one included. */
   readonly turn: number;
   readonly said: string;
+  /** What the product answered just before that. */
+  readonly before: string;
   /** The step of the product the person was looking at, when the product says so. */
   readonly arena: string | undefined;
   /** What the product adds about its own state. */
@@ -62,6 +64,9 @@ export const askedBy = (body: Item): Asked => {
   return {
     turn: people.length,
     said: last?.text.replace(ARENA, '') ?? '',
+    before: textOf(
+      input.slice(0, last?.index ?? 0).findLast(({ role }) => role === 'assistant')?.content,
+    ),
     arena: ARENA.exec(last?.text ?? '')?.[1],
     context: told.findLast((entry) => !people.includes(entry))?.text ?? '',
     results: input

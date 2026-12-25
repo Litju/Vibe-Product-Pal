@@ -32,7 +32,7 @@ import { computerProblem, within } from './computer.ts';
 import { readTree, sha256, stable, treeHash, writeTree } from './files.ts';
 import { startProviderGateway } from './gateway.mjs';
 import { Seat } from './page.ts';
-import { Person } from './person.ts';
+import { consentIn, Person } from './person.ts';
 import { type Host, isUp, Product, type Project, startProduct } from './product.ts';
 import {
   type Ending,
@@ -310,11 +310,13 @@ const runTrial = async (task: Task, options: TrialOptions): Promise<TrialRecord>
     const at = product!;
     const person = seat!;
     /** A turn that the provider let down is not a turn of the product. The trial ends there. */
+    let shown: string | null = null;
     const tell = async (text: string): Promise<string | null> => {
       const before = gateway.used();
       const reply = await ofProduct('the message could not be sent', () => person.tell(text));
       if (reply === null && letDown(gateway.ledger().slots.slice(before)))
         throw new Ended('provider-fault', 'the provider failed and the turn ended with it');
+      shown = reply;
       return reply;
     };
     const accepted = (state: Project, arena: string): boolean =>
@@ -401,7 +403,15 @@ const runTrial = async (task: Task, options: TrialOptions): Promise<TrialRecord>
         evidence = { stateBefore, stateAfter: await stateOf() };
       } else {
         let message = first;
+        let told = false;
         for (let turn = 0; turn < TURNS_PER_STAGE * 2; turn += 1) {
+          // A question to agree to a text gets a plain answer, also after everything is told.
+          const consent = mind.consent(message ?? '');
+          if (consent !== null && (told || turn < TURNS_PER_STAGE * 2 - 1)) {
+            message = await tell(consent);
+            continue;
+          }
+          if (told) break;
           const reply = mind.answer(message ?? '');
           answered += reply.answered;
           const last = reply.done || turn === TURNS_PER_STAGE * 2 - 1;
@@ -410,7 +420,7 @@ const runTrial = async (task: Task, options: TrialOptions): Promise<TrialRecord>
               ? `${reply.text} That is everything. Please write it all into the plan.`
               : reply.text,
           );
-          if (last) break;
+          told = last;
         }
         // The line `Status:` comes from what the person approved, as recorded here, and from nothing
         // the product or this driver supposes.
@@ -449,7 +459,9 @@ const runTrial = async (task: Task, options: TrialOptions): Promise<TrialRecord>
           return await tell(
             'Yes, that is right. Please write all of that into the plan and mark it confirmed.',
           );
+        // Shown the exact texts and asked, they agree. Anything else is told once more.
         approvals.push({ planSha256: planHash(planOf(await brainstorm()) || 'none') });
+        if (consentIn(shown ?? '') !== null) return await tell('Yes, that is right.');
         return await tell('That is the plan I want. Please save it and go on to the structure.');
       },
     );

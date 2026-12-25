@@ -92,13 +92,14 @@ export const wordsBehind = (
   person: PersonWords,
   text: string,
   said: string | undefined,
+  ask: Ask = 'keep',
 ): FoundQuote | null => {
   const { current } = person;
   if (current === undefined) return null;
   const quote =
-    said !== undefined && contains(current.text, said) && saysNow(person, text)
+    ask === 'keep' && said !== undefined && contains(current.text, said) && saysNow(person, text)
       ? said.trim()
-      : saidYesTo(person, 'keep', [text])
+      : saidYesTo(person, ask, [text])
         ? current.text.trim().slice(0, 200)
         : null;
   return quote === null ? null : { quote, messageId: current.id, message: current.text };

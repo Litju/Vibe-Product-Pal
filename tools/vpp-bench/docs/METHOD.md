@@ -133,6 +133,9 @@ what is open, later, ruled out, rejected or only proposed. It adds two things, a
 `tests/plan.test.ts` makes a faithful plan for every Idea task with the product's own functions, writes
 it out and judges it.
 
+Asked to agree to texts that are shown ("Shall I put these in the plan?"), the person says a plain yes
+when each of them says what they know, by its words, its numbers and every "not", and no otherwise.
+
 The line `Status:` says "approved" only when the person approved these very words, which the driver
 records at that moment. That the product marked its plan as accepted is not an approval, and is noted.
 

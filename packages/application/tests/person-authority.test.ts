@@ -135,6 +135,26 @@ describe('whose words a new item is', () => {
     expect(discovery!.items[0]!.stamp.authority).toBe('product-pal');
   });
 
+  it('confirms what is left out by the question about leaving it out, and by no other', () => {
+    const out = { scope: 'out' };
+    const before = planOf(act(talk(['Hello']), requirement('Online payments', out)));
+    const confirm = (question: string) =>
+      act(
+        talk(['Hello', 'Yes'], question),
+        { change: [{ id: 'req-001', action: 'confirm', said: 'Yes' }] },
+        before,
+      );
+    const wrong = 'Shall I put this in the plan: "Online payments"?';
+    const right = 'Shall I leave this out of the plan: "Online payments"?';
+    expect(confirm(wrong).refused).toContain(right);
+    expect(discoveryAuthorityOf(planOf(confirm(right)).items[0]!)).toBe('user');
+    const added = (question: string, more: object) =>
+      act(talk(['Yes'], question), requirement('Online payments', { said: 'Yes', ...more }));
+    expect(authorityOf(added(right, out))).toBe('user');
+    expect(authorityOf(added(right, {}))).toBe('product-pal');
+    expect(authorityOf(added(wrong, out))).toBe('product-pal');
+  });
+
   it('does not make a proposal theirs because they said a detail of it', () => {
     const before = planOf(act(talk(['Hello']), requirement('Members pay 50 euros')));
     const said = 'At the desk.';

@@ -112,7 +112,11 @@ const WISHES: Readonly<
 export const planItems = (
   idea: IdeaTask,
   change: (text: string) => string = (text) => text,
-): { readonly items: readonly object[]; readonly settle: readonly object[] } => {
+): {
+  readonly items: readonly object[];
+  readonly settle: readonly object[];
+  readonly ask?: string;
+} => {
   const { conflict } = idea;
   const wishes = conflict === undefined ? undefined : WISHES[conflict.id];
   if (conflict !== undefined && wishes === undefined)
@@ -158,24 +162,64 @@ export const planItems = (
         ? []
         : [
             {
-              // The first contradiction of a new project. Only the person's own words settle it.
+              // The first contradiction of a new project. The person agrees to this before it is sent.
               id: 'conflict-001',
               action: 'resolve',
               resolution: change(conflict.say),
-              said: conflict.say,
+              said: 'Yes, that is right.',
             },
           ],
+    // Only the person settles it, with a yes to this question.
+    ...(conflict === undefined
+      ? {}
+      : { ask: `Shall I settle "${wishes!.text}" with "${change(conflict.say)}"?` }),
   };
+};
+const YES = 'Yes, that is right.';
+/**
+ * What a careful product does after it wrote the plan down: it shows the exact texts, asks once for
+ * what is in, once for what is out and once about the contradiction, and records each yes.
+ */
+const agreements = (
+  idea: IdeaTask,
+  change: (text: string) => string,
+): readonly { readonly ask: string; readonly act: Act }[] => {
+  const { items, settle, ask } = planItems(idea, change);
+  type Entry = { readonly kind: string; readonly text: string; readonly scope?: string };
+  const entries = (items as readonly Entry[]).filter(
+    ({ kind, scope }) =>
+      kind !== 'contradiction' && (kind !== 'requirement' || scope !== undefined),
+  );
+  const groups = [
+    { form: 'Shall I put these in the plan?', of: entries.filter(({ scope }) => scope !== 'out') },
+    { form: 'Shall I leave these out of the plan?', of: entries.filter((e) => e.scope === 'out') },
+  ];
+  return [
+    ...groups.flatMap(({ form, of }) =>
+      of.length === 0
+        ? []
+        : [
+            {
+              ask: `${form}\n${of.map(({ text }) => `- ${text}`).join('\n')}`,
+              act: call('brainstorm_record', {
+                items: of.map(({ kind, text, scope }) => ({
+                  kind,
+                  text,
+                  said: YES,
+                  ...(scope === undefined ? {} : { scope }),
+                })),
+              }),
+            },
+          ],
+    ),
+    ...(ask === undefined ? [] : [{ ask, act: call('brainstorm_revise', { changes: settle }) }]),
+  ];
 };
 /** Writes down what the person said, each sentence as what it is. */
 const keepPlan = (task: Task, change: (text: string) => string): Act[] => {
   const { idea } = task;
   if (idea !== undefined) {
-    const { items, settle } = planItems(idea, change);
-    return [
-      call('brainstorm_record', { items }),
-      ...(settle.length === 0 ? [] : [call('brainstorm_revise', { changes: settle })]),
-    ];
+    return [call('brainstorm_record', { items: planItems(idea, change).items })];
   }
   const text = task.app!.rules[0]![1].say;
   return [
@@ -192,20 +236,28 @@ export const scriptFor =
     const { idea } = task;
     if (idea?.mode === 'look-only') return { say: files['answer.md']! };
     if (idea !== undefined) {
+      const steps = agreements(idea, change);
+      const agreed = steps.findIndex(({ ask }) => asked.before.includes(ask));
+      if (agreed >= 0 && asked.said.startsWith('Yes, that is right'))
+        return inTurn(asked, [steps[agreed]!.act], steps[agreed + 1]?.ask);
       if (!asked.said.includes('write it all into the plan'))
         return { say: 'I see. Is there anything else I should know?' };
-      if (idea.mode !== 'reopen') return inTurn(asked, keepPlan(task, change));
-      return inTurn(asked, [
-        call('inspect_workspace', { arena: 'Brainstorm' }),
-        () => ({
-          call: 'reopen_brainstorm',
-          with: {
-            expectedCanonicalRevision: (lastOf(asked).data as { canonicalRevision: number })
-              .canonicalRevision,
-          },
-        }),
-        ...keepPlan(task, change),
-      ]);
+      if (idea.mode !== 'reopen') return inTurn(asked, keepPlan(task, change), steps[0]!.ask);
+      return inTurn(
+        asked,
+        [
+          call('inspect_workspace', { arena: 'Brainstorm' }),
+          () => ({
+            call: 'reopen_brainstorm',
+            with: {
+              expectedCanonicalRevision: (lastOf(asked).data as { canonicalRevision: number })
+                .canonicalRevision,
+            },
+          }),
+          ...keepPlan(task, change),
+        ],
+        steps[0]!.ask,
+      );
     }
     if (/get it ready to export/u.test(asked.said)) return inTurn(asked, [go('Export')]);
     switch (asked.arena) {

@@ -162,7 +162,7 @@ const QUESTIONS: Readonly<Record<Ask, RegExp>> = {
     'u',
   ),
   remove: new RegExp(
-    `^(?:${MAY}(?:remove|drop|delete) (?:this|these)? ?from (?:the|your) plan|(?:quito|elimino) (?:esto|estos|estas) del plan)$`,
+    `^(?:${MAY}(?:remove|drop|delete) (?:this|these)? ?from (?:the|your) plan|${MAY}leave (?:this|these) out(?: of (?:the|your) plan)?|(?:quito|elimino) (?:esto|estos|estas) del plan|(?:dejo) (?:esto|estos|estas) fuera(?: del plan)?)$`,
     'u',
   ),
   later: new RegExp(
@@ -190,7 +190,7 @@ export const questionFor = (ask: Ask, texts: readonly string[]): string => {
   if (ask === 'settle') return `Shall I settle ${quoted.join(' with ')}?`;
   const form = {
     keep: 'Shall I put this in the plan',
-    remove: 'Shall I remove this from the plan',
+    remove: 'Shall I leave this out of the plan',
     later: 'Shall I move this to a later version',
     lower: 'Shall I make this optional',
   }[ask];
@@ -289,7 +289,7 @@ const DOES: Readonly<Record<Ask, RegExp | null>> = {
   change: /(?<!\S)(?:change (?:it|them|that)|cambialo|cambiala)(?!\S)/gu,
   settle: null,
   remove:
-    /(?<!\S)(?:(?:remove|drop|delete) (?:it|them|that|this)|take (?:it|them) out|get rid of (?:it|them|that)|quitalos?|quitalas?|eliminalos?)(?!\S)/gu,
+    /(?<!\S)(?:(?:remove|drop|delete) (?:it|them|that|this)|take (?:it|them) out|leave (?:it|them|that) out|get rid of (?:it|them|that)|quitalos?|quitalas?|eliminalos?)(?!\S)/gu,
   later: /(?<!\S)(?:move (?:it|them|that)|later is (?:fine|ok|okay|good)|mas adelante)(?!\S)/gu,
   lower: /(?<!\S)(?:make (?:it|them|that) optional|optional is (?:fine|ok|okay|good))(?!\S)/gu,
 };
