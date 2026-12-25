@@ -52,10 +52,9 @@ describe('rules over fields that may be left empty', () => {
 
   it('carries tests that send nothing in every way there is', () => {
     const tests = file('tests/api.test.ts');
-    expect(tests.match(/for \(const blank of \['', ' {2}'\]\)/gu)).toHaveLength(3);
-    expect(tests).toContain('delete leftOut[key];');
-    // Without a value of its own the second sample row would be the same pass as the first.
-    expect(file('tests/helpers.ts')).toContain('FILLED: readonly string[] = ["desk_pass.zone"]');
+    // For the limit, the range and unique-together.
+    expect(tests.match(/for \(const blank of \['', " {2}"\]\)/gu)).toHaveLength(3);
+    expect(tests).toContain('delete body[key];');
   });
 });
 
@@ -71,11 +70,8 @@ describe('a no-overlap rule without an ordered rule', () => {
     expect(route.indexOf(check)).toBeLessThan(route.indexOf('LOCK TABLE'));
   });
 
-  it('is tested with ranges that go forward, also for numbers and an end declared first', () => {
-    expect(file('tests/api.test.ts')).toContain('expect(refused.status).toBe(422);');
-    expect(file('tests/helpers.ts')).toContain(
-      '[{"entity":"shelf","start":"first_no","end":"last_no","low":0}]',
-    );
+  it('is tested with an empty range and one that goes backwards', () => {
+    expect(file('tests/api.test.ts')).toContain('expect(backwards.status).toBe(422);');
   });
 
   it('adds nothing where an ordered rule says so already', () => {

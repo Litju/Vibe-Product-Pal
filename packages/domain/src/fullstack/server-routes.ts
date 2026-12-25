@@ -392,7 +392,12 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   const defaultValues = new Map<string, string>();
   for (const field of fields)
     if (field.defaultValue !== undefined)
-      defaultValues.set(field.name, jsLiteral(field.defaultValue));
+      defaultValues.set(
+        field.name,
+        field.type === 'datetime'
+          ? 'new Date(' + jsLiteral(field.defaultValue) + ')'
+          : jsLiteral(field.defaultValue),
+      );
   for (const invariant of entity.invariants)
     if (invariant.kind === 'transitions')
       defaultValues.set(invariant.field, jsString(invariant.initial));

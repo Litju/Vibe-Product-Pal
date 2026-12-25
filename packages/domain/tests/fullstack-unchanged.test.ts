@@ -11,7 +11,9 @@ import { buildLifecycleApp, lifecycleApp, type LifecycleApp } from './support/li
  * compare every value after a restart. server/errors.ts with the route files, which refuse blank
  * required text and text that cannot be stored, and run a deadlocked change again. And
  * server/dev.ts, which sends the browser only the page and no longer the database and every other
- * file. Everything else is still as it was.
+ * file. Everything else the app runs is still as it was.
+ * Last, the tests of "everything", whose whole numbers must be in order: its own suite could not
+ * add a single shift before.
  */
 const RECORDED = new URL('./fixtures/fullstack-833df5c.json', import.meta.url);
 

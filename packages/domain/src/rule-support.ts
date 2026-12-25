@@ -100,6 +100,68 @@ export const unorderedRange = (
     (rule) => rule.kind === 'ordered' && rule.left === start && rule.right === end,
   );
 
+/** Pairs of fields of which the first must come strictly before the second. */
+const orderedPairs = (
+  entity: Pick<SystemEntity, 'invariants'>,
+): readonly { readonly rule: string; readonly left: string; readonly right: string }[] =>
+  entity.invariants.flatMap((rule) =>
+    rule.kind === 'ordered'
+      ? [{ rule: rule.id, left: rule.left, right: rule.right }]
+      : rule.kind === 'no-overlap'
+        ? [{ rule: rule.id, left: rule.start, right: rule.end }]
+        : [],
+  );
+
+/** The numbers each numeric field can hold once the rules about order are taken into account. */
+export const valueBounds = (
+  entity: Pick<SystemEntity, 'fields' | 'invariants'>,
+): ReadonlyMap<string, { readonly low: number; readonly high: number }> => {
+  const bounds = new Map<string, { step: number; low: number; high: number }>();
+  for (const { name, type, min, max } of entity.fields)
+    if (type === 'integer')
+      bounds.set(name, {
+        step: 1,
+        low: Math.max(min ?? -2147483648, -2147483648),
+        high: Math.min(max ?? 2147483647, 2147483647),
+      });
+    else if (type === 'number') bounds.set(name, { step: 0, low: min ?? -1e15, high: max ?? 1e15 });
+  const pairs = orderedPairs(entity);
+  for (let pass = 0; pass < pairs.length; pass += 1)
+    for (const { left, right } of pairs) {
+      const [first, last] = [bounds.get(left), bounds.get(right)];
+      if (first === undefined || last === undefined) continue;
+      last.low = Math.max(last.low, first.low + first.step);
+      first.high = Math.min(first.high, last.high - last.step);
+    }
+  return new Map([...bounds].map(([name, { low, high }]) => [name, { low, high }]));
+};
+
+/** Why no row can ever hold values for these fields together, or null. */
+export const contradiction = (
+  entity: Pick<SystemEntity, 'fields' | 'invariants'>,
+): string | null => {
+  const pairs = orderedPairs(entity);
+  for (const { rule, left, right } of pairs) {
+    const after = [right];
+    for (const name of after)
+      for (const pair of pairs)
+        if (pair.left === name && !after.includes(pair.right)) after.push(pair.right);
+    if (after.includes(left))
+      return `"${rule}" puts "${left}" before "${right}", and another rule puts it after. No row can keep both.`;
+  }
+  const bounds = valueBounds(entity);
+  for (const { name, type } of entity.fields) {
+    const range = bounds.get(name);
+    const ruled = pairs.some(({ left, right }) => left === name || right === name);
+    if (range === undefined) continue;
+    if (range.low > range.high || (type === 'number' && ruled && range.low === range.high))
+      return ruled
+        ? `the limits of "${name}" leave no value that keeps the rules about its order.`
+        : `the limits of "${name}" leave no whole number the database can hold (-2147483648 to 2147483647).`;
+  }
+  return null;
+};
+
 /** The value a new row starts with, when the plan fixes one. */
 export const startOf = (entity: Pick<SystemEntity, 'fields' | 'invariants'>, name: string) => {
   const flow = entity.invariants.find((rule) => rule.kind === 'transitions' && rule.field === name);

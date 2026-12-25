@@ -123,6 +123,9 @@ rule of the same model. The message names the row and the rule. `locked-when` is
 seed rows cannot break, and for `transitions` the state only has to be one a row can get to. A model
 that was saved before this check still opens (`packages/domain/src/seed-rules.ts`).
 
+A new data model is also refused when no row could keep its rules, such as two `ordered` rules in
+opposite directions or limits that leave no number in between.
+
 System rules, constraints and failure modes are prose. Each may name what enforces it in
 `enforcedBy`: rules of the data model as `entity.rule_id`, or `access`. A name the model does not
 have is refused. Prose that names nothing stays an `ImplementationGap`, so a person sees that it is
@@ -140,6 +143,13 @@ return `readonly GeneratedFile[]`:
 - `generateServerFiles(spec)` — `server/**`, `drizzle/**`, root config, lockfile, docs.
 - `generateClientFiles(spec, design)` — `src/**`, `index.html`.
 - `generateTestFiles(spec)` — `tests/**`.
+
+The generated tests number their sample values. Some plans need more than that, for example whole
+numbers that must be in order, an end declared before its start, a rule over a few combinations, or an
+entity without one of the five operations. Those get helpers that look for values that keep every rule
+next to the rows already there (`packages/domain/src/fullstack/sample-rows.ts`). A row that the API
+cannot add or read is then added to or read from the test database. Which helpers a plan gets is
+decided from the plan alone, so other plans keep the same bytes.
 
 ## Limits stated plainly
 
