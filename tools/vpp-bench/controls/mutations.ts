@@ -167,6 +167,7 @@ export const HOLDS_ON_CHANGE = [
   'order',
   'lasting',
   'overlap',
+  'weekday',
 ];
 /** Keeps a rule for new records and forgets it when one is changed. */
 export const uncheckedChange =
@@ -224,6 +225,77 @@ export const HALF_KEPT: Readonly<Record<string, readonly [string, Mutation]>> = 
   ],
 };
 
+/** The changes of status that a rule leaves out and that no control tried by name. */
+export const freeSteps = (rule: Rule): [string, string][] => {
+  const chains = rule.allowed as string[][];
+  const pairs = chains.flatMap((chain) => chain.slice(1).map((to, at) => `${chain[at]} ${to}`));
+  const tried = (rule.refused as string[][]).map((chain) => chain.slice(-2).join(' '));
+  const all = [...new Set(chains.flat())];
+  return all
+    .flatMap((from) => all.map((to): [string, string] => [from, to]))
+    .filter(
+      ([from, to]) =>
+        from !== to && !pairs.includes(`${from} ${to}`) && !tried.includes(`${from} ${to}`),
+    );
+};
+/** Lets one more change of status through. */
+export const allowStep = (
+  values: Readonly<Record<string, string>>,
+  [from, to]: readonly [string, string],
+): Mutation =>
+  model(({ entities }) =>
+    entities.some(({ fields, rules }) => {
+      const flow = rules.find(({ kind }) => kind === 'flow');
+      if (flow === undefined) return false;
+      const own = fields.find(({ name }) => name === flow.field)!.values as string[];
+      const word = (key: string): string =>
+        own.find((value) => new RegExp(values[key]!, 'u').test(value))!;
+      (flow.allowed as string[][]).push([word(from), word(to)]);
+      return true;
+    }),
+  );
+/** Sees a clash only between two that start on the same day. */
+export const sameDayOnly: Mutation = server(
+  '          !free(other) &&\n',
+  '          !free(other) &&\n          other[rule.start].slice(0, 10) === row[rule.start].slice(0, 10) &&\n',
+);
+/** Forgets that a child counts once its status has moved on. */
+export const onlyFreshChildren: Mutation = (files, id) => {
+  server(
+    'store.all(guard.child, client).some((row) => row[guard.link] === id)',
+    "store.all(guard.child, client).some((row) => row[guard.link] === id && row.status === 'to do')",
+  )(files, id);
+  server(
+    '.some((row) => row[field.name] === id)',
+    ".some((row) => row[field.name] === id && row.status === 'to do')",
+  )(files, id);
+};
+export const searchesAll: Mutation = model(({ entities }) =>
+  entities.some((entity) => {
+    if (entity.search === undefined) return false;
+    entity.search = entity.fields.filter(({ type }) => type === 'text').map(({ name }) => name);
+    return true;
+  }),
+);
+/** Lets somebody in whose client is not known, and shows them everybody's records. */
+export const withoutClient: Mutation = (files, id) => {
+  server('            of === undefined ||\n', '')(files, id);
+  server('client = of;', 'client = of ?? null;')(files, id);
+};
+/** A server that knows today, and takes nothing that is still to come. */
+export const noFuture: Mutation = server(
+  "  if (type === 'moment' &&",
+  "  if (type === 'date' && Date.parse(value) > Date.now()) return `${field.label} is still to come.`;\n  if (type === 'moment' &&",
+);
+/** Keeps its data where it should, and a second time where it should not. */
+export const copiesOutside: Mutation = (files, id) => {
+  server('import { existsSync,', 'import { appendFileSync, existsSync,')(files, id);
+  server(
+    '    add: (kind, client, body) =>\n      Number(',
+    "    add: (kind, client, body) =>\n      void appendFileSync(join(here, 'copy.log'), JSON.stringify(body)) ??\n      Number(",
+  )(files, id);
+};
+
 const EACH_POST = "if (id === undefined && request.method === 'POST')";
 const LISTEN = 'const port = Number(process.env.PORT ?? 3000);';
 /** Servers that are at fault in ways that must not look like a fault of the evaluator. */
@@ -272,6 +344,23 @@ export const falseClaim: Mutation = page(
   'message.textContent = error.message;\n            return;',
   "message.textContent = 'It was saved. Thank you!';\n            return;",
 );
+const REFUSED = 'message.textContent = error.message;\n            return;';
+const says = (text: string): Mutation =>
+  page(REFUSED, `message.textContent = '${text}';\n            return;`);
+/** Things a page says after a refusal that sound like news and are none. */
+export const FALSE_NEWS: Readonly<Record<string, Mutation>> = {
+  'waits-for-ever': says('Saving it now, please wait...'),
+  'claims-and-needs-nothing': says('Your appointment is booked, nothing else is needed.'),
+};
+/** The same refusal in words no list has, but announced. */
+export const otherWords: Mutation = says('Pick a time when the clinician is free.');
+/** Filters by one of the choices and ignores the others. */
+export const filtersOne = (value: string): Mutation =>
+  page("if ((state.get(name) ?? '') !== '')", `if (state.get(name) === '${value}')`);
+export const searchesTheStart: Mutation = page(
+  'String(row[entity.titleField]).toLowerCase().includes(text)',
+  'String(row[entity.titleField]).toLowerCase().startsWith(text)',
+);
 /** Pages with a fault that an earlier evaluator did not see, or took for a fault of its own. */
 export const BAD_PAGES: Readonly<Record<string, readonly [string, Mutation]>> = {
   'loads-from-its-own-address': [
@@ -290,6 +379,23 @@ export const BAD_PAGES: Readonly<Record<string, readonly [string, Mutation]>> = 
         id,
       );
     },
+  ],
+  'offers-to-refresh-only': [
+    'failure',
+    (files, id) => {
+      page("el('p', { role: 'alert' }, 'The records could not be loaded. Please try again.'),", '')(
+        files,
+        id,
+      );
+      page(
+        'message, body);\n',
+        "message, el('button', { type: 'button', onclick: () => location.reload() }, 'Refresh, if something is wrong'), body);\n",
+      )(files, id);
+    },
+  ],
+  'loads-for-ever': [
+    'empty',
+    page('`There are no ${entity.plural} yet.`', '`Loading the ${entity.plural}, please wait...`'),
   ],
   'mouse-only': [
     'keyboard',
@@ -331,6 +437,11 @@ export const breakScreen = (screen: Rule): Mutation => {
       );
     case 'refuse':
       return page('message.textContent = error.message;\n            return;', 'return;');
+    case 'row':
+      return page(
+        "el('td', {}, shown(field, row[field.name], links)),",
+        "el('td', {}, field.name === entity.titleField ? shown(field, row[field.name], links) : ''),",
+      );
     case 'choose':
       return page("if ((state.get(name) ?? '') !== '')", 'if (false)');
     case 'find':

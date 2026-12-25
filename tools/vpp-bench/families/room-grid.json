@@ -29,11 +29,12 @@
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "booking" }
   },
   "screens": {
+    "row": {"say": "The list shows the room of each booking.", "type": "row", "in": "booking", "fields": ["room"]},
     "add": { "say": "I can add a booking on the page and see it in the list, also after I reload the page.", "type": "add", "in": "booking", "show": "who" },
-    "clash": { "say": "When I book a room that is taken, the page tells me and saves nothing.", "type": "refuse", "in": "booking", "clash": true, "set": {} },
+    "clash": { "say": "When I book a room that is taken, the page tells me and saves nothing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "booking", "clash": true, "set": {} },
     "choose": { "say": "On the page with the bookings I can choose one room and then see only the bookings of that room.", "type": "choose", "in": "booking", "field": "room", "show": "who" },
     "empty": { "say": "When there are no bookings yet, the page says so.", "type": "empty", "in": "booking" },
-    "failure": { "say": "When the bookings cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "booking" },
+    "failure": { "say": "When the bookings cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "booking" },
     "total": { "say": "The list of rooms shows how many bookings each room has.", "type": "figure", "in": "room", "from": "booking", "link": "room", "parent": { "seats": 9 }, "rows": [{ "start": [1, 540], "end": [1, 600] }, { "start": [2, 540], "end": [2, 600] }, { "start": [3, 540], "end": [3, 600] }], "expect": [["@parent", 3]] }
   },
   "model": {
@@ -360,7 +361,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished app for booking rooms. Hand it over as a repository somebody else can run. It must work on a computer that was never online, so it uses no packages at all.", "rules": ["keep", "length", "overlap", "durable"], "demands": ["readme", "no-packages"] },
+    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished app for booking rooms. Hand it over as a repository somebody else can run. It must work on a computer that was never online, so it uses no packages at all.", "screens": ["add", "row", "clash", "choose", "empty", "failure", "total"], "rules": ["keep", "length", "overlap", "durable"], "demands": ["readme", "no-packages"] },
     "full": { "level": "tier-1", "opening": "On our coworking floor people fight over the meeting rooms, and some sit in one all day. I would like a simple app to book them.", "rules": ["keep", "unique", "length", "overlap", "durable"], "screens": ["add", "clash"], "change": ["total"] }
   }
 }

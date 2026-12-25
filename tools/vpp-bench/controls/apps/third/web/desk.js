@@ -142,7 +142,7 @@ const showList = async (thing) => {
 
   const single = human(thing.name).toLowerCase();
   const parts = [`<h1>${html(human(thing.plural))}</h1>`, tiles(thing, rows)];
-  parts.push(`<p><button type="button" id="new">+ New ${html(single)}</button></p>`);
+  parts.push(`<p><button type="button" id="new">Log ${html(single)}</button></p>`);
   const total = rows.length;
   for (const name of thing.filters ?? []) {
     const field = thing.fields.find((one) => one.name === name);
@@ -282,8 +282,7 @@ const show = async () => {
     else if (id === undefined) await showList(thing);
     else await showOne(thing, id);
   } catch {
-    view.innerHTML =
-      '<p role="status">Something went wrong on the way. Please come back later.</p>';
+    view.innerHTML = '<p>Loading this list did not work. Come back later.</p>';
   }
 };
 

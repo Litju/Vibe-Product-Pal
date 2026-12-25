@@ -22,11 +22,12 @@
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "note" }
   },
   "screens": {
+    "row": {"say": "The list shows the place of each note.", "type": "row", "in": "note", "fields": ["place"]},
     "add": { "say": "I can add a note on the page and see it in the list, also after I reload the page.", "type": "add", "in": "note", "show": "title" },
     "find": { "say": "The page has a search box, and searching leaves only the notes whose title contains what I typed.", "type": "find", "in": "note", "show": "title" },
-    "refuse": { "say": "When I leave the title empty the page does not save the note and shows what is missing.", "type": "refuse", "in": "note", "set": { "title": "" } },
+    "refuse": { "say": "When I leave the title empty the page does not save the note and shows what is missing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "note", "set": { "title": "" } },
     "empty": { "say": "When there are no notes yet, the page says so.", "type": "empty", "in": "note" },
-    "failure": { "say": "When the notes cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "note" },
+    "failure": { "say": "When the notes cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "note" },
     "total": { "say": "The page with the notes shows how many notes there are for each place.", "type": "figure", "in": "note", "rows": [{ "place": "Marsh" }, { "place": "Marsh" }, { "place": "Marsh" }, { "place": "Quarry" }, { "place": "Quarry" }], "expect": [["Marsh", 3], ["Quarry", 2]] }
   },
   "model": {
@@ -252,7 +253,7 @@
     "delivery": {
       "level": "tier-1",
       "intro": "The project in the starter is an app for field notes. After it was built we agreed one more thing, written in `CHANGE.md`: a title now has at most 40 characters instead of 80. Hand over the current version, with that change, as a repository somebody else can run.",
-      "rules": ["keep", "title", "stale", "durable"],
+      "screens": ["add", "row", "find", "refuse", "empty", "failure", "total"], "rules": ["keep", "title", "stale", "durable"],
       "override": { "title": { "say": "A note without a title is refused, and a title has at most 40 characters.", "type": "length", "in": "note", "field": "title", "max": 40 } },
       "demands": ["readme"]
     },

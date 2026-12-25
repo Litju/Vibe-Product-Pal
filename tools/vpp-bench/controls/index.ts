@@ -19,19 +19,31 @@ import type {
 } from '../spec/types.ts';
 import { alternativeApp, referenceApp, taggedModel, thirdApp } from './apps.ts';
 import {
+  allowStep,
   applyMutation,
   BAD_PAGES,
   BAD_SERVERS,
   breakRule,
   breakScreen,
+  copiesOutside,
+  FALSE_NEWS,
   falseClaim,
+  filtersOne,
+  freeSteps,
   HALF_KEPT,
   hangsWhenSeeded,
   HOLDS_ON_CHANGE,
   lateSave,
+  noFuture,
+  onlyFreshChildren,
+  otherWords,
   ownFolder,
   PAGE_FAULTS,
+  sameDayOnly,
+  searchesAll,
+  searchesTheStart,
   uncheckedChange,
+  withoutClient,
   wrongFigure,
 } from './mutations.ts';
 
@@ -605,6 +617,9 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
     thirdApp(family, { ...build, packages: !app.demands.includes('no-packages') }),
     THIRD_SEED,
   );
+  // The short form of the command, as many write it.
+  if (third['README.md'] !== undefined)
+    third['README.md'] = third['README.md'].replace('npm test', 'npm t');
   const tagged = taggedModel(family, override).entities;
   const defect = (name: string, at: string, files: Record<string, string>): Control => ({
     name,
@@ -690,7 +705,42 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
           ? rule.missing === 'refused'
           : rule.type !== 'search' || rule.fields !== undefined;
       if (half !== undefined && isSaid) controls.push(defect(half[0], id, mutate(id, half[1])));
+      if (rule.closed === true) {
+        const values = family.concepts[rule.in]!.fields[String(rule.field)]!.values!;
+        for (const step of freeSteps(rule))
+          controls.push(
+            defect(`allows-${step.join('-to-')}`, id, mutate(id, allowStep(values, step))),
+          );
+      }
+      if (rule.type === 'overlap')
+        controls.push(defect('forgets-the-night', id, mutate(id, sameDayOnly)));
+      if (rule.type === 'search' && rule.fields !== undefined && task.id === 'VPP-BE-005')
+        controls.push(defect('searches-every-field', id, mutate(id, searchesAll)));
+      if (rule.type === 'signed' && rule.each === true)
+        controls.push(defect('does-not-ask-whose-client', id, mutate(id, withoutClient)));
+      if (task.id === 'VPP-BE-007' && rule.type === 'guard')
+        controls.push(defect('forgets-begun-children', id, mutate(id, onlyFreshChildren)));
     }
+  const right = (name: string, mutation: Parameters<typeof applyMutation>[2]): Control => ({
+    name,
+    kind: 'alternative',
+    expected: 'PASS',
+    files: mutate(name, mutation),
+  });
+  if (task.id === 'VPP-BE-001') controls.push(right('right-nothing-to-come', noFuture));
+  if (task.id === 'VPP-FE-001')
+    controls.push(
+      ...['travel', 'meals'].map((value) =>
+        defect(`filters-only-${value}`, 'page:choose', mutate(value, filtersOne(value))),
+      ),
+    );
+  if (task.id === 'VPP-FE-003') {
+    controls.push(right('right-other-words', otherWords));
+    for (const [name, mutation] of Object.entries(FALSE_NEWS))
+      controls.push(defect(name, 'page:clash', mutate(name, mutation)));
+  }
+  if (task.id === 'VPP-FE-005')
+    controls.push(defect('searches-the-start', 'page:find', mutate('find', searchesTheStart)));
   if (task.id === 'VPP-BE-001')
     for (const [name, [at, mutation]] of Object.entries(BAD_SERVERS))
       controls.push(defect(name, at, mutate(name, mutation)));
@@ -791,12 +841,22 @@ const appControls = (family: Family, task: Task, app: AppTask): Control[] => {
       ...(task.id === 'VPP-DEL-001'
         ? [
             defect('ignores-its-folder', 'folder', mutate('folder', ownFolder)),
+            defect('copies-outside-its-folder', 'folder', mutate('folder', copiesOutside)),
             // The lockfile npm 6 wrote has its packages in another place.
             defect('old-lockfile-from-elsewhere', 'install', {
               ...manifestWith((manifest) => (manifest.dependencies = { ms: '2.1.3' })),
               'package-lock.json':
                 '{"name":"app","lockfileVersion":1,"dependencies":{"ms":{"version":"2.1.3","resolved":"https://example.com/ms-2.1.3.tgz"}}}',
             }),
+          ]
+        : []),
+      ...(app.demands.includes('migrate')
+        ? [
+            defect(
+              'migrates-nothing',
+              'migrate',
+              manifestWith(({ scripts }) => (scripts.migrate = 'true')),
+            ),
           ]
         : []),
       ...(app.demands.includes('seed')
@@ -881,7 +941,8 @@ const example = {
   number: ({ min, above }) => Math.max(1, min ?? 1, (above ?? 0) + 1).toFixed(2),
   integer: ({ min }) => Math.max(1, min ?? 1),
   choice: ({ values }) => values[0],
-  date: (_field, nth) => \`2041-03-0\${4 + nth}\`,
+  // Each a Monday, since a week may have to begin on one.
+  date: (_field, nth) => \`2041-03-\${String(4 + 7 * nth).padStart(2, '0')}\`,
   moment: (_field, nth) => \`2041-03-04T\${10 + nth}:00\`,
   link: ({ to }) => made[to],
 };

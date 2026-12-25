@@ -120,6 +120,7 @@ export const createApp = (store) => {
         refuse();
       if (rule.kind === 'order' && !(Date.parse(row[rule.right]) > Date.parse(row[rule.left])))
         refuse();
+      if (rule.kind === 'weekday' && new Date(row[rule.field]).getUTCDay() !== 1) refuse();
       if (rule.kind === 'lasting') {
         const lasts = minutes(row[rule.left], row[rule.right]);
         if (lasts < rule.min || lasts > rule.max) refuse();

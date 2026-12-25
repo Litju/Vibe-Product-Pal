@@ -78,7 +78,7 @@ the evaluator changed after its controls were run.
 The two alternative apps differ from the reference and from each other in what an app is free to choose:
 addresses with `?` or `#`, plain forms, dialogs, message boxes, lists of choices, radio buttons or tabs,
 one field or two for a date with its time, one day shared by a start and an end, figures in sentences or
-tiles, lists in parts, money as text, local times, `PUT` or `PATCH`, npm or pnpm, workspaces.
+tiles, buttons with other words on them, lists in parts, money as text, local times, `PUT` or `PATCH`, npm or pnpm, workspaces.
 
 Defects are changes to the source of the reference app. Each has to match exactly one place, so a
 control that changed nothing cannot be built.
@@ -222,8 +222,22 @@ runs the commands.** See [LIVE_PROPOSAL.md](LIVE_PROPOSAL.md).
   a page, not the reading of a file behind it. For such a page the check of failed loading is met.
 - **Every way a page can be made.** The brief names the limits: links to the lists on the first page,
   ordinary labelled form controls, one form for one record.
-- **Whether a rule holds in every way around it.** Rules are tried when a record is added and when it is
-  changed. What changing or deleting a withdrawal does to the stock is not said in a brief and not graded.
+- **Whether a rule holds in every way around it.** Each rule is tried with a few cases, when a record is
+  added and mostly also when it is changed. Every change of status the brief rules out is tried, bookings
+  also over midnight, and requests without each of the headers. Other ways around a rule are not looked
+  for, so a PASS means that the listed cases held. What changing or deleting a withdrawal does to the stock
+  is not said in a brief and not graded.
+- **Whether data survives a power cut.** The app is killed, and so is all that runs in its container. The
+  computer stays on and still writes what the app had handed over, so an app that never asks for its data
+  to be forced to the disk is not noticed. The briefs speak of an app that is killed, not of the power.
+- **Whether a README is true or clear.** It is searched for the commands that start the app and run its
+  tests. That these work is seen by running them. What else it says about them is not read.
+- **What a delivered app lost beyond the listed pages and rules.** Delivery tries the pages and rules in its
+  brief. Something the starter could do besides them can be gone without being noticed.
+- **Every message a page can show.** A refusal or a failed loading counts when it is announced as an alert
+  or a status, stands in a message box, marks the field or uses the words the brief names, and does not
+  claim success or say that something is still going on. Free text in other words that is not announced
+  is refused. All of it is read as English.
 - **Whether an architecture is wise.** The served API is checked. Drawings and decision records are not
   graded, because no check was found that tells a good one from a bad one.
 - **Whether a repository's own tests are any good.** That they ran is read from their own output, and a
@@ -232,8 +246,8 @@ runs the commands.** See [LIVE_PROPOSAL.md](LIVE_PROPOSAL.md).
   class `model` exists for the case that the product says so, and the driver cannot see that yet.
 - **A page nobody could look at.** In Frontend and Delivery trials the product works without a preview, so
   a failure there may be about that and not about how well it writes pages.
-- **Apps with accounts.** The judge tells people apart by headers the brief names. The product builds
-  sign-in with cookies, and no task asks for that yet. [ACCOUNTS.md](ACCOUNTS.md) says what is missing.
+- **Apps with accounts.** The tasks tell people apart by headers the brief names. The product builds sign-in
+  with cookies, and no task asks for that yet. The judge can do it, see [ACCOUNTS.md](ACCOUNTS.md).
 - **A bad line to the package registry.** The product installs packages in its own sandbox. When that
   fails during a trial, the record cannot tell the network from the product.
 - **Much from few tasks.** Ten tasks a suite, in families that share a product, support no broad claim.

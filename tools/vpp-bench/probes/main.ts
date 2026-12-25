@@ -110,6 +110,7 @@ const main = async (): Promise<void> => {
       saved: [],
     });
   }
+  world.learn(job.rules);
   // What is known so far, for the case that the app uses up the time for all of it.
   const report = (check: CheckResult): void => {
     checks.push(check);

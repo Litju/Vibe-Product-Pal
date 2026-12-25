@@ -19,6 +19,8 @@ export interface FieldMeaning {
   readonly to?: string;
   readonly values?: Readonly<Record<string, string>>;
   readonly optional?: boolean;
+  /** A day on which something has happened. An app may well refuse one that is still to come. */
+  readonly past?: boolean;
 }
 export interface Concept {
   readonly path: string;
@@ -44,6 +46,10 @@ export interface AccountAccess {
 export type Access = HeaderAccess | AccountAccess;
 /** The one who does the work, the same for another client, one who may only read, and a stranger. */
 export type Who = 'as' | 'other' | 'viewer' | 'nobody';
+/** The one who does the work, on a way that lost one of the headers. */
+interface Lacking {
+  readonly lacks: string;
+}
 /** Somebody with an account: what they sign in with, and the cookies the app gave them. */
 export interface Member {
   readonly email: string;
@@ -100,6 +106,8 @@ export const keepCookies = (jar: Record<string, string>, set: readonly string[])
 
 /** The first Monday the checks use. Far from today, so an app's own data is not in the way. */
 const BASE = Date.UTC(2041, 2, 4);
+/** The same for what has happened already. A Monday as well. */
+const PAST = Date.UTC(2001, 2, 5);
 const DAY = 86_400_000;
 const LETTERS = 'bcdfghjkmnpqrstvxz';
 
@@ -252,8 +260,12 @@ export class World {
     this.people = people;
   }
 
-  private headersOf(who: Who): Record<string, string> {
+  private headersOf(who: Who | Lacking): Record<string, string> {
     if (this.access === undefined) return {};
+    if (typeof who === 'object') {
+      const { [who.lacks]: _left, ...rest } = (this.access as HeaderAccess).as;
+      return rest;
+    }
     if (this.access.kind !== 'accounts') return who === 'nobody' ? {} : this.access[who];
     // A browser names the page a change comes from, and an app may refuse one that comes from nowhere.
     const cookies = Object.entries(this.people[who]?.cookies ?? {});
@@ -264,7 +276,7 @@ export class World {
         : { cookie: cookies.map(([name, value]) => `${name}=${value}`).join('; ') }),
     };
   }
-  async request(method: string, path: string, body?: Json, who?: Who): Promise<Reply> {
+  async request(method: string, path: string, body?: Json, who?: Who | Lacking): Promise<Reply> {
     try {
       const response = await fetch(new URL(path, this.base), {
         method,
@@ -284,7 +296,10 @@ export class World {
       }
       const cookies = response.headers.getSetCookie();
       // An app may give a new cookie with any answer, and the old one is no good from then on.
-      const member = this.access?.kind === 'accounts' ? this.people[who ?? 'as'] : undefined;
+      const member =
+        this.access?.kind === 'accounts' && typeof who !== 'object'
+          ? this.people[who ?? 'as']
+          : undefined;
       if (member !== undefined) keepCookies(member.cookies, cookies);
       return {
         status: response.status,
@@ -297,6 +312,30 @@ export class World {
         throw new Broken('this computer is too slow to judge an app on', { cause: error });
       throw new NotMet(`${method} ${path} got no whole answer (${errorName(error)})`);
     }
+  }
+
+  private readonly flows = new Map<string, { key: string; pairs: [string, string][] }>();
+  /** Notes the status rules among those of the task, since other checks need records in each status. */
+  learn(rules: readonly (readonly [string, Rule])[]): void {
+    for (const [, rule] of rules)
+      if (rule.type === 'flow')
+        this.flows.set(rule.in, {
+          key: String(rule.field),
+          pairs: (rule.allowed as string[][]).flatMap((chain) =>
+            chain.slice(1).map((to, at): [string, string] => [chain[at]!, to]),
+          ),
+        });
+  }
+  /** For each status a record can have, the shortest way there from the one it starts with. */
+  ways(concept: string, key?: string): Map<string, string[]> {
+    const flow = this.flows.get(concept);
+    const found = new Map<string, string[]>();
+    if (flow === undefined || (key !== undefined && flow.key !== key)) return found;
+    found.set(flow.pairs[0]![0], []);
+    for (const [at, way] of found)
+      for (const [from, to] of flow.pairs)
+        if (from === at && !found.has(to)) found.set(to, [...way, to]);
+    return found;
   }
 
   /** Sends one of the steps that give somebody an account, and keeps the cookies for them. */
@@ -498,7 +537,7 @@ export class World {
     return names;
   }
 
-  private at(concept: string): { collection: Collection; names: Record<string, string> } {
+  at(concept: string): { collection: Collection; names: Record<string, string> } {
     const entry = this.found.get(concept);
     need(entry !== undefined, `"${concept}" was not found in the API`);
     return entry;
@@ -558,7 +597,7 @@ export class World {
     const field = this.meaning(concept, key);
     const schema = this.at(concept).collection.properties[this.at(concept).names[key] ?? ''];
     const when = (offset: number, minute = 0): Date =>
-      new Date(BASE + (block * 28 + offset) * DAY + minute * 60_000);
+      new Date((field.past === true ? PAST : BASE) + (block * 28 + offset) * DAY + minute * 60_000);
     if (value === null || (typeof value === 'string' && field.kind !== 'choice'))
       return value as Json;
     if (field.kind === 'date' && typeof value === 'number') {
@@ -897,6 +936,23 @@ export class World {
           );
         return `${values.length} accepted, ${bad.length} refused, when added and when changed`;
       }
+      case 'weekday': {
+        const key = text('field');
+        const row = await this.make(concept);
+        // The first day of a block is a Monday, so these are a Tuesday, a Thursday and a Sunday.
+        for (const day of [1, 3, 6]) {
+          const block = this.newBlock();
+          const what = `a ${key} that begins on day ${day + 1} of the week`;
+          await this.mustRefuse(concept, await this.body(concept, { [key]: day }, block), what);
+          await this.mustRefuseChange(
+            concept,
+            row.id!,
+            { [this.name(concept, key)]: this.encode(concept, key, day, block) },
+            what,
+          );
+        }
+        return 'a Monday accepted, three other days refused, when added and when changed';
+      }
       case 'length': {
         const key = text('field');
         const max = Number(rule.max);
@@ -1066,6 +1122,18 @@ export class World {
           [510, 570, 'a time that ends inside another'],
         ] as const)
           await this.mustRefuse(concept, await this.body(concept, span(from, to), block), what);
+        // Around midnight, where the two do not even start on the same day.
+        const night = (from: number, to: number): Record<string, unknown> => ({
+          [text('start')]: [2, from],
+          [text('end')]: [2, to],
+          [scope]: owner,
+        });
+        await this.make(concept, night(1440, 1500), block);
+        await this.mustRefuse(
+          concept,
+          await this.body(concept, night(1410, 1470), block),
+          'a time that begins the evening before',
+        );
         await this.make(concept, span(600, 660), block);
         await this.make(concept, span(480, 540), block);
         const elsewhere = await this.make(concept, span(540, 600, other), block);
@@ -1090,7 +1158,7 @@ export class World {
           { [this.name(concept, scope)]: owner! },
           `moving one to another ${scope} who is taken then`,
         );
-        return '7 clashes refused; touching times and another owner accepted';
+        return '8 clashes refused; touching times and another owner accepted';
       }
       case 'race': {
         const many = Number(rule.many);
@@ -1151,6 +1219,26 @@ export class World {
             `${chain.join(' > ')} was refused but the ${key} changed`,
           );
         }
+        if (rule.closed === true) {
+          const ways = this.ways(concept, key);
+          const allowed = new Set(this.flows.get(concept)!.pairs.map((pair) => pair.join(' > ')));
+          let tried = 0;
+          for (const [from, way] of ways)
+            for (const to of Object.keys(this.meaning(concept, key).values!)) {
+              if (from === to || allowed.has(`${from} > ${to}`)) continue;
+              const row = await this.make(concept);
+              await this.walk(concept, key, row.id!, way);
+              const now = await this.row(concept, row.id!);
+              await this.mustRefuseChange(
+                concept,
+                row.id!,
+                { [this.name(concept, key, now)]: this.choice(concept, key, to) },
+                `${from} > ${to}`,
+              );
+              tried += 1;
+            }
+          return `${allowed.size} changes accepted, all ${tried} others refused`;
+        }
         return `${(rule.allowed as unknown[]).length} chains accepted, ${(rule.refused as unknown[]).length} refused`;
       }
       case 'narrow': {
@@ -1202,6 +1290,17 @@ export class World {
             `searching for what is in the ${other} did not return exactly that record`,
           );
         }
+        // Only where the text says which fields are meant, the others are not.
+        if (rule.fields !== undefined)
+          for (const [other, field] of Object.entries(this.concepts[concept]!.fields)) {
+            if (field.kind !== 'text' || (rule.fields as string[]).includes(other)) continue;
+            const word = this.unique('Okapi');
+            await this.make(concept, { [other]: word });
+            need(
+              (await search(word)).length === 0,
+              `searching also returns a record for what is in its ${other}`,
+            );
+          }
         need(
           (await search(this.unique('nobody'))).length === 0,
           'a text that is nowhere still finds records',
@@ -1219,6 +1318,23 @@ export class World {
         need(refused(reply), `deleting it was not refused: ${brief(reply)}`);
         await this.row(concept, parent.id!);
         await this.row(text('child'), child.id!);
+        // A child is one whatever its status is.
+        const flow = this.flows.get(text('child'));
+        if (flow !== undefined)
+          for (const [status, way] of this.ways(text('child'))) {
+            if (way.length === 0) continue;
+            const parent = await this.make(concept);
+            const child = await this.make(text('child'), { [text('link')]: parent.id });
+            await this.walk(text('child'), flow.key, child.id!, way);
+            const reply = await this.request(
+              'DELETE',
+              `${this.path(concept)}/${String(parent.id)}`,
+            );
+            need(
+              refused(reply),
+              `deleting it was not refused with one that is ${status}: ${brief(reply)}`,
+            );
+          }
         const free = await this.make(concept);
         this.forget(concept, free.id!);
         const allowed = await this.request('DELETE', `${this.path(concept)}/${String(free.id)}`);
@@ -1318,19 +1434,25 @@ export class World {
         const list = this.path(concept);
         const one = `${list}/${String(row.id)}`;
         const body = await this.body(concept);
-        for (const [method, path, sent] of [
-          ['GET', list, undefined],
-          ['POST', list, body],
-          ['GET', one, undefined],
-          [this.at(concept).collection.change, one, body],
-          ['DELETE', one, undefined],
-        ] as const) {
-          const reply = await this.request(method, path, sent, 'nobody');
-          need(
-            reply.status === 401,
-            `${method} ${path === one ? 'of one record ' : ''}without signing in answered ${brief(reply)}`,
-          );
-        }
+        // Only where the text says that each of the headers is needed, one alone may be missing.
+        const lacking =
+          rule.each === true && this.access !== undefined && this.access.kind !== 'accounts'
+            ? Object.keys(this.access.as).map((lacks) => ({ lacks }))
+            : [];
+        for (const who of ['nobody', ...lacking] as const)
+          for (const [method, path, sent] of [
+            ['GET', list, undefined],
+            ['POST', list, body],
+            ['GET', one, undefined],
+            [this.at(concept).collection.change, one, body],
+            ['DELETE', one, undefined],
+          ] as const) {
+            const reply = await this.request(method, path, sent, who);
+            need(
+              reply.status === 401,
+              `${method} ${path === one ? 'of one record ' : ''}without ${typeof who === 'object' ? who.lacks : 'signing in'} answered ${brief(reply)}`,
+            );
+          }
         need(
           JSON.stringify(await this.row(concept, row.id!)) === JSON.stringify(row),
           'a request from nobody changed a record',
