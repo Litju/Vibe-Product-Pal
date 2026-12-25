@@ -50,6 +50,16 @@ export type RunningAppStatus =
       readonly source: RunningAppBinding['source'];
     };
 
+export interface StoppedApps {
+  readonly status: 'stopped';
+  readonly stopped: number;
+  /** What the person has to know about it, when it cost more than the app. */
+  readonly note?: string;
+}
+
+const DISCARDED =
+  'The app did not end by itself, so its whole sandbox was ended. A change that was prepared and not approved yet is gone with it. The saved source is untouched.';
+
 export interface ObserveRunningAppCommand {
   readonly projectId: string;
   /** Whose app to look at when the project runs more than one; otherwise the newest. */
@@ -98,12 +108,14 @@ export class RunningAppService {
     private readonly browser?: RunningAppBrowserPort,
   ) {}
 
-  public async stop(
-    projectId: string,
-  ): Promise<RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>> {
+  public async stop(projectId: string): Promise<RunningAppResult<StoppedApps>> {
     try {
       const stopped = await this.execution.stopApps(projectId);
-      return { success: true, data: { status: 'stopped', stopped } };
+      const discarded = await this.execution.discardedChanges?.(projectId);
+      return {
+        success: true,
+        data: { status: 'stopped', stopped, ...(discarded === true ? { note: DISCARDED } : {}) },
+      };
     } catch (caught) {
       return failure('SANDBOX_UNAVAILABLE', messageOf(caught, 'The app did not stop.'));
     }

@@ -53,6 +53,10 @@ const outputOf = (command: string, args: readonly string[]): Promise<string> =>
     );
   });
 
+/** The id the system gives this machine. Its name can change with the network it is on. */
+export const machineLabel = (id: string, name: string = hostname()): string =>
+  short(id === '' ? `name ${name}` : id);
+
 /**
  * Where an owner's name can be asked for: `system.machine.boot.network`. On Linux such a name
  * belongs to one network namespace, so another dev container on the same Docker cannot see it.
@@ -73,7 +77,7 @@ export const ownerHost = async (): Promise<string> => {
       '.',
     );
   }
-  const id =
+  const said =
     process.platform === 'win32'
       ? await outputOf('reg', [
           'query',
@@ -82,8 +86,13 @@ export const ownerHost = async (): Promise<string> => {
           'MachineGuid',
         ])
       : await outputOf('sysctl', ['-n', 'kern.uuid']);
-  return [process.platform, short(`${hostname()} ${id}`), 'any', 'any'].join('.');
+  const id = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.exec(said)?.[0].toLowerCase() ?? '';
+  return [process.platform, machineLabel(id), 'any', 'any'].join('.');
 };
+
+/** Whether this address of a Docker engine leads to one on this computer. */
+export const isLocalDocker = (endpoint: string): boolean =>
+  /^(?:unix|npipe):\/\//u.test(endpoint.trim());
 
 /**
  * Whether an owner on that host is gone, as seen from this one. Null means that it is the same
@@ -93,15 +102,14 @@ export const ownerHost = async (): Promise<string> => {
 export const ownerHostIsGone = (
   owner: string,
   here: string,
-  dockerHost: string | undefined = process.env.DOCKER_HOST,
+  localDocker: boolean,
 ): boolean | null => {
   if (owner === here) return null;
   const [system, machine, boot] = owner.split('.');
   const [hereSystem, hereMachine, hereBoot] = here.split('.');
-  // Machines made from one image can share an id, so a Docker that others may use proves nothing.
-  const local = dockerHost === undefined || dockerHost === '' || dockerHost.startsWith('unix://');
   return (
-    local &&
+    // Machines made from one image can share an id, so a Docker that others may use proves nothing.
+    localDocker &&
     system === 'linux' &&
     system === hereSystem &&
     machine !== undefined &&

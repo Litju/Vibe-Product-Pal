@@ -46,7 +46,13 @@ import {
   SANDBOX_UID,
   WORKSPACE_WALK_SCRIPT,
 } from './container-assets';
-import { holdOwnerLock, ownerHost, ownerHostIsGone, ownerLockIsHeld } from './owner-lock';
+import {
+  holdOwnerLock,
+  isLocalDocker,
+  ownerHost,
+  ownerHostIsGone,
+  ownerLockIsHeld,
+} from './owner-lock';
 import {
   previewPlanFor,
   packageScriptsFor,
@@ -313,6 +319,8 @@ interface ContainerSession {
   starting: { stopped: boolean } | null;
   /** The containers that run a step now. */
   readonly active: Set<string>;
+  /** Being removed: nothing may be started for it any more. */
+  ending: boolean;
   /** Files are being written, or could not all be written: the folder matches no known source. */
   unsettled: boolean;
 }
@@ -751,13 +759,19 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       '{{.Name}}|{{.Labels}}',
     ]);
     const here = await ownerHost();
+    // Docker's own answer covers DOCKER_HOST, DOCKER_CONTEXT and the context a person chose.
+    const engine = await this.invoke(
+      ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
+      { timeoutMs: 15_000 },
+    );
+    const local = engine.exitCode === 0 && isLocalDocker(engine.stdout);
     const owners = new Map<string, boolean>();
     for (const { labels } of rows) {
       const instance = labels[SANDBOX_INSTANCE_LABEL];
       const pid = Number(labels[SANDBOX_OWNER_PID_LABEL]);
       if (instance === undefined || owners.has(`${instance}:${pid}`)) continue;
       const host = labels[SANDBOX_OWNER_HOST_LABEL];
-      const gone = host === undefined ? null : ownerHostIsGone(host, here);
+      const gone = host === undefined ? null : ownerHostIsGone(host, here, local);
       // Only a process of this very place can be asked. Up to v1.1.0 there was no such label.
       const held =
         gone !== null
@@ -825,6 +839,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       stops: 0,
       starting: null,
       active: new Set(),
+      ending: false,
       unsettled: false,
     };
     this.sessions.set(handle.id, session);
@@ -927,6 +942,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     const known = this.sessions.get(handle.id);
     if (known === undefined) return;
     known.stops += 1;
+    known.ending = true;
     if (known.starting !== null) known.starting.stopped = true;
     // Everything the handle owns is removed below, including an app that would not stop.
     await this.stopPreview(known).catch(() => undefined);
@@ -945,7 +961,12 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       await Promise.all([...known.active].map((name) => this.removeContainer(name)));
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    await removed;
+    try {
+      await removed;
+    } catch (caught) {
+      known.ending = false;
+      throw caught;
+    }
   }
 
   private sessionsOf(projectId: string): readonly ContainerSession[] {
@@ -1485,22 +1506,27 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
         await this.invoke(['volume', 'rm', '-f', data], { timeoutMs: 30_000 });
       };
       const open = async (): Promise<string> => {
-        served = await this.serve(session, plan, { data, sourceReadOnly: true });
+        const stopped = () => session.ending || this.closing;
+        if (stopped()) throw new Error('The sandbox is being ended, so the app was not started.');
+        served = await this.serve(session, plan, { data, sourceReadOnly: true, stopped });
         return `http://127.0.0.1:${served.hostPort}`;
       };
       try {
         return {
           environment: `container ${RUNTIME_IMAGE_TAG}`,
           url: await open(),
-          restart: async () => {
-            if (served !== null) {
-              // Asked to stop first, so what is checked is what a normal restart keeps.
-              await this.invoke(['stop', '--time', '10', served.app], { timeoutMs: 30_000 });
-              await this.unserve(served);
-              served = null;
-            }
-            return open();
-          },
+          restart: () =>
+            // In its turn, so that ending the session waits for it and removes what it made.
+            this.serialized(input.sandbox.id, async () => {
+              this.session(input.sandbox);
+              if (served !== null) {
+                // Asked to stop first, so what is checked is what a normal restart keeps.
+                await this.invoke(['stop', '--time', '10', served.app], { timeoutMs: 30_000 });
+                await this.unserve(served);
+                served = null;
+              }
+              return open();
+            }),
           close,
         };
       } catch (caught) {

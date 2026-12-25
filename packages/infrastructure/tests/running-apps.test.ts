@@ -329,6 +329,19 @@ describe('ending a local app for certain', () => {
     expect((await checking).ok).toBe(false);
   }, 4_000);
 
+  it('starts no observed copy again once its session is gone or ending', async () => {
+    const { engine, port, sandbox, revision } = await running();
+    const target = await port.openAcceptance({ sandbox, ...revision });
+    const restarting = target.restart();
+    const ending = port.stopPrototypeSession('mine');
+    await expect(restarting).rejects.toThrow(/stopped while it was starting|being ended/u);
+    await ending;
+    expect(engine.leftovers()).toBe(0);
+    await expect(target.restart()).rejects.toThrow(/identity/u);
+    await target.close();
+    expect(engine.leftovers()).toBe(0);
+  });
+
   it('says of a clean room whether it was removed', async () => {
     const engine = await engineWithApp();
     const port = new ContainerExecutionSandboxPort(engine);

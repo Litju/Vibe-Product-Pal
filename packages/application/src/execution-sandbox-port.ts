@@ -187,6 +187,8 @@ export interface ExecutionSandboxPort {
   stopApps(projectId: string): Promise<number>;
   /** Optional: whether the app `runningApps` no longer lists ended by itself. */
   appCrashed?(projectId: string): Promise<boolean>;
+  /** Optional: whether the last stop also ended prepared changes. Answers true once. */
+  discardedChanges?(projectId: string): Promise<boolean>;
   readDiagnostics(input: {
     readonly sandbox: SandboxHandle;
     readonly limit: number;
