@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { approves, askedIn, asksFor, isYes, questionFor, says, type Ask } from '../src/said';
+import {
+  APPLY_QUESTION,
+  approves,
+  askedIn,
+  asksToApply,
+  asksFor,
+  isYes,
+  questionFor,
+  says,
+  type Ask,
+} from '../src/said';
 
 /** Cases of four independent reviews, and others of the same kinds. */
 describe('what somebody said', () => {
@@ -300,6 +310,12 @@ describe('approving what was shown', () => {
     'Sí, pero sin borrar',
     'Tell me more',
     'I refuse to accept this',
+    'Yeah right',
+    'Go on',
+    'Move on',
+    'No problem',
+    'No changes',
+    'Apply it 👎',
     'Reject it. Save my old structure',
     'Go back to the old roles',
     'apply neither',
@@ -318,5 +334,25 @@ describe('approving what was shown', () => {
     'Members have the right to delete their own loans',
   ])('is not "%s"', (text) => {
     expect(approves(text)).toBe(false);
+  });
+  it.each([
+    APPLY_QUESTION,
+    'Members see their own loans. **Shall I apply this structure?**',
+    'Here is my proposal. Shall I apply it?',
+    '¿Aplico esta estructura?',
+  ])('answers "%s"', (question) => {
+    expect(asksToApply(question)).toBe(true);
+  });
+  it.each([
+    'Shall I drop the proposal?',
+    'Do you want to change the structure first?',
+    'The proposal is still open. Do you want a dark design?',
+    'I will not apply the structure yet. Shall I put these in the plan?',
+    'Shall I apply this structure? Or change it first?',
+    'Shall I not apply this structure?',
+    'Shall I apply this structure or the old one?',
+    'Here is the structure.',
+  ])('does not answer "%s"', (question) => {
+    expect(asksToApply(question)).toBe(false);
   });
 });

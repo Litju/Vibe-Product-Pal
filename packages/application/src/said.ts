@@ -307,7 +307,10 @@ export const isYes = (text: string, ask: Ask = 'keep'): boolean => {
 
 /** Asking for the shown structure to be applied, and for the step after it. */
 const APPLY =
-  /(?<!\S)(?:(?:apply|save|accept|approve|use) (?:(?:the|this|that) (?:structure|system|architecture|proposal)|it|that|this)|i (?:accept|approve)(?: it| that| this)?|lock it in|save and continue|i am happy with (?:(?:the|that|this) (?:structure|proposal)|it|that|this)|(?:and )?(?:move|go) on(?: to the (?:design|next step))?|no (?:problem|changes)|do it|aplical[oa]|aplica (?:la estructura|la propuesta)|guardal[oa]|lo apruebo|la apruebo|apruebo|acepto)(?!\S)/gu;
+  /(?<!\S)(?:(?:apply|save|accept|approve|use) (?:(?:the|this|that) (?:structure|system|architecture|proposal)|it|that|this)|i (?:accept|approve)(?: it| that| this)?|lock it in|save and continue|i am happy with (?:(?:the|that|this) (?:structure|proposal)|it|that|this)|do it|aplical[oa]|aplica (?:la estructura|la propuesta)|guardal[oa]|lo apruebo|la apruebo|apruebo|acepto)(?!\S)/gu;
+/** What may stand beside a yes and is none by itself. */
+const BESIDE_YES =
+  /(?<!\S)(?:(?:and )?(?:move|go) on(?: to the (?:design|next step))?|no (?:problem|changes))(?!\S)/gu;
 /**
  * Whether a message approves a structure that was shown and says nothing else at all. Every other
  * wording leaves the Apply button, so a misread sentence never decides who may do what.
@@ -315,8 +318,23 @@ const APPLY =
 export const approves = (text: string): boolean => {
   const rest = wordsOf(text)
     .replace(/(?<!\S)i m(?!\S)/gu, 'i am')
-    .replace(APPLY, ' yes ');
-  return !/\?/u.test(text) && isYes(rest);
+    .replace(APPLY, ' yes ')
+    .replace(BESIDE_YES, ' ');
+  const signs = text.replace(/[👍✅👌🙂😊🙏🏻-🏿]/gu, '');
+  return !/\?|\p{Extended_Pictographic}/u.test(signs) && !/^yeah right$/u.test(rest) && isYes(rest);
+};
+
+/** "Shall I apply this structure?", and nothing else that a yes could answer. */
+const ASKS_TO_APPLY =
+  /^(?:(?:so|then|ok) )?(?:(?:shall|should|may|can) i|do you want me to) (?:apply|save|use) (?:it|this|that|(?:the|this|that) (?:structure|system|architecture|proposal))(?: now)?$|^(?:(?:aplico|guardo) (?:la|esta) (?:estructura|propuesta)|la (?:aplico|guardo))$/u;
+export const APPLY_QUESTION = 'Shall I apply this structure?';
+/** Whether the only question in a message is whether to apply the structure it speaks of. */
+export const asksToApply = (message: string): boolean => {
+  const questions = message
+    .replace(/\*\*|__|`/gu, '')
+    .split(/(?<=[.!?:])\s+|\n+/u)
+    .filter((sentence) => sentence.includes('?'));
+  return questions.length === 1 && ASKS_TO_APPLY.test(wordsOf(questions[0]!));
 };
 
 const DROP = '(?:drop|remove|delete|skip|cut|forget|quita|elimina|olvida)';

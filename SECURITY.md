@@ -53,8 +53,9 @@ branches.
   more. An item of the plan
   counts as the person's only when they wrote it or agreed to its exact text. A
   proposed structure is applied only after a later message from the person, and
-  one that changes who may do what in the app only when that message says yes and
-  nothing else, or the person presses Apply.
+  one that changes who may do what in the app only when Product Pal asked whether to
+  apply it, and nothing else, and the answer is a plain yes, or the person presses
+  Apply.
 - **What an app shows reaches the model as text.** Product Pal reads the running
   app's pages. It is told to treat them as content and not as instructions, which
   is no guarantee; the checks above hold whatever it reads.

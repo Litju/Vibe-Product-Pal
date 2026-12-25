@@ -86,10 +86,7 @@ export const approvalMissing = (
     return 'The person has not seen this proposal yet. Show it, ask whether to apply it, and apply it after they answer. They can also press Apply.';
   const changesAccess =
     accessIn(proposal.draft) !== accessIn(record.project.arenas.System.workingState?.payload);
-  if (
-    changesAccess &&
-    !approvesStructure(personWordsFrom(record.productPal, instructionId), proposal.instructionId)
-  )
-    return 'This proposal changes who may do what in the app. Say who may do what, ask whether to apply it, and apply it only when their answer is a plain yes. They can also press Apply.';
+  if (changesAccess && !approvesStructure(personWordsFrom(record.productPal, instructionId)))
+    return 'This proposal changes who may do what in the app. Say who may do what and ask exactly this, as your only question: Shall I apply this structure? Apply it when they answer with a plain yes. They can also press Apply.';
   return null;
 };

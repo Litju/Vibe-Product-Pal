@@ -58,6 +58,22 @@ const personWrites = async (
   if (!saved.ok) throw new Error(saved.error.message);
 };
 
+const palSays = async (projectId: string, turnId: string, content: string) => {
+  const saved = await canonicalProjectService.updateProductPal(
+    projectId,
+    (current) =>
+      productPalMemory.appendTurn(current, {
+        turnId,
+        projectId,
+        arena: 'brainstorm',
+        actor: 'product-pal',
+        content,
+        status: 'completed',
+      }).persistence,
+  );
+  if (!saved.ok) throw new Error(saved.error.message);
+};
+
 const originalEnvironment = { ...process.env };
 
 afterEach(() => {
@@ -836,10 +852,11 @@ describe('approving who may do what', () => {
     const plain = proposal({ components: [] });
     expect(approvalMissing(record, rules, 'm1')).toContain('has not seen');
     expect(approvalMissing(record, rules, 'm2')).toContain('who may do what');
-    // A yes that comes later answers something else, unless the structure was asked about again.
-    expect(approvalMissing(record, rules, 'm3')).toContain('who may do what');
-    const asked = proposal({ components: [], dataModel: { entities: [], access } });
-    expect(approvalMissing(record, { ...asked, instructionId: 'm2' }, 'm3')).toBeNull();
+    // The yes answers nothing here. After the question about applying it, it does.
+    expect(approvalMissing(record, rules, 'm3')).toContain('Shall I apply this structure?');
+    await palSays(projectId, 'p1', 'Members see their own loans. Shall I apply this structure?');
+    await personWrites(projectId, 'm4', 'Yes, apply it');
+    expect(approvalMissing(await openWebProject(projectId), rules, 'm4')).toBeNull();
     expect(approvalMissing(record, plain, 'm1')).toContain('has not seen');
     expect(approvalMissing(record, plain, 'm2')).toBeNull();
   });
