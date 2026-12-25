@@ -54,6 +54,7 @@ const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null 
 interface StoredCheck {
   readonly task: string;
   readonly ok: boolean;
+  readonly exitCode?: number;
   readonly sourceFingerprint: string;
   readonly specFingerprint?: string | null;
   readonly requirements?: RequirementCoverage;
@@ -1337,7 +1338,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       .filter(({ task }) => task !== 'lock_dependencies' && task !== 'install_dependencies')
       .map((step): CheckStep => {
         const receipt = receipts.find(({ task }) => task === step.task);
-        return receipt === undefined ? step : { ...step, status: receipt.ok ? 'passed' : 'failed' };
+        return receipt === undefined || (step.task === 'requirements' && receipt.exitCode === 2)
+          ? step
+          : { ...step, status: receipt.ok ? 'passed' : 'failed' };
       });
     const verification: PrototypeVerification = steps.some(({ status }) => status === 'failed')
       ? 'failed'
@@ -1395,6 +1398,17 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           return;
         }
         const data = this.isRecord(result.body.data) ? result.body.data : {};
+        // The observation says with this code that it could not be made. Nothing is wrong with the app.
+        if (result.ok && step.task === 'requirements' && data.exitCode === 2) {
+          this.setCheckStatus(step.task, 'not-run');
+          this.verification = 'not-checked';
+          const reason = typeof data.output === 'string' ? data.output : '';
+          this.outcome =
+            `The requirements could not be checked here, which says nothing against the app. ${reason}`
+              .trim()
+              .slice(0, 600);
+          return;
+        }
         if (!result.ok || data.exitCode !== 0 || data.ok === false || data.timedOut === true) {
           const error = this.isRecord(result.body.error) ? result.body.error : {};
           const message =

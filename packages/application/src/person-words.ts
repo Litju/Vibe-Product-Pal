@@ -72,9 +72,23 @@ export const personWordsFrom = (
   };
 };
 
-/** Whether the message being answered now approves what was shown. */
-export const approvesNow = ({ current }: PersonWords): boolean =>
-  current !== undefined && approves(current.text);
+/**
+ * Whether the message being answered now approves a structure: it is the first one since that was
+ * proposed, or answers a message that asked about it, and it says nothing but yes.
+ */
+export const approvesStructure = (
+  { messages, current, answered = '' }: PersonWords,
+  proposedFor: string | undefined,
+): boolean => {
+  if (current === undefined || !approves(current.text)) return false;
+  const before = messages[messages.findIndex(({ id }) => id === current.id) - 1];
+  return (
+    (proposedFor !== undefined && before?.id === proposedFor) ||
+    /\b(?:apply|structure|proposal|architecture|aplico|aplique|estructura|propuesta)\b[^?]*\?/iu.test(
+      answered,
+    )
+  );
+};
 
 export interface FoundQuote {
   readonly quote: string;

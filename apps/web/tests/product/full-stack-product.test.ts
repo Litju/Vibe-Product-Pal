@@ -101,6 +101,11 @@ describe('full-stack checks', () => {
     });
     expect(shown(all.slice(0, 2)).verification).toBe('not-checked');
     expect(shown([receipt('typecheck', false)]).verification).toBe('failed');
+    // After a reload, too, an observation that could not be made is no failure of the app.
+    const unseen = { ...receipt('requirements', false), exitCode: 2 };
+    expect(shown([...all.filter(({ task }) => task !== 'requirements'), unseen]).verification).toBe(
+      'not-checked',
+    );
     expect(shown(all.map((item) => ({ ...item, sourceFingerprint: 'other' }))).verification).toBe(
       'not-checked',
     );
@@ -133,6 +138,23 @@ describe('full-stack checks', () => {
     expect(
       mutateResult.mock.calls.some(([, , body]) => (body as { task?: string }).task === 'build'),
     ).toBe(false);
+  });
+
+  it('does not hold it against the app when its requirements could not be observed', async () => {
+    const { session, mutateResult } = setup();
+    mutateResult.mockImplementation(async (_arena, _path, body) =>
+      (body as { task: string }).task === 'requirements'
+        ? ok({ ok: false, exitCode: 2, output: 'Observing the app took too long.' })
+        : ok({ exitCode: 0 }),
+    );
+    session.runChecks();
+    await vi.waitFor(() =>
+      expect(session.getSnapshot().lastOutcome).toContain('says nothing against the app'),
+    );
+    const seen = session.getSnapshot();
+    expect(seen.verification).toBe('not-checked');
+    expect(seen.lastOutcome).toContain('Observing the app took too long.');
+    expect(seen.checkSteps.at(-1)).toMatchObject({ task: 'requirements', status: 'not-run' });
   });
 
   it('names the failing test or build output rather than claiming success', async () => {

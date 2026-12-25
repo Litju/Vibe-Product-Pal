@@ -305,21 +305,18 @@ export const isYes = (text: string, ask: Ask = 'keep'): boolean => {
   return rest !== doing && rest.replace(WITH_YES, ' ').trim() === '';
 };
 
-const APPROVES =
-  words(`yes yeah yep ok okay apply approve approved approves accept accepted save lock
-  confirm confirmed agree agreed happy right good great perfect go
-  si vale aplica aplicalo aprueba apruebo acepto guarda guardalo confirmo adelante perfecto bien`);
-const HOLDS_BACK =
-  words(`no not never but except without unless instead change wait until if only first
-  before maybe later nor none pero sin salvo excepto cambia espera antes todavia aun solo`);
-/** Whether a message approves something that was shown, and asks for nothing else about it. */
+/** Asking for the shown structure to be applied, and for the step after it. */
+const APPLY =
+  /(?<!\S)(?:(?:apply|save|accept|approve|use) (?:(?:the|this|that) (?:structure|system|architecture|proposal)|it|that|this)|i (?:accept|approve)(?: it| that| this)?|lock it in|save and continue|i am happy with (?:(?:the|that|this) (?:structure|proposal)|it|that|this)|(?:and )?(?:move|go) on(?: to the (?:design|next step))?|no (?:problem|changes)|do it|aplical[oa]|aplica (?:la estructura|la propuesta)|guardal[oa]|lo apruebo|la apruebo|apruebo|acepto)(?!\S)/gu;
+/**
+ * Whether a message approves a structure that was shown and says nothing else at all. Every other
+ * wording leaves the Apply button, so a misread sentence never decides who may do what.
+ */
 export const approves = (text: string): boolean => {
-  const spoken = tokensOf(text);
-  return (
-    !/\?/u.test(text) &&
-    spoken.some((word) => APPROVES.has(word)) &&
-    !spoken.some((word) => HOLDS_BACK.has(word))
-  );
+  const rest = wordsOf(text)
+    .replace(/(?<!\S)i m(?!\S)/gu, 'i am')
+    .replace(APPLY, ' yes ');
+  return !/\?/u.test(text) && isYes(rest);
 };
 
 const DROP = '(?:drop|remove|delete|skip|cut|forget|quita|elimina|olvida)';

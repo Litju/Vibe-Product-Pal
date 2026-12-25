@@ -836,7 +836,10 @@ describe('approving who may do what', () => {
     const plain = proposal({ components: [] });
     expect(approvalMissing(record, rules, 'm1')).toContain('has not seen');
     expect(approvalMissing(record, rules, 'm2')).toContain('who may do what');
-    expect(approvalMissing(record, rules, 'm3')).toBeNull();
+    // A yes that comes later answers something else, unless the structure was asked about again.
+    expect(approvalMissing(record, rules, 'm3')).toContain('who may do what');
+    const asked = proposal({ components: [], dataModel: { entities: [], access } });
+    expect(approvalMissing(record, { ...asked, instructionId: 'm2' }, 'm3')).toBeNull();
     expect(approvalMissing(record, plain, 'm1')).toContain('has not seen');
     expect(approvalMissing(record, plain, 'm2')).toBeNull();
   });

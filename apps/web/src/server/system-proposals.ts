@@ -1,5 +1,5 @@
 import {
-  approvesNow,
+  approvesStructure,
   canonicalProjectFingerprint,
   type CanonicalProjectRecord,
   type PendingArchitectureProposal,
@@ -54,10 +54,21 @@ export const applyArchitectureProposal = async (
   });
 };
 
+/** The rules without the notes of where they come from, which a draft and a saved structure name differently. */
+const rulesOnly = (value: JsonValue): JsonValue =>
+  Array.isArray(value)
+    ? value.map(rulesOnly)
+    : typeof value === 'object' && value !== null
+      ? Object.fromEntries(
+          Object.entries(value)
+            .filter(([key]) => key !== 'traceIds' && key !== 'brainstormRefs')
+            .map(([key, entry]) => [key, rulesOnly(entry as JsonValue)]),
+        )
+      : value;
 const accessIn = (value: unknown): string => {
   const model = (value as { readonly dataModel?: { readonly access?: JsonValue } } | null)
     ?.dataModel;
-  const hash = sha256CanonicalJson(model?.access ?? null);
+  const hash = sha256CanonicalJson(rulesOnly(model?.access ?? null));
   return hash.ok ? hash.value : 'unreadable';
 };
 
@@ -75,7 +86,10 @@ export const approvalMissing = (
     return 'The person has not seen this proposal yet. Show it, ask whether to apply it, and apply it after they answer. They can also press Apply.';
   const changesAccess =
     accessIn(proposal.draft) !== accessIn(record.project.arenas.System.workingState?.payload);
-  if (changesAccess && !approvesNow(personWordsFrom(record.productPal, instructionId)))
+  if (
+    changesAccess &&
+    !approvesStructure(personWordsFrom(record.productPal, instructionId), proposal.instructionId)
+  )
     return 'This proposal changes who may do what in the app. Say who may do what, ask whether to apply it, and apply it only when their answer is a plain yes. They can also press Apply.';
   return null;
 };

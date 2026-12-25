@@ -281,6 +281,13 @@ describe('approving what was shown', () => {
     'Yes, I am happy with that proposal. Please apply it.',
     'Lock it in',
     'Sí, aplícalo',
+    'Sure',
+    'Do it',
+    'Looks fine',
+    'Yes, no problem',
+    'Yes please, no changes',
+    'Dale',
+    'Hazlo',
   ])('is "%s"', (text) => {
     expect(approves(text)).toBe(true);
   });
@@ -292,6 +299,23 @@ describe('approving what was shown', () => {
     'Change the name first, then apply it',
     'Sí, pero sin borrar',
     'Tell me more',
+    'I refuse to accept this',
+    'Reject it. Save my old structure',
+    'Go back to the old roles',
+    'apply neither',
+    'Nunca apliques eso, perfecto',
+    'It is far from good',
+    'That is hardly right',
+    'Remove the member role and apply',
+    'Let members delete too and apply it',
+    'I would rather accept fewer roles',
+    'Está bien, quita el rol de miembro',
+    'Go to Design',
+    'Good morning',
+    'Right now I am busy',
+    'Good question, let me think',
+    'Perfect, now show me the plan',
+    'Members have the right to delete their own loans',
   ])('is not "%s"', (text) => {
     expect(approves(text)).toBe(false);
   });

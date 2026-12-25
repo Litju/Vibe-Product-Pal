@@ -45,14 +45,16 @@ branches.
   permission policy, so the window cannot be steered to arbitrary origins.
 - **Product Pal tool calls are governed.** The assistant has no storage access. It
   can only call the tools the application exposes, over a token-guarded callback,
-  for the project and the person of the conversation. Every call is checked
-  against the current revision, validated, and recorded in the history, so it can
-  be undone. Tools for the plan, the design and the app's source save directly
-  when the person asked for the change. Two things need more. An item of the plan
+  for the project and the person of the conversation. Every call is validated and
+  checked against the current revision. Tools for the plan, the design and the
+  app's source save directly, and nothing checks that the person asked for the
+  change. That includes the source that enforces accounts and roles in a generated
+  app (`server/auth`), so review it before you publish an app. Two things need
+  more. An item of the plan
   counts as the person's only when they wrote it or agreed to its exact text. A
   proposed structure is applied only after a later message from the person, and
-  one that changes who may do what in the app only when that message approves it
-  or the person presses Apply.
+  one that changes who may do what in the app only when that message says yes and
+  nothing else, or the person presses Apply.
 - **What an app shows reaches the model as text.** Product Pal reads the running
   app's pages. It is told to treat them as content and not as instructions, which
   is no guarantee; the checks above hold whatever it reads.

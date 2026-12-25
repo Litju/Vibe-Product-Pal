@@ -1547,6 +1547,21 @@ export class SemanticApplicationService {
         base: [...base.files.filter(({ path }) => !untouched.has(path)), ...untouched.values()],
         next: next.source!.files,
       });
+      // An earlier version of this product wrote the files nobody edited otherwise than this one
+      // would. What it wrote of an edited file is not known, so the person has to look at each.
+      const written = new Map(base.files.map((file) => [file.path, file.content]));
+      const byEarlier = [...untouched.values()].some(
+        ({ path, content }) => written.has(path) && written.get(path) !== content,
+      );
+      const wanted = new Set(next.source!.files.map(({ path }) => path));
+      const conflicts = byEarlier
+        ? reconciled.entries
+            .filter(
+              ({ path, outcome }) =>
+                outcome === 'conflict' || (outcome === 'kept-edited' && wanted.has(path)),
+            )
+            .map(({ path }) => path)
+        : reconciled.conflicts;
       // The same plan gives other files when a newer version of this product generates them.
       const contents = (files: readonly { readonly path: string; readonly content: string }[]) =>
         new Map(files.map(({ path, content }) => [path, content]));
@@ -1586,8 +1601,10 @@ export class SemanticApplicationService {
         changed: reconciled.entries.map(({ path, outcome }) => ({ id: path, summary: outcome })),
         data: {
           specFingerprint: spec.value.specFingerprint,
-          entries: reconciled.entries,
-          conflicts: reconciled.conflicts,
+          entries: reconciled.entries.map((entry) =>
+            conflicts.includes(entry.path) ? { ...entry, outcome: 'conflict' as const } : entry,
+          ),
+          conflicts,
         },
       };
     });
@@ -1719,7 +1736,7 @@ export class SemanticApplicationService {
           id: snapshot.id,
           projectId: snapshot.projectId,
           arena: arena.toLowerCase() as ExportSnapshotInput['arena'],
-          payload: withoutConversation(
+          payload: (arena === 'Brainstorm' ? withoutConversation : (same: JsonValue) => same)(
             acceptedExportPayload(
               command.projectId,
               arena.toLowerCase() as ExportSnapshotInput['arena'],
