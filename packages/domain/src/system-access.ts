@@ -364,15 +364,19 @@ export const accessProblem = (
   return referenceProblem(value as unknown as SystemAccess, entities);
 };
 
-/** The entities this one points at, and what they point at in turn, without itself. */
-const ancestorsOf = (
+/**
+ * The entities this one belongs to, and what those belong to in turn, without itself. A row belongs
+ * to the one it is deleted with. A loan only names its tool, so closing the tool leaves it open.
+ */
+const ownersOf = (
   entity: SystemEntity,
   entities: ReadonlyMap<string, SystemEntity>,
 ): readonly SystemEntity[] => {
   const found = new Set<SystemEntity>([entity]);
   for (const { fields } of found)
-    for (const { references } of fields) {
-      const target = references === undefined ? undefined : entities.get(references);
+    for (const { references, onDelete } of fields) {
+      const target =
+        references === undefined || onDelete !== 'cascade' ? undefined : entities.get(references);
       if (target !== undefined) found.add(target);
     }
   found.delete(entity);
@@ -409,7 +413,7 @@ export const newAccessProblem = ({
             `"${role}" sees only its own ${references} rows, but may ${open} every ${entity.name}, also those of a ${references} it cannot see. Add ownRows to ${entity.name} with roles ["${role}"] and operations ["read"], or remove "${role}" from allow.${open}.`,
           );
       }
-      for (const parent of ancestorsOf(entity, entities)) {
+      for (const parent of ownersOf(entity, entities)) {
         const parentRule = entityAccessFor(access, parent.name);
         // Someone who never works with the parent has nothing that its guard takes away.
         if (

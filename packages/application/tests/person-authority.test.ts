@@ -231,6 +231,41 @@ describe('what is not settled', () => {
       ).toContain(id);
   });
 
+  it('keeps what it is about, so that it cannot be emptied first', () => {
+    const dummy = planOf(act(person, requirement('Dummy'), both));
+    expect(
+      act(
+        person,
+        { change: [{ id: 'conflict-001', action: 'revise', links: ['req-003', 'problem'] }] },
+        dummy,
+      ).refused,
+    ).toContain('keeps its links');
+    // One side of three is not enough: the other two still contradict each other.
+    const three = planOf(
+      act(
+        person,
+        {
+          change: [
+            { id: 'conflict-001', action: 'revise', links: ['req-001', 'req-002', 'req-003'] },
+          ],
+        },
+        dummy,
+      ),
+    );
+    expect(
+      act(
+        person,
+        {
+          change: [
+            { id: 'req-003', action: 'remove', why: 'Not needed' },
+            { id: 'conflict-001', action: 'remove', why: 'One side is gone' },
+          ],
+        },
+        three,
+      ).refused,
+    ).toContain('conflict-001');
+  });
+
   it('goes away when a side of it that was only a proposal is withdrawn', () => {
     const discovery = planOf(
       act(

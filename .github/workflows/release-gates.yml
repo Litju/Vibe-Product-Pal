@@ -170,6 +170,10 @@ jobs:
           pattern: bench-part-*
           path: parts
       - run: node tools/vpp-bench/runner/cli.ts matrix-merge parts
+      # The log can be read where the artifact store cannot be reached.
+      - name: The matrix, as gzip in base64
+        if: always()
+        run: gzip -9c tools/vpp-bench/registry/control-matrix.json | base64 -w 180
       - uses: actions/upload-artifact@v4
         if: always()
         with:

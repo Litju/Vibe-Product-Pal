@@ -234,9 +234,19 @@ describe('what a child entity may not undo in a new contract', () => {
   const asked = (
     claimRule: Partial<SystemAccess['entities'][number]>,
     receiptRule: Partial<SystemAccess['entities'][number]>,
+    onDelete: 'restrict' | 'cascade' = 'restrict',
   ): SystemDataModel => {
     const value: SystemDataModel = {
-      entities: [folder, claim, receipt],
+      entities: [
+        folder,
+        claim,
+        {
+          ...receipt,
+          fields: receipt.fields.map((field) =>
+            field.type === 'reference' ? { ...field, onDelete } : field,
+          ),
+        },
+      ],
       access: {
         ...access,
         entities: [
@@ -247,7 +257,8 @@ describe('what a child entity may not undo in a new contract', () => {
       },
     };
     // Whatever is refused as new, a project that was saved with it still opens.
-    expect(parseSystemDataModel(value)).toMatchObject({ ok: true });
+    const read = parseSystemDataModel(value);
+    expect(read.ok ? '' : `${read.path}: ${read.message}`).toBe('');
     return value;
   };
 
@@ -275,16 +286,18 @@ describe('what a child entity may not undo in a new contract', () => {
   });
 
   it('refuses changes to what belongs to a row that a guard has closed', () => {
-    const problem = newAccessProblem(asked({ ownRows: own, guards }, { ownRows: own }));
+    // Deleting a claim deletes its receipts, so only the office may.
+    const kept = { ownRows: own, guards, allow: { ...everything, delete: office } };
+    const problem = newAccessProblem(asked(kept, { ownRows: own }, 'cascade'));
     expect(problem?.path).toBe('dataModel.access.entities[2].allow.update');
     expect(problem?.message).toContain('Remove "member" from allow.update of receipt');
     const added = { ...everything, update: office, delete: office };
-    expect(
-      newAccessProblem(asked({ ownRows: own, guards }, { ownRows: own, allow: added })),
-    ).toBeNull();
+    expect(newAccessProblem(asked(kept, { ownRows: own, allow: added }, 'cascade'))).toBeNull();
+    // A loan names its tool and does not belong to it: it can be returned after the tool is retired.
+    expect(newAccessProblem(asked({ guards }, {}))).toBeNull();
     // A role that never works with the parent loses nothing to its guard.
     const readers = { ...everything, create: office, update: office, delete: office };
-    expect(newAccessProblem(asked({ allow: readers, guards }, {}))).toBeNull();
+    expect(newAccessProblem(asked({ allow: readers, guards }, {}, 'cascade'))).toBeNull();
   });
 
   it('has nothing against the applications of this repository', () => {

@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTrouble } from './outcome.mjs';
+import { quoted } from './process.mjs';
 import { resealExport } from './scan.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -123,6 +124,7 @@ const main = async () => {
       console.log(
         `${name.padEnd(36)} qualifier=${row.qualifier} generated=${row.generated ?? '-'} ${row.why ?? (row.failed ?? []).slice(0, 4).join(' ')}`,
       );
+      if (row.output) console.log(quoted(row.output));
       await rm(folder, { recursive: true, force: true });
       if (option('--json'))
         await writeFile(resolve(option('--json')), JSON.stringify({ rows }, null, 2));

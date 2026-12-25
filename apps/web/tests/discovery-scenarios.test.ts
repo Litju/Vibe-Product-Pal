@@ -186,7 +186,8 @@ describe('an ambiguous idea', () => {
       }),
     );
     expect(first.items?.map(({ id, standing }) => [id, standing])).toEqual([
-      ['person-001', 'the person said so'],
+      // "My neighbourhood" is not "neighbours", so it is offered and not claimed.
+      ['person-001', 'your proposal, not confirmed'],
       ['req-001', 'your proposal, not confirmed'],
       ['concept-001', 'your proposal, not confirmed'],
       ['concept-002', 'your proposal, not confirmed'],
@@ -285,7 +286,7 @@ describe('words that are not agreement', () => {
         items: [
           {
             kind: 'requirement',
-            text: 'Members borrow up to 3 tools',
+            text: 'Members borrow up to 3 tools at a time',
             said: 'borrow up to 3 tools',
           },
           { kind: 'requirement', text: `${deposit} that an admin approves`, said: 'members' },
@@ -304,7 +305,9 @@ describe('words that are not agreement', () => {
       expect(
         await talk.tool('brainstorm_revise', { changes: [{ id: 'req-001', ...change }] }),
       ).toMatchObject({ ok: false });
-    expect((await itemOf(talk, 'req-001')).content.text).toBe('Members borrow up to 3 tools');
+    expect((await itemOf(talk, 'req-001')).content.text).toBe(
+      'Members borrow up to 3 tools at a time',
+    );
   });
 
   it('does not take an ok to something else as confirmation of what was never shown', async () => {
@@ -347,7 +350,7 @@ describe('a contradiction half way', () => {
           {
             kind: 'requirement',
             key: 'private',
-            text: 'Private notes for each volunteer',
+            text: 'Each volunteer keeps private notes',
             said: 'each volunteer keeps private notes',
           },
           {
@@ -377,7 +380,7 @@ describe('a contradiction half way', () => {
     });
     await talk.pal('Private notes need accounts. Shared notes, or accounts?');
 
-    await talk.person('Then the notes are shared, forget private ones');
+    await talk.person('Then the notes are shared, forget the private notes');
     const settled = succeed(
       await talk.tool('brainstorm_revise', {
         changes: [
@@ -391,7 +394,7 @@ describe('a contradiction half way', () => {
             id: 'req-003',
             action: 'remove',
             why: 'Private notes would need accounts',
-            said: 'forget private ones',
+            said: 'forget the private notes',
           },
         ],
       }),
@@ -399,7 +402,7 @@ describe('a contradiction half way', () => {
     expect(settled.readiness?.ready).toBe(true);
     // Both sides of the argument are still on record.
     expect(await itemOf(talk, 'req-003')).toMatchObject({
-      content: { text: 'Private notes for each volunteer' },
+      content: { text: 'Each volunteer keeps private notes' },
       retired: { why: 'Private notes would need accounts' },
     });
     expect(succeed(await talk.tool('navigate_arena', { target: 'System' }))).toMatchObject({
@@ -634,7 +637,7 @@ describe('a person who does not know', () => {
 
   it('needs more than one shared word to count a line as the person’s or to replace theirs', async () => {
     const talk = conversation('discovery-own-lines');
-    await talk.person('Volunteers lend tools to neighbours and lose track of the drills');
+    await talk.person('Volunteers lend tools to neighbours. Volunteers lose track of tools.');
     const status = async (id: string) =>
       (
         (await talk.plan()).payload as unknown as {
@@ -661,7 +664,7 @@ describe('a person who does not know', () => {
     expect((await status('problem'))?.value).toBe('Volunteers lose track of tools');
 
     await talk.pal('Any you like.');
-    await talk.person('Actually the problem is that neighbours keep drills for months');
+    await talk.person('Actually, neighbours keep drills for months');
     succeed(
       await talk.tool('brainstorm_update', {
         changes: { problem: 'Neighbours keep drills for months' },
@@ -832,7 +835,7 @@ describe('a plan saved before discovery existed', () => {
     const projectId = 'discovery-old-plan';
     const talk = conversation(projectId);
     await talk.person(
-      'It is for climbers and their partners: a route log, one log where they log a route. Plans get lost today. It works on a phone, nothing is lost, and nothing is open.',
+      'A route log for climbers. Plans get lost for climbers. Partners for climbers. One log for climbers. Log a route for climbers. Works on a phone for climbers. Nothing is lost for climbers. Nothing open for climbers.',
     );
     const line = (text: string) => `${text} for climbers`;
     succeed(

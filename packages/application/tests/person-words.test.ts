@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  agrees,
-  doesNotKnow,
-  sharesWords,
-  wordsBehind,
-  wordsSince,
-  type PersonWords,
-} from '../src';
+import { doesNotKnow, sharesWords, wordsBehind, wordsSince, type PersonWords } from '../src';
 
 const talk = (messages: readonly string[], answered?: string): PersonWords => {
   const list = messages.map((text, index) => ({ id: `m${index + 1}`, text }));
@@ -22,7 +15,7 @@ describe('what the person said', () => {
   it('finds a quote whatever its case, accents and punctuation', () => {
     const person = talk(['Nadie sabe quién tiene la escalera; ¡es un lío!']);
     expect(
-      wordsBehind(person, 'Saber quién tiene cada escalera', 'quien tiene la ESCALERA'),
+      wordsBehind(person, 'Nadie sabe quién tiene la escalera', 'quien tiene la ESCALERA'),
     ).toMatchObject({ quote: 'quien tiene la ESCALERA', messageId: 'm1' });
   });
 
@@ -67,11 +60,7 @@ describe('what the person said', () => {
     expect(wordsSince(person, 'web-command', '14 days')?.messageId).toBe('m3');
   });
 
-  it('tells a yes from a no and from not knowing', () => {
-    for (const yes of ['Yes, that is right', 'ok do it', 'Sí, perfecto', 'That looks good'])
-      expect(agrees(yes), yes).toBe(true);
-    for (const no of ['No, that is not right', 'Hmm', 'Not sure that is right', ''])
-      expect(agrees(no), no).toBe(false);
+  it('tells not knowing from an answer', () => {
     for (const unknown of ["I don't know", 'no idea', 'Not really sure', 'No lo sé', 'ni idea'])
       expect(doesNotKnow(unknown), unknown).toBe(true);
     expect(doesNotKnow('I know what I want')).toBe(false);

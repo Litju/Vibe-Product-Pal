@@ -418,10 +418,11 @@ export const applyDiscoveryChanges = (
       const open =
         ['contradiction', 'question', 'assumption'].includes(kind) &&
         before.resolution === undefined;
-      const moot = before.links?.some(
-        (link) => items.find((other) => other.id === link)?.retired !== undefined,
-      );
-      if (open && !byPerson && moot !== true)
+      const about = (before.links ?? []).map((link) => items.find((other) => other.id === link));
+      // A brief line cannot be removed, so it always counts as standing.
+      const standing = about.filter((other) => other?.retired === undefined).length;
+      const moot = about.length > 0 && standing < (kind === 'contradiction' ? 2 : 1);
+      if (open && !byPerson && !moot)
         return bad(
           path,
           `"${id}" ("${before.text}") is still open, so removing it would only hide it. Ask the person and resolve it, or revise its words.`,
@@ -449,6 +450,17 @@ export const applyDiscoveryChanges = (
         kind === 'contradiction'
           ? `Only the person can settle "${id}". Ask them which side wins.`
           : `Only the person can answer "${id}". If they do not know, record an assumption instead.`,
+      );
+    // What an open item is about decides when it is settled, so it does not change by itself.
+    if (
+      ['contradiction', 'question', 'assumption'].includes(kind) &&
+      before.resolution === undefined &&
+      !byPerson &&
+      (before.links ?? []).some((link) => !content.links?.includes(link))
+    )
+      return bad(
+        path,
+        `"${id}" is still open, so it keeps its links: ${before.links!.join(', ')}.`,
       );
     const problem = contentProblem(kind, content);
     if (problem !== null) return bad(path, `${id}: ${problem}.`);

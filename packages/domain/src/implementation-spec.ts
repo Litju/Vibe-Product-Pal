@@ -238,19 +238,19 @@ export const asksForAccessControl = (statement: string): boolean =>
 /** What a generated app cannot do by itself, because it reaches no service and runs nothing later. */
 const OUTSIDE_THE_APP: readonly (readonly [RegExp, string])[] = [
   [
-    /\b(?:(?:sms|e-?mails?|text(?: messages?)?|push|whatsapp) (?:\w+ )?(?:reminders?|notifications?|alerts?|receipts?|invoices?|messages?)|(?:send|sends|sent|sending|remind\w*|notif\w*|alert\w*|told|tells?|receives?|gets?)\b[^.;]{0,60}\b(?:sms|e-?mails?|text messages?|push notifications?|whatsapp)|(?:e-?mail|text|sms)s? (?:the|them|him|her|every|all|a|an) \w+)\b/giu,
+    /\b(?:(?:sms|e-?mail|text(?: message)?|push|whatsapp) (?:reminders?|notifications?|alerts?|receipts?|invoices?)|(?:send|sends|sent|sending|remind\w*|notif\w*|alert(?:s|ed)?|(?<!\b(?:the|an?|their|his|her|its|by|with|and|or) )(?:texts?|e-?mails?)) (?:the |a |an |every |each |all )?(?:members?|users?|people|customers?|clients?|patients?|owners?|borrowers?|staff|team|admins?|them|him|her|reminders?|notifications?|invitations?|messages?|newsletters?)\b|(?:told|tell|tells|told|informed?|invited?|reminded|notified) (?:\w+ ){0,4}by (?:sms|e-?mail|text(?: message)?|mail|phone|push|whatsapp)|(?:enviar?|envía|mandar?|avisar?|recordar) (?:\w+ ){0,3}(?:sms|correos?|e-?mails?|mensajes?|avisos?|recordatorios?|notificaciones))\b/giu,
     'send messages',
   ],
   [
-    /\b(?:(?:online|card|credit card) payments?|pay(?:s|ing)? (?:online|by card|with a card)|stripe|paypal|charg\w+ (?:\w+ ){0,2}cards?)\b/giu,
+    /\b(?:online payments?|pay(?:s|ing)? (?:\w+ )?(?:online|by card|with a card)|take (?:card|credit card) payments?|stripe|paypal|pag(?:ar|os?) (?:en línea|online|con tarjeta))(?!\p{L})/giu,
     'take payments',
   ],
   [
-    /\b(?:(?:upload|attach)\w* (?:\w+ ){0,4}(?:files?|photos?|pictures?|images?|documents?|receipts?|pdfs?|scans?)|(?:file|photo|picture|image|document) uploads?)\b/giu,
+    /\b(?:(?:upload|attach|subir|adjuntar)\w* (?:\w+ ){0,4}(?:files?|photos?|pictures?|images?|documents?|receipts?|pdfs?|scans?|archivos?|fotos?|imágenes)|(?:file|photo|picture|image|document) uploads?)\b/giu,
     'keep uploaded files',
   ],
   [
-    /\b(?:every (?:night|morning|day|week|month|hour)|nightly|automatically (?:every|each|after|once|when \w+ (?:days?|weeks?|months?) (?:pass|have)))\b/giu,
+    /\b(?:(?:nightly|scheduled) (?:job|run|report|backup|export)s?|automatically (?:every|each|after|once) (?:\w+ )?(?:nights?|mornings?|days?|weeks?|months?|hours?)|(?:run|runs|generate|generates|back up|export|exports|delete|deletes|archive|archives) (?:\w+ ){0,4}every (?:night|morning|day|week|month|hour))\b/giu,
     'do something at a set time',
   ],
   [
@@ -281,13 +281,15 @@ const EVERYWHERE = new Set(
 const aboutTheRule = (prose: string, entity: SystemEntity, rule: EntityInvariant): boolean => {
   const { message, kind: _kind, id, ...parts } = rule;
   void _kind;
+  const named = JSON.stringify(parts);
   const names = entity.fields
-    .filter(({ name }) => JSON.stringify(parts).includes(`"${name}"`))
-    .flatMap(({ name, label }) => [name, label]);
+    .filter(({ name }) => named.includes(`"${name}"`))
+    .flatMap(({ label, values = [] }) => [
+      label,
+      ...values.filter((it) => named.includes(`"${it}"`)),
+    ]);
   const own = new Set(beginnings(`${entity.name} ${entity.label} ${entity.plural}`));
-  const about = new Set(
-    beginnings([message, id, JSON.stringify(parts), ...names].join(' ').replace(/_/gu, ' ')),
-  );
+  const about = new Set(beginnings([message, ...names].join(' ').replace(/_/gu, ' ')));
   return beginnings(prose).some(
     (word) => about.has(word) && !own.has(word) && !EVERYWHERE.has(word),
   );
@@ -720,7 +722,7 @@ export const deriveImplementationSpec = (
       gap(
         'requirement',
         requirement.id,
-        `"${requirement.title}" needs the app to ${outside.join(' and ')}. No generated app does that, so this part is not built.`,
+        `"${requirement.title}" seems to need the app to ${outside.join(' and ')}. No generated app does that, so check what of it is really built.`,
       );
     else if (requirement.type === 'nonfunctional')
       gap(

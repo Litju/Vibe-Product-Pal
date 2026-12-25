@@ -50,7 +50,7 @@ import {
   readinessForAgent,
   type DiscoveryRequest,
 } from './discovery-requests';
-import { agreedTo, covers, personWordsFrom, speaksOfChange, wordsBehind } from './person-words';
+import { personWordsFrom, saidAnywhere, stands, wordsBehind } from './person-words';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -920,7 +920,6 @@ export class SemanticApplicationService {
         );
       const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
       const suggested = new Set<string>(command.suggested ?? []);
-      const ownWords = [...person.messages].reverse().map(({ text }) => text);
       const overwritten = decisions.flatMap((candidate) => {
         if (!isRecord(candidate) || typeof candidate.id !== 'string') return [];
         const next = updates.get(candidate.id) ?? updates.get(String(candidate.category));
@@ -933,10 +932,13 @@ export class SemanticApplicationService {
           return [];
         // What they are answering now must be about the change, or be a yes to it.
         const theirs =
-          (person.current !== undefined &&
-            covers([person.current.text, ...ownWords], next) &&
-            speaksOfChange(person.current.text, before, next)) ||
-          wordsBehind(person, next, undefined) !== null;
+          person.current !== undefined &&
+          stands(
+            person,
+            { quote: '', messageId: person.current.id, message: person.current.text },
+            next,
+            [before],
+          );
         return suggested.has(candidate.id) || !theirs ? [candidate.id] : [];
       });
       if (overwritten.length > 0)
@@ -954,12 +956,9 @@ export class SemanticApplicationService {
         value: string,
       ): boolean => {
         if (candidate.status === 'Proposed' && candidate.value === value)
-          return agreedTo(person, person.current?.text ?? '', value);
+          return wordsBehind(person, value, undefined) !== null;
         if (suggested.has(field)) return false;
-        return (
-          ownWords.some((_, index) => covers([ownWords[index]!, ...ownWords], value)) ||
-          wordsBehind(person, value, undefined) !== null
-        );
+        return saidAnywhere(person, value);
       };
       const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;

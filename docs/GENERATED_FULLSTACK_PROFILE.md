@@ -179,7 +179,8 @@ being proposed, and says what to add or remove:
 - A role that sees only its own claims may not list, read, change or delete every receipt of any
   claim. The child needs `ownRows` too.
 - A role that a guard keeps from changing an approved claim may not change or delete the receipts
-  that belong to it. It may still add one: the contract has no rule for adding to a row that is
+  that belong to it, which are those deleted with it (`onDelete: cascade`). A row that only names
+  the other one stays open. The role may still add one: the contract has no rule for adding to a row that is
   closed, so say so to the person who approves the rules when that matters.
 
 A project that was saved before this check still opens, because reading a model does not ask for it.

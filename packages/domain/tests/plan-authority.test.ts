@@ -356,8 +356,15 @@ describe('the implementation spec', () => {
       'Text the member a reminder by SMS two days before the loan is due',
       'Members pay online',
       'Attach a photo of the tool',
+      'Notify the owner when a loan is late',
+      'Pagar en línea con tarjeta',
       'Show which tools are out',
       'No email notifications are needed',
+      'Members log a habit every day',
+      'Show the loans of every week in one list',
+      'The admin gets a list of members with their email',
+      'Store the email the member gave',
+      'Record card payments made at the desk',
     ];
     const items = change(
       undefined,
@@ -379,13 +386,14 @@ describe('the implementation spec', () => {
         })),
       },
     });
-    const about = gaps.filter(({ sourceId }) => sourceId.startsWith('req-'));
+    const about = gaps.filter(({ sourceId }) => /^req-\d+(?:-unchecked)?$/u.test(sourceId));
     expect(about.map(({ sourceId }) => sourceId)).toEqual([
       'req-001',
       'req-002',
       'req-003',
-      'req-004-unchecked',
-      'req-005-unchecked',
+      'req-004',
+      'req-005',
+      ...['06', '07', '08', '09', '10', '11', '12'].map((id) => `req-0${id}-unchecked`),
     ]);
     expect(about[0]!.reason).toContain('send messages');
     expect(about[1]!.reason).toContain('take payments');

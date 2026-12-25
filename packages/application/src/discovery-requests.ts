@@ -16,13 +16,12 @@ import {
   type ProductDiscovery,
 } from '@vibeproductpal/domain';
 import {
-  agreedTo,
   asksTo,
   doesNotKnow,
   normalizedText,
-  saidIn,
+  sharesWords,
   speaksOf,
-  speaksOfChange,
+  stands,
   wordsBehind,
   wordsSince,
   type FoundQuote,
@@ -307,7 +306,7 @@ export const planDiscoveryChanges = (
     } else {
       if (said !== undefined && found === null && !byPerson)
         notes.push(
-          `"${text}" is kept as your proposal: "${said}" is not something the person wrote about it.`,
+          `"${text}" is kept as your proposal: "${said}" is not something the person wrote that says exactly this. Show them the text and ask, then confirm it.`,
         );
       const reason =
         discoveryFieldsFor(entry.kind).includes('reason') && content.reason === undefined
@@ -351,13 +350,9 @@ export const planDiscoveryChanges = (
         problems.push(`"${entry.id}" is a brief line. Change its words with brainstorm_update.`);
       else if (value === undefined)
         problems.push(`"${entry.id}" is not written yet, so there is nothing to confirm.`);
-      else if (
-        !byPerson &&
-        (found === null ||
-          !(agreedTo(context.person, found.quote, value) || saidIn(context.person, found, value)))
-      )
+      else if (!byPerson && (found === null || !stands(context.person, found, value)))
         problems.push(
-          `To confirm "${entry.id}", show it to the person, and put their exact words of agreement from their latest message in "said".`,
+          `To confirm "${entry.id}", show the person exactly this text: "${value}". When they say yes to it, put their exact words of agreement from their latest message in "said".`,
         );
       else confirmedLines.push({ id, stamp: stamp('user', why, found) });
       continue;
@@ -382,34 +377,25 @@ export const planDiscoveryChanges = (
       byPerson ||
       (found !== null &&
         (text === undefined
-          ? speaksOf(found, item.content.text) ||
-            agreedTo(context.person, found.quote, item.content.text) ||
-            weaker.length > 0
-          : (saidIn(context.person, found, text) &&
-              speaksOfChange(found.message, item.content.text, text)) ||
-            agreedTo(context.person, found.quote, text)) &&
+          ? weaker.length > 0 || speaksOf(found, item.content.text)
+          : stands(context.person, found, text, [item.content.text]) &&
+            // Repeating it is no change, and words about something else are none either.
+            sharesWords(found.message, text)) &&
         // Less of what they asked for takes words that ask for less, not only words about it.
         weaker.every((how) => asksTo(context.person, found, item.content.text, how)) &&
-        (entry.detail === undefined ||
-          saidIn(context.person, found, entry.detail) ||
-          agreedTo(context.person, found.quote, entry.detail)));
+        (entry.detail === undefined || stands(context.person, found, entry.detail)));
     if (entry.action === 'confirm') {
       // The person cannot have agreed, in the same message, to something written after it.
       const early =
         !byPerson && latest.instructionReference === context.person.current?.id && !owned;
       if (
         !byPerson &&
-        (found === null ||
-          early ||
-          !(
-            agreedTo(context.person, found.quote, item.content.text) ||
-            saidIn(context.person, found, item.content.text)
-          ))
+        (found === null || early || !stands(context.person, found, item.content.text))
       )
         problems.push(
           early
             ? `The person has not seen ${id} yet. Show it to them and confirm it after they answer.`
-            : `To confirm ${id}, show it to the person, and put their exact words of agreement in "said".`,
+            : `To confirm ${id}, show the person exactly this text: "${item.content.text}". When they say yes to it, put their exact words of agreement in "said".`,
         );
       else changes.push({ type: 'confirm', id, stamp: stamp('user', why, found) });
       continue;
@@ -426,15 +412,12 @@ export const planDiscoveryChanges = (
         !byPerson &&
         (found === null ||
           doesNotKnow(found.quote) ||
-          !(
-            saidIn(context.person, found, resolution) ||
-            agreedTo(context.person, found.quote, resolution)
-          ))
+          !stands(context.person, found, resolution, [item.content.text]))
       )
         problems.push(
-          found !== null || (said !== undefined && doesNotKnow(said))
+          said !== undefined && doesNotKnow(said)
             ? `The person does not know the answer to ${id}. Leave it open and add an assumption that links ${id}.`
-            : `Only the person can settle ${id}, and in "resolution" stands what they said. Ask them, then put the words that say it in "said".`,
+            : `Only the person can settle ${id}, and in "resolution" stands what they said. Write it in their own words, or show them your wording and ask. Then put their words in "said".`,
         );
       else
         changes.push({
@@ -447,7 +430,7 @@ export const planDiscoveryChanges = (
     }
     if (owned && !proven) {
       problems.push(
-        `The person said ${id}: "${item.content.text}". Only they can change it: put their exact words from a later message that ask for this change in "said", or ask them first.`,
+        `The person said ${id}: "${item.content.text}". Only they can change it. Use their own words from a later message that ask for this change, or ask them: "Shall I ${entry.action === 'remove' ? 'remove' : 'change'} this: ${text ?? item.content.text}?"`,
       );
       continue;
     }
