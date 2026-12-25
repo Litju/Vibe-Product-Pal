@@ -57,7 +57,7 @@ export const said = z
   .max(500)
   .optional()
   .describe(
-    "The person's exact words behind this, copied from one of their messages. The item counts as theirs only when its text is a whole sentence of theirs, word for word. Leave it out when it is your idea: it is then kept as your proposal.",
+    "The person's exact words behind this, copied from one of their messages. The item counts as theirs only when its text is a whole sentence of their latest message, word for word, and the rest of that message is in the plan too. Leave it out when it is your idea: it is then kept as your proposal.",
   );
 
 export const criteriaList = z.array(z.string().min(1).max(2_000)).max(12).optional();

@@ -63,7 +63,10 @@ const running = (plan: Plan) => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
   });
   const helpers = {};
-  new Function('exports', 'require', outputText)(helpers, () => ({ schema: { thingsTable: {} } }));
+  new Function('exports', 'require', outputText)(helpers, () => ({
+    schema: { thingsTable: {} },
+    afterAll: () => undefined,
+  }));
   const rows: Row[] = [];
   const ctx = {
     seq: 0,

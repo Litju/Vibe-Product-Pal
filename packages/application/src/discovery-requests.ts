@@ -21,7 +21,6 @@ import {
   normalizedText,
   replaces,
   settles,
-  speaksOf,
   stands,
   wordsBehind,
   wordsSince,
@@ -179,6 +178,20 @@ const weakeningsIn = (
   ];
 };
 
+/** Every text the plan holds, so that a sentence of the person can be found in it. */
+export const planTexts = (payload: unknown): readonly string[] => {
+  const read = readPlanDiscovery(payload);
+  const lines =
+    isRecord(payload) && Array.isArray(payload.decisions) ? payload.decisions.filter(isRecord) : [];
+  return [
+    ...lines.flatMap(({ value }) => (typeof value === 'string' ? [value] : [])),
+    ...(read.ok ? activeDiscoveryItems(read.value) : []).flatMap(({ content }) => [
+      content.text,
+      ...(content.detail === undefined ? [] : [content.detail]),
+    ]),
+  ];
+};
+
 /**
  * Turns a request into domain changes, deciding who stands behind each one.
  *
@@ -200,6 +213,21 @@ export const planDiscoveryChanges = (
   const changes: DiscoveryChange[] = [];
   const confirmedLines: { id: string; stamp: DiscoveryStamp }[] = [];
   const byPerson = context.actor === 'person';
+  const person: PersonWords = {
+    ...context.person,
+    beside: [
+      ...planTexts(payload),
+      ...(request.add ?? []).flatMap(({ text, detail, criteria }) => [
+        text,
+        ...textList(detail),
+        ...textList(criteria),
+      ]),
+      ...(request.change ?? []).flatMap(({ text, detail, resolution, criteria }) => [
+        ...[text, detail, resolution].flatMap(textList),
+        ...textList(criteria),
+      ]),
+    ],
+  };
 
   const stamp = (
     authority: DiscoveryAuthority,
@@ -246,8 +274,9 @@ export const planDiscoveryChanges = (
         );
       return id === undefined ? [] : [id];
     });
+  const textOfLink = (id: string): string => byId.get(id)?.content.text ?? '';
   const behind = (text: string, said: string | undefined): FoundQuote | null =>
-    byPerson ? null : wordsBehind(context.person, text, said);
+    byPerson ? null : wordsBehind(person, text, said);
   const criteriaFor = (
     requirement: string,
     criteria: readonly string[],
@@ -286,7 +315,7 @@ export const planDiscoveryChanges = (
         ? []
         : [
             ...weakeningsIn(content, discoveryDefaultsFor(entry.kind))
-              .filter(({ how }) => !asksTo(context.person, found, text, how))
+              .filter(({ how }) => !asksTo(person, found, text, how))
               .map(({ field }) => field),
             ...(content.detail === undefined || behind(content.detail, said) !== null
               ? []
@@ -308,7 +337,7 @@ export const planDiscoveryChanges = (
     } else {
       if (said !== undefined && found === null && !byPerson)
         notes.push(
-          `"${text}" is kept as your proposal: "${said}" is not a whole sentence of theirs that says exactly this. That is fine. To make it theirs, ask: ${questionFor('keep', [text])}`,
+          `"${text}" is kept as your proposal: "${said}" does not make it theirs. That takes this exact text as a whole sentence of their latest message, with every other sentence of it in the plan too. A proposal is fine. To make it theirs, ask: ${questionFor('keep', [text])}`,
         );
       const reason =
         discoveryFieldsFor(entry.kind).includes('reason') && content.reason === undefined
@@ -347,12 +376,12 @@ export const planDiscoveryChanges = (
             .find((candidate) => candidate.id === id)
         : undefined;
       const value = textOf(line?.value);
-      const found = wordsSince(context.person, undefined, said);
+      const found = wordsSince(person, undefined, said);
       if (entry.action !== 'confirm')
         problems.push(`"${entry.id}" is a brief line. Change its words with brainstorm_update.`);
       else if (value === undefined)
         problems.push(`"${entry.id}" is not written yet, so there is nothing to confirm.`);
-      else if (!byPerson && (found === null || !stands(context.person, found, value)))
+      else if (!byPerson && (found === null || !stands(person, found, value)))
         problems.push(
           `To confirm "${entry.id}", ask exactly this, as your only question: ${questionFor('keep', [value])} When they say yes, put that answer in "said".`,
         );
@@ -368,30 +397,31 @@ export const planDiscoveryChanges = (
     }
     const owned = discoveryAuthorityOf(item) === 'user';
     const latest = item.confirmation ?? item.stamp;
-    const found = byPerson ? null : wordsSince(context.person, latest.instructionReference, said);
+    const found = byPerson ? null : wordsSince(person, latest.instructionReference, said);
     const text = textOf(entry.text);
     const weaker: readonly Weakening[] =
       entry.action === 'remove'
         ? ['remove']
         : weakeningsIn(entry, item.content).map(({ how }) => how);
-    // New wording is theirs only when they wrote it, or said yes to a message that had it.
+    // New wording is theirs only when they agreed to put it in the place of the old one.
     const proven =
       byPerson ||
       (found !== null &&
-        (text === undefined
-          ? weaker.length > 0 || speaksOf(found, item.content.text)
-          : replaces(context.person, found, item.content.text, text)) &&
+        (text === undefined ||
+          replaces(person, item.content.text, text) ||
+          // Nothing of theirs is lost when their own words take the place of a proposal.
+          (!owned && stands(person, found, text))) &&
         // Less of what they asked for takes words that ask for less, not only words about it.
-        weaker.every((how) => asksTo(context.person, found, item.content.text, how)) &&
-        (entry.detail === undefined || stands(context.person, found, entry.detail)));
+        weaker.every((how) => asksTo(person, found, item.content.text, how)) &&
+        (entry.detail === undefined || stands(person, found, entry.detail)) &&
+        (text !== undefined ||
+          weaker.length > 0 ||
+          entry.detail !== undefined ||
+          stands(person, found, item.content.text)));
     if (entry.action === 'confirm') {
       // The person cannot have agreed, in the same message, to something written after it.
-      const early =
-        !byPerson && latest.instructionReference === context.person.current?.id && !owned;
-      if (
-        !byPerson &&
-        (found === null || early || !stands(context.person, found, item.content.text))
-      )
+      const early = !byPerson && latest.instructionReference === person.current?.id && !owned;
+      if (!byPerson && (found === null || early || !stands(person, found, item.content.text)))
         problems.push(
           early
             ? `The person has not seen ${id} yet. Show it to them and confirm it after they answer.`
@@ -413,7 +443,17 @@ export const planDiscoveryChanges = (
         (found === null ||
           doesNotKnow(found.quote) ||
           doesNotKnow(resolution) ||
-          !settles(context.person, found, item.content.text, resolution))
+          !settles(
+            person,
+            found,
+            {
+              question: item.content.text,
+              ...(item.kind === 'contradiction'
+                ? { sides: (item.content.links ?? []).map(textOfLink) }
+                : {}),
+            },
+            resolution,
+          ))
       )
         problems.push(
           said !== undefined && doesNotKnow(said)
@@ -429,15 +469,22 @@ export const planDiscoveryChanges = (
         });
       continue;
     }
-    if (owned && !proven) {
+    // Criteria are items of their own, so they can be proposed for what the person said.
+    const onlyCriteria =
+      entry.action === 'revise' &&
+      textList(entry.criteria).length > 0 &&
+      [text, entry.detail, entry.links].every((value) => value === undefined) &&
+      Object.keys(fieldsFrom(item.kind, entry).content).length === 0;
+    if (owned && !proven && !onlyCriteria) {
+      const asks: readonly string[] = [
+        ...(text === undefined ? [] : [questionFor('change', [item.content.text, text])]),
+        ...weaker.map((how) => questionFor(how, [item.content.text])),
+        ...(entry.detail === undefined ? [] : [questionFor('keep', [entry.detail])]),
+      ];
       problems.push(
-        `The person said ${id}: "${item.content.text}". Only they can change it. They can do so in the plan themselves, or you ask exactly this, as your only question: ${
-          text !== undefined
-            ? questionFor('change', [item.content.text, text])
-            : weaker[0] !== undefined
-              ? questionFor(weaker[0], [item.content.text])
-              : `what should change in ${id}?`
-        } When they say yes, put that answer in "said".`,
+        asks.length === 0
+          ? `The person said ${id}: "${item.content.text}". Leave its other fields as they are. The person can set them in the plan.`
+          : `The person said ${id}: "${item.content.text}". Only they can change it. They can do so in the plan themselves, or you ask exactly this, as your only question: ${asks[0]} When they say yes, put that answer in "said"${asks.length > 1 ? ', and send only that change. Ask about the others one at a time after it' : ''}.`,
       );
       continue;
     }

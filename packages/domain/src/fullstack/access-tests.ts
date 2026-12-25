@@ -27,6 +27,11 @@ const TABLES = [...ACCOUNT_TABLES, 'invitations', 'auth_attempts', ...ENTITIES.m
 
 let shared: TestContext | null = null;
 let people = 0;
+afterAll(async () => {
+  if (shared === null) return;
+  await shared.close();
+  await rm(shared.dir, { recursive: true, force: true });
+});
 
 const open = async (ctx: TestContext): Promise<void> => {
   process.env.DATA_DIR = ctx.dir;
@@ -39,7 +44,6 @@ const open = async (ctx: TestContext): Promise<void> => {
 
 const openShared = async (): Promise<TestContext> => {
   const dir = await mkdtemp(join(tmpdir(), 'vpp-test-'));
-  process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
   const ctx: TestContext = { dir, seq: 0, app: undefined, db: undefined as unknown as Database, cookie: '', role: '', close: async () => {} };
   await open(ctx);
   // Hashing a password takes a moment, so the first administrator signs up once and is put back for each test.
@@ -110,11 +114,11 @@ const adaptHelpers = (helpers: string): string =>
     [
       [
         "import { cp, mkdtemp, rm } from 'node:fs/promises';\n",
-        "import { mkdtemp } from 'node:fs/promises';\n",
+        "import { mkdtemp, rm } from 'node:fs/promises';\n",
       ],
       [
-        "import { expect } from 'vitest';\n",
-        "import { sql } from 'drizzle-orm';\nimport { expect } from 'vitest';\n",
+        "import { afterAll, expect } from 'vitest';\n",
+        "import { sql } from 'drizzle-orm';\nimport { afterAll, expect } from 'vitest';\n",
       ],
       [
         "import { openDatabase } from '../server/db.ts';\n",

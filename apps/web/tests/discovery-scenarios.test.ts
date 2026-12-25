@@ -194,7 +194,7 @@ describe('an ambiguous idea', () => {
       ['question-001', 'your proposal, not confirmed'],
     ]);
     // The invented quote is caught and said out loud.
-    expect(first.notes?.join(' ')).toContain('is not a whole sentence of theirs');
+    expect(first.notes?.join(' ')).toContain('does not make it theirs');
     await talk.pal('Would a noticeboard help, or a shared tool shed? What goes wrong today?');
 
     await talk.person('The shared tool shed. A noticeboard is what we have and nobody reads it.');
@@ -221,7 +221,8 @@ describe('an ambiguous idea', () => {
     );
     expect(await itemOf(talk, 'concept-001')).toMatchObject({
       version: 2,
-      stamp: { authority: 'user', quote: 'nobody reads it' },
+      // They said it with other words, so it is Product Pal's reading of them.
+      stamp: { authority: 'product-pal' },
     });
     expect((await itemOf(talk, 'req-001')).retired?.why).toBe('Nobody asked for fees');
 
@@ -381,18 +382,19 @@ describe('a contradiction half way', () => {
     await talk.pal('Private notes need accounts. Shared notes, or accounts?');
 
     await talk.person('Forget the private notes. Then the notes are shared.');
-    succeed(
-      await talk.tool('brainstorm_revise', {
-        changes: [
-          {
-            id: 'conflict-001',
-            action: 'resolve',
-            resolution: 'The notes are shared',
-            said: 'the notes are shared',
-          },
-        ],
-      }),
-    );
+    const settle = {
+      id: 'conflict-001',
+      action: 'resolve',
+      resolution: 'The notes are shared, without accounts',
+    };
+    const open = await talk.tool('brainstorm_revise', {
+      changes: [{ ...settle, said: 'the notes are shared' }],
+    });
+    const which = /your only question: (.+\?) Then/u.exec(open.message!)![1]!;
+    expect(which).toContain('"The notes are shared, without accounts"');
+    await talk.pal(which);
+    await talk.person('Yes');
+    succeed(await talk.tool('brainstorm_revise', { changes: [{ ...settle, said: 'Yes' }] }));
     // Clear for a person, and still not the item in full. The refusal names the one question.
     const refused = await talk.tool('brainstorm_revise', {
       changes: [{ id: 'req-003', action: 'remove', said: 'Forget the private notes' }],
@@ -618,12 +620,14 @@ describe('a person who does not know', () => {
       }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('has not seen assumption-001') });
 
+    await talk.pal('Shall I put this in the plan: "Nobody knows who has what tool"?');
+    await talk.person('Yes, that is right');
     // Four of the eight lines stay empty, and the plan is still usable.
     succeed(
       await talk.tool('brainstorm_update', {
         changes: {
           productDirection: 'A tool library desk',
-          problem: 'Write down who borrows a tool',
+          problem: 'Nobody knows who has what tool',
           successCriteria: 'Ninety percent retention',
         },
         suggested: ['successCriteria'],
@@ -658,6 +662,7 @@ describe('a person who does not know', () => {
     succeed(
       await talk.tool('brainstorm_update', {
         changes: {
+          productDirection: 'Volunteers lend tools to neighbours',
           problem: 'Volunteers lose track of tools',
           valueProposition: 'Tools with predictive maintenance alerts for insurance companies',
         },
@@ -676,11 +681,15 @@ describe('a person who does not know', () => {
 
     await talk.pal('Any you like.');
     await talk.person('Volunteers lose track of drills');
-    succeed(
-      await talk.tool('brainstorm_update', {
-        changes: { problem: 'Volunteers lose track of drills' },
-      }),
-    );
+    const next = { changes: { problem: 'Volunteers lose track of drills' } };
+    // It may be a new rule or a better one. The refusal names the question that tells.
+    const refused = await talk.tool('brainstorm_update', next);
+    const question =
+      'Shall I change "Volunteers lose track of tools" to "Volunteers lose track of drills"?';
+    expect(refused.message).toContain(question);
+    await talk.pal(question);
+    await talk.person('Yes, change it');
+    succeed(await talk.tool('brainstorm_update', next));
     expect(await status('problem')).toMatchObject({
       status: 'Confirmed',
       value: 'Volunteers lose track of drills',

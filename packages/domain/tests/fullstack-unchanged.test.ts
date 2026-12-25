@@ -12,6 +12,7 @@ import { buildLifecycleApp, lifecycleApp, type LifecycleApp } from './support/li
  * required text and text that cannot be stored, and run a deadlocked change again. And
  * server/dev.ts, which sends the browser only the page and no longer the database and every other
  * file. Everything else the app runs is still as it was.
+ * tests/helpers.ts, which removes its database template when a test file ends.
  * Last, the tests of "everything", whose whole numbers must be in order: its own suite could not
  * add a single shift before.
  */

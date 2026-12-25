@@ -8,11 +8,10 @@ import { CAREFUL_HELPERS, needsCare, sampleHints } from './sample-rows';
  * through `createApp(db).request(...)`, with a fresh database directory per test.
  * The generated source avoids template literals so this file stays plain text.
  */
-const HELPERS = `import { rmSync } from 'node:fs';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+const HELPERS = `import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect } from 'vitest';
+import { afterAll, expect } from 'vitest';
 import { createApp } from '../server/app.ts';
 import { openDatabase } from '../server/db.ts';
 import { runMigrations } from '../server/migrate.ts';
@@ -68,6 +67,9 @@ const open = async (ctx: TestContext): Promise<void> => {
 // Migrations run once per test file, into a template database that is copied for each test.
 // Every test still gets its own fresh, migrated database directory.
 let template: string | null = null;
+afterAll(async () => {
+  if (template !== null) await rm(template, { recursive: true, force: true });
+});
 
 const templateData = async (): Promise<string> => {
   if (template === null) {
@@ -77,9 +79,6 @@ const templateData = async (): Promise<string> => {
     await runMigrations(handle);
     await handle.close();
     template = dir;
-    process.on('exit', () => {
-      rmSync(dir, { recursive: true, force: true });
-    });
   }
   return join(template, 'data');
 };

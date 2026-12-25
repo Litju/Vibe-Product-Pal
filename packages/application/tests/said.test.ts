@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { askedIn, asksFor, isYes, questionFor, saysAll, type Ask } from '../src/said';
+import { askedIn, asksFor, isYes, questionFor, says, type Ask } from '../src/said';
 
-const says = (about: string, text: string) => saysAll({ about }, text);
-
-/** Cases of three independent reviews, and others of the same kinds. */
+/** Cases of four independent reviews, and others of the same kinds. */
 describe('what somebody said', () => {
   it.each([
     ['Loans last seven days', 'Loans last thirty days'],
@@ -56,6 +54,22 @@ describe('what somebody said', () => {
     ['The deposit is 5%', 'The deposit is $5'],
     ['The deposit is 5€', 'The deposit is $5'],
     ['Members can see notes', 'Members can not see notes'],
+    // Whatever stands beside a sentence can turn it round.
+    ...([
+      'Members pay a deposit. That was the old rule.',
+      'Members pay a deposit. I disagree with that.',
+      'Members pay a deposit. Bad idea.',
+      'Members pay a deposit. Is that a good idea?',
+      'Los socios no pagan. Members pay a deposit. Eso era antes.',
+      'The old system was terrible. Members pay a deposit.',
+      'My competitor works like this. Members pay a deposit.',
+      'We want:\n- Members pay a deposit\n\nNone of that is for now.',
+      '~~Members pay a deposit~~',
+      '❌ Members pay a deposit',
+      'Members pay a deposit 👎',
+    ].map((message) => [message, 'Members pay a deposit']) as [string, string][]),
+    ['Not needed\n- online payments\n\n- late fees', 'Late fees'],
+    ['## Not in the first version\n\n1. Online payments\n\n2. Late fees', 'Late fees'],
   ])('"%s" is not "%s"', (message, text) => {
     expect(says(message, text)).toBe(false);
   });
@@ -65,10 +79,8 @@ describe('what somebody said', () => {
     ['A member can have at most two loans.', 'A member can have at most 2 loans'],
     ['We want to write down who borrows a tool.', 'Write down who borrows a tool'],
     ['We would like email reminders, please', 'Email reminders'],
-    ['No online payments please. We take cash at the desk.', 'Take cash at the desk'],
-    ['We take cash at the desk. Members pay a deposit.', 'Members pay a deposit'],
-    ['We need:\n- a list of tools\n- email reminders', 'Email reminders'],
-    ['- A list of tools\n- Email reminders', 'Email reminders'],
+    ['Hello! We take cash at the desk. Thanks.', 'Take cash at the desk'],
+    ['We need:\n- email reminders', 'Email reminders'],
     ['Queremos una lista de herramientas', 'Una lista de herramientas'],
     ['Los socios no pueden borrar préstamos', 'Los socios no pueden borrar préstamos'],
     ["Members can't delete loans", 'Members cannot delete loans'],
@@ -79,15 +91,16 @@ describe('what somebody said', () => {
     expect(says(message, text)).toBe(true);
   });
 
-  it.each([
-    'No wait, 14 days',
-    'Scrap that, bad idea',
-    'Make it two weeks instead',
-    'Tools are never lent for 7 days',
-  ])('is taken back by a later "%s"', (later) => {
-    const text = 'Members keep tools for 7 days';
-    expect(saysAll({ about: text, after: [later] }, text)).toBe(false);
-    expect(saysAll({ about: text, after: ['Thanks'] }, text)).toBe(true);
+  it('counts beside other sentences when the plan takes them up too', () => {
+    const message = 'We need:\n- a list of tools\n\n- email reminders\n\nNo online payments.';
+    const others = ['A list of tools', 'No online payments'];
+    expect(says(message, 'Email reminders', others)).toBe(true);
+    expect(says(message, 'Email reminders', others.slice(1))).toBe(false);
+    expect(says('Drop the late fees. Members pay a deposit.', 'Members pay a deposit')).toBe(false);
+    expect(
+      says('Drop the late fees. Members pay a deposit.', 'Members pay a deposit', ['Late fees']),
+    ).toBe(true);
+    expect(says(message, 'A list of tools\nEmail reminders', others)).toBe(true);
   });
 });
 
@@ -95,7 +108,7 @@ describe('the one question a yes can answer', () => {
   it('is read back in the form it is given in', () => {
     const asks: readonly (readonly [Ask, readonly string[]])[] = [
       ['keep', ['Members pay a deposit']],
-      ['keep', ['Volunteers add or remove tools', 'How long do loans last?', 'Show "late" in red']],
+      ['keep', ['Volunteers add or remove tools', 'How long do loans last?', 'Loans end at 10:30']],
       ['remove', ['Members pay a deposit']],
       ['later', ['Email reminders']],
       ['lower', ['Email reminders']],
@@ -110,6 +123,17 @@ describe('the one question a yes can answer', () => {
       });
     }
   });
+  it('keeps a text whole that has quotes or several lines', () => {
+    for (const ask of ['keep', 'remove', 'later', 'lower'] as const)
+      expect(askedIn(questionFor(ask, ['Lend a tool\nShow "late" in red?']))).toEqual({
+        ask,
+        texts: ["Lend a tool / Show 'late' in red?"],
+      });
+    expect(askedIn(questionFor('change', ['Show "late"\nin red', 'Show "late"']))).toEqual({
+      ask: 'change',
+      texts: ["Show 'late' / in red", "Show 'late'"],
+    });
+  });
   it('may be written a little differently', () => {
     const texts = ['Members pay a deposit', 'No fees'];
     for (const message of [
@@ -117,6 +141,7 @@ describe('the one question a yes can answer', () => {
       'Then: here it is.\n\nShall I add these to the plan?\n1. req-001: "Members pay a deposit"\n2. No fees',
       '¿Pongo esto en el plan?\n- Members pay a deposit\n- No fees',
       'Shall I put this in the plan: "Members pay a deposit" and "No fees"?',
+      '- Members pay a deposit (req-001)\n- No fees\n\nShall I put these in the plan?',
     ])
       expect(askedIn(message), message).toEqual({ ask: 'keep', texts });
   });
@@ -131,6 +156,7 @@ describe('the one question a yes can answer', () => {
     'Do you want late fees? Shall I put this in the plan: "Online payments"?',
     'Shall I not put this in the plan: "Online payments"?',
     'Shall I put this in the plan?',
+    '- Late fees\nShall I put these in the plan?\n- Deposits',
     'Members pay a deposit.',
   ])('is not "%s"', (message) => {
     expect(askedIn(message)).toBeNull();
@@ -190,6 +216,20 @@ describe('a yes', () => {
     'De acuerdo',
     'Claro que sí',
     'Vale, adelante',
+    'Yes, please do',
+    'yes pls',
+    'Alright',
+    'ok cool',
+    'Yes to all',
+    'Yes, all four',
+    'Yes, they are right',
+    "Yes, that's what I said",
+    'Yes, exactly that',
+    'Yes, everything is fine',
+    'Yes, put them in',
+    'Sí, ponlos',
+    'Sí, hazlo',
+    'Sí, porfa',
     'Yes, that is right. Please write all of that into the plan and mark it confirmed.',
   ])('is "%s"', (reply) => {
     expect(isYes(reply)).toBe(true);
@@ -197,6 +237,7 @@ describe('a yes', () => {
   it('may repeat what was asked, and nothing else', () => {
     expect(isYes('Yes, please remove them', 'remove')).toBe(true);
     expect(isYes('Sí, quítalo', 'remove')).toBe(true);
+    expect(isYes('Yes, get rid of it', 'remove')).toBe(true);
     expect(isYes('Yes, change it', 'change')).toBe(true);
     expect(isYes('Yes, later is fine', 'later')).toBe(true);
     expect(isYes('Yes, change it to 3', 'change')).toBe(false);

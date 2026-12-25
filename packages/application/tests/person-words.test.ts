@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { doesNotKnow, sharesWords, wordsBehind, wordsSince, type PersonWords } from '../src';
+import { doesNotKnow, wordsBehind, wordsSince, type PersonWords } from '../src';
 
 const talk = (messages: readonly string[], answered?: string): PersonWords => {
   const list = messages.map((text, index) => ({ id: `m${index + 1}`, text }));
@@ -30,11 +30,6 @@ describe('what the person said', () => {
   it('accepts a quote with the middle left out', () => {
     const text = 'We lend ladders, drills and saws to the whole street';
     expect(wordsBehind(talk([text]), text, 'We lend ladders ... the whole street')).not.toBeNull();
-  });
-
-  it('works for writing without spaces', () => {
-    expect(sharesWords('工具を貸し出す', '工具の一覧')).toBe(true);
-    expect(sharesWords('工具を貸し出す', '予約')).toBe(false);
   });
 
   it('ties a plain yes to what was just said, and to nothing else', () => {

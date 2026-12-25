@@ -69,7 +69,7 @@ describe('whose words a new item is', () => {
 
   it.each([
     ['No online payments please.', 'No online payments', 'No online payments'],
-    ['We take cash at the desk. Members borrow for free.', 'Take cash at the desk', 'take cash'],
+    ['We take cash at the desk. Thanks!', 'Take cash at the desk', 'take cash'],
     ['A member can have at most two loans', 'A member can have at most 2 loans', 'two loans'],
     ['Yes, borrowers pay a deposit', 'Borrowers pay a deposit', 'borrowers pay a deposit'],
     ['We take cash but not cards', 'Take cash but not cards', 'We take cash'],
@@ -200,15 +200,18 @@ describe('what the person asked for', () => {
     ).toMatch(/req-001/u);
   });
 
-  it('is changed by a new sentence of theirs about the same thing', () => {
-    const next = 'Members keep tools for 14 days';
-    const text = 'Members keep tools for 7 days';
+  it.each([
+    ['Members can have at most 2 loans', 'Members can delete loans'],
+    ['Members pay a deposit', 'Members pay a late fee'],
+    ['Loans last 7 days', 'Loans last 14 days'],
+  ])('"%s" stays when they also say "%s", until they agree to the change', (text, next) => {
     const before = planOf(act(talk([text]), requirement(text, { said: text })));
-    const after = act(
-      talk([text, next]),
-      { change: [{ id: 'req-001', action: 'revise', said: next, text: next }] },
-      before,
-    );
+    const revise = (said: string) => ({
+      change: [{ id: 'req-001', action: 'revise' as const, said, text: next }],
+    });
+    expect(act(talk([text, next]), revise(next), before).refused).toMatch(/req-001/u);
+    const asked = `Shall I change "${text}" to "${next}"?`;
+    const after = act(talk([text, next, 'Yes, change it'], asked), revise('Yes'), before);
     expect(planOf(after).items[0]!.content.text).toBe(next);
   });
 
@@ -257,6 +260,34 @@ describe('what is not settled', () => {
     }),
   );
   const person = talk(['Hello', 'What a nice day']);
+
+  it.each([
+    ['We take cash', undefined, false],
+    ['That is a nice question', 'Who can borrow?', false],
+    ['Anyone can borrow', undefined, true],
+  ] as const)('"%s" after "%s" settles a contradiction: %s', (message, answered, settled) => {
+    const { refused } = act(
+      talk(['Hello', message], answered),
+      { change: [{ id: 'conflict-001', action: 'resolve', resolution: message, said: message }] },
+      both,
+    );
+    expect(refused === undefined).toBe(settled);
+  });
+
+  it('answers a question only in the reply to it', () => {
+    const answer = (answered?: string) =>
+      act(
+        talk(['Hello', 'The members'], answered),
+        {
+          change: [
+            { id: 'question-001', action: 'resolve', resolution: 'The members', said: 'members' },
+          ],
+        },
+        both,
+      ).refused === undefined;
+    expect(answer('One thing: who pays?')).toBe(true);
+    expect(answer('Who runs the desk?')).toBe(false);
+  });
 
   it('cannot be removed by Product Pal alone', () => {
     for (const id of ['conflict-001', 'question-001', 'assumption-001'])

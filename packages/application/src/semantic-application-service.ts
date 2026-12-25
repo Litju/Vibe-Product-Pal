@@ -49,8 +49,10 @@ import {
   planDiscoveryChanges,
   readinessForAgent,
   type DiscoveryRequest,
+  planTexts,
 } from './discovery-requests';
-import { personWordsFrom, replaces, saidAnywhere, wordsBehind } from './person-words';
+import { personWordsFrom, replaces, saysNowOrAgrees, wordsBehind } from './person-words';
+import { questionFor } from './said';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -918,7 +920,10 @@ export class SemanticApplicationService {
           'TARGET_NOT_FOUND',
           `The Brainstorm brief has no field named ${unknown.join(', ')}.`,
         );
-      const person = personWordsFrom(record.productPal, command.authority.sourceUserInstructionId);
+      const person = {
+        ...personWordsFrom(record.productPal, command.authority.sourceUserInstructionId),
+        beside: [...updates.values(), ...planTexts(current)],
+      };
       const suggested = new Set<string>(command.suggested ?? []);
       const overwritten = decisions.flatMap((candidate) => {
         if (!isRecord(candidate) || typeof candidate.id !== 'string') return [];
@@ -930,21 +935,14 @@ export class SemanticApplicationService {
           String(candidate.status).toLowerCase() !== 'confirmed'
         )
           return [];
-        // What they are answering now must be about the change, or be a yes to it.
-        const theirs =
-          person.current !== undefined &&
-          replaces(
-            person,
-            { quote: '', messageId: person.current.id, message: person.current.text },
-            before,
-            next,
-          );
-        return suggested.has(candidate.id) || !theirs ? [candidate.id] : [];
+        return suggested.has(candidate.id) || !replaces(person, before, next)
+          ? [{ id: candidate.id, before, next }]
+          : [];
       });
       if (overwritten.length > 0)
         return candidateFailure(
           'AUTHORITY_REJECTED',
-          `The person already confirmed ${overwritten.join(', ')}. Keep its words, or ask them, for one line at a time: Shall I change "<the old text>" to "<the new text>"?`,
+          `The person already confirmed ${overwritten.map(({ id }) => id).join(', ')}. Keep the words, or ask for one line at a time, as your only question: ${questionFor('change', [overwritten[0]!.before, overwritten[0]!.next])} After a yes, send that line alone. The person can also edit it in the plan.`,
         );
       /**
        * A line is the person's when they agreed to it, or wrote all of what it says. Sending an
@@ -958,7 +956,9 @@ export class SemanticApplicationService {
         if (candidate.status === 'Proposed' && candidate.value === value)
           return wordsBehind(person, value, undefined) !== null;
         if (suggested.has(field)) return false;
-        return saidAnywhere(person, value);
+        return (
+          saysNowOrAgrees(person, value) || replaces(person, String(candidate.value ?? ''), value)
+        );
       };
       const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;
