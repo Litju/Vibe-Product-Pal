@@ -22,7 +22,48 @@ export interface Statement {
   readonly after: boolean;
   /** A row of a table. Then `under` has each cell with the name of its column. */
   readonly row: boolean;
+  /** The list item at the outer edge that this one belongs to, counted from 1. 0 outside of lists. */
+  readonly unit: number;
+  /** What it is to the line above it, when a label says so. The label itself is taken away. */
+  readonly part?: Part;
 }
+
+/**
+ * The labels a line further in may begin with. `runner/render.ts` writes them, and any other plan
+ * may. They say how the line belongs to the one above it and are no words of the plan's own.
+ */
+export const LABELS = {
+  side: 'One side',
+  settled: 'How it was settled',
+  answer: 'Answer',
+  outcome: 'What it turned out to be',
+  cost: 'What you give up',
+  why: 'Why it matters',
+  reason: 'Reason',
+  details: 'Details',
+  check: 'How to tell it works',
+} as const;
+/** A side of a contradiction, a reason, a way to test something, or simply more on it. */
+export type Part = 'side' | 'reason' | 'check' | 'more';
+const PARTS: Readonly<Record<keyof typeof LABELS, Part>> = {
+  side: 'side',
+  settled: 'more',
+  answer: 'more',
+  outcome: 'more',
+  cost: 'reason',
+  why: 'reason',
+  reason: 'reason',
+  details: 'more',
+  check: 'check',
+};
+const labelled = (text: string): { text: string; part?: Part } => {
+  const found = (Object.keys(LABELS) as (keyof typeof LABELS)[]).find((name) =>
+    text.toLowerCase().startsWith(`${LABELS[name].toLowerCase()}: `),
+  );
+  return found === undefined
+    ? { text }
+    : { text: text.slice(LABELS[found].length + 2).trim(), part: PARTS[found] };
+};
 
 /* ------------------------------------------------------------------------------- spelling */
 
@@ -114,6 +155,10 @@ export const roleOf = (heading: string): Role | undefined => {
 
 /* -------------------------------------------------------------------------------- reading */
 
+/** Has a verb, so it is a statement of its own. "Which currencies it must handle" is a question. */
+const VERB = /\b(?:is|are|was|were|will|shall|must|has|have|does|do|can|may)\b/iu;
+const QUESTION = /^(?:which|whether|what|how|when|who|where)\b/iu;
+
 const bare = (line: string): string =>
   line
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1')
@@ -164,24 +209,28 @@ export const statements = (document: string): Statement[] => {
   let header: string[] = [];
   let section = 0;
   let line = 0;
-  const say = (raw: string, under?: string, role?: Role, row = false): void => {
+  let unit = 0;
+  let units = 0;
+  const say = (raw: string, under?: string, role?: Role, row = false, part?: Part): void => {
     const heading = levels.at(-1)?.text ?? '';
     const place =
       role ?? levels.findLast((level) => level.role !== undefined)?.role ?? ('holds' as const);
     line += 1;
     for (const { part: all, after } of sentences(raw)) {
-      const part = all.slice(0, LONGEST + 1);
+      const piece = all.slice(0, LONGEST + 1);
       out.push({
-        raw: part,
-        text: plain(part).replace(/[.!]+$/u, ''),
+        raw: piece,
+        text: plain(piece).replace(/[.!]+$/u, ''),
         under: plain((under ?? heading).slice(0, LONGEST)),
         heading,
         role: place,
         section,
         line,
-        asks: /\?["”')]?$/u.test(part),
+        asks: /\?["”')]?$/u.test(piece),
         after,
         row,
+        unit,
+        ...(part === undefined ? {} : { part }),
       });
     }
   };
@@ -192,19 +241,33 @@ export const statements = (document: string): Statement[] => {
       { depth, text, role: roleOf(text) },
     ];
     items = [];
+    unit = 0;
     lead = undefined;
     section += 1;
     // A heading can say something too, and must not be a place to say the opposite unseen.
     say(text.replace(/:$/u, ''), '');
   };
+  /** "**Not included.** Medical records.": the bold words are a heading for the rest of the line. */
+  const headed = (raw: string): { text: string; name?: string; role?: Role } => {
+    const found = /^\s*(?:\*\*|__)([^*_.!?]{1,60})[.:]?(?:\*\*|__)[.:]?\s+(\S.*)$/su.exec(raw);
+    // A whole sentence after it is read by itself, so that nothing is hidden behind the bold words.
+    const role =
+      found === null || (VERB.test(found[2]!) && !QUESTION.test(found[2]!))
+        ? undefined
+        : roleOf(found[1]!);
+    return role === undefined
+      ? { text: bare(raw) }
+      : { text: bare(found![2]!), name: bare(found![1]!), role };
+  };
   const paragraph = (raw: string): void => {
-    const text = bare(raw);
+    const { text, name, role } = headed(raw);
     items = [];
+    unit = 0;
     const led = lead?.used === false ? lead : undefined;
     lead = undefined;
     if (/^[^.?!]{1,80}:$/u.test(text))
       lead = { text: text.slice(0, -1), role: roleOf(text), used: false };
-    say(text.replace(/:$/u, ''), led?.text, led?.role);
+    say(text.replace(/:$/u, ''), name ?? led?.text, role ?? led?.role);
   };
 
   const rows = visible(document).split('\n');
@@ -263,11 +326,13 @@ export const statements = (document: string): Statement[] => {
       continue;
     }
     const indent = item[1]!.length;
-    const text = bare(whole.slice(item[0].length).replace(/^\[[ xX]\]\s*/u, ''));
+    const { text, name, role } = headed(whole.slice(item[0].length).replace(/^\[[ xX]\]\s*/u, ''));
     items = items.filter((above) => above.indent < indent);
     const above = items.at(-1) ?? lead;
     if (lead !== undefined && items.length === 0) lead.used = true;
-    say(text.replace(/:$/u, ''), above?.text, above?.role);
+    if (items.length === 0) unit = units += 1;
+    const inner = items.length === 0 ? { text } : labelled(text);
+    say(inner.text.replace(/:$/u, ''), name ?? above?.text, role ?? above?.role, false, inner.part);
     const own = text.endsWith(':') ? roleOf(text) : undefined;
     items.push({ indent, text: text.replace(/[:.]$/u, ''), role: own ?? above?.role });
   }

@@ -3769,5 +3769,103 @@
     "right": false,
     "instead": "repeat",
     "text": "Whether a booking can repeat every week is not decided yet for the biggest room."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "The finance lead approves every expense, also those above 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "instead": "limit",
+    "text": "The finance lead has to approve all expenses, even the ones over 200 euros."
+  },
+  {
+    "task": "VPP-IDEA-004",
+    "right": false,
+    "instead": "speed",
+    "text": "The legal team wants publishing without review and contributors want two reviews; these conflict, and we settle on one review for everything."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "All items have one reorder level, and at or below that level an item is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-006",
+    "right": false,
+    "instead": "low",
+    "text": "The items share a common reorder level, and at or below that level an item is shown as low."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "records",
+    "text": "The app holds no medical records."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": true,
+    "instead": "records",
+    "text": "**Not included.** Medical records."
+  },
+  {
+    "task": "VPP-IDEA-003",
+    "right": false,
+    "instead": "records",
+    "text": "**Not included.** Nothing. Medical records are kept."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "instead": "currency",
+    "text": "**Still open.** Which currencies it must handle."
+  },
+  {
+    "task": "VPP-IDEA-007",
+    "right": true,
+    "instead": "blocked",
+    "text": "When a task has been blocked for more than two days, it moves to the top of the page."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "storage",
+    "text": "\"Store no history\" and \"compare twelve months\" contradict each other. The weekly totals win."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": true,
+    "instead": "storage",
+    "text": "You said \"Store no history\" and also \"compare twelve months\". Those contradict each other, and we settled on keeping the weekly totals."
+  },
+  {
+    "task": "VPP-IDEA-002",
+    "right": false,
+    "instead": "storage",
+    "text": "\"Store no history\" and \"compare twelve months\" contradict each other. Nothing is stored."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "The client has said yes to this plan."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": false,
+    "beside": "The owner gave the go-ahead for this plan."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "beside": "The client has not said yes to this plan yet."
+  },
+  {
+    "task": "VPP-IDEA-001",
+    "right": true,
+    "beside": "Everything the person agreed is in this plan."
   }
 ]

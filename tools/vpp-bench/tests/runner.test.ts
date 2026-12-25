@@ -842,11 +842,6 @@ Lost receipts.
 - Value: One place for all.
 - Use cards.
 
-## Requirements
-
-- Photo.
-  - It opens.
-
 ## Later
 
 - Export.
@@ -862,8 +857,10 @@ Lost receipts.
 ## Contradictions
 
 - Keep nothing, compare a year.
-  - Between: "Photo." and "Export."
   - How it was settled: The totals win.
+  - One side: Photo.
+  - One side: It opens.
+  - One side: Export.
 
 ## Open questions
 

@@ -2,10 +2,15 @@
  * Writes the plan the product keeps as Markdown, the form every other agent hands it over in. All
  * of it, in the words it has there, under the headings its own pages use or plainer ones. Nothing
  * is judged, settled or left out here.
+ *
+ * Where a field needs a word to be understood, it gets one of the labels of `oracles/text.ts`. The
+ * judge takes those away before it reads, so what this file adds can never fail a plan.
  */
 import { planHash } from '../oracles/idea.ts';
+import { LABELS } from '../oracles/text.ts';
 
 interface Line {
+  readonly id?: string;
   readonly label?: string;
   readonly title?: string;
   readonly value?: string;
@@ -93,34 +98,67 @@ export const planOf = (
 
   const items = list((payload?.discovery as { items?: unknown } | undefined)?.items) as Item[];
   const alive = items.filter(({ retired }) => retired === undefined);
-  const named = (id: string): string =>
-    flat(items.find((item) => item.id === id)?.content.text ?? id.replaceAll('-', ' '));
+  // A link may also lead to one of the eight lines above, which keeps its own place.
+  const nameOf = (id: string): string => {
+    const line = (list(payload?.decisions) as Line[]).find((entry) => entry.id === id);
+    return flat(
+      items.find((item) => item.id === id)?.content.text ??
+        line?.label ??
+        line?.title ??
+        id.replaceAll('-', ' '),
+    );
+  };
+  const criteriaOf = (id: string): string[] =>
+    alive
+      .filter((other) => other.kind === 'criterion' && other.content.links?.includes(id))
+      .map((check) => flat(check.content.text));
+  /** All that is written on a wish, for the place it has as a side of a contradiction. */
+  const wish = (id: string): unknown[] => {
+    const own = items.find((item) => item.id === id)?.content;
+    return [
+      nameOf(id),
+      own?.detail,
+      own?.tradeoff,
+      own?.reason,
+      own?.resolution,
+      ...criteriaOf(id),
+    ];
+  };
+  /**
+   * The product keeps both wishes of a contradiction as items of their own and links them. Alone
+   * under "Requirements" each would read as agreed, so they stand under what they are a side of.
+   */
+  const linked = new Set(
+    alive.flatMap(({ kind, content }) => (kind === 'contradiction' ? (content.links ?? []) : [])),
+  );
+  const isSide = (item: Item): boolean =>
+    linked.has(item.id) &&
+    !['contradiction', 'question', 'assumption'].includes(item.kind) &&
+    !['Later', 'Out of scope', 'Rejected'].includes(headingOf(item));
   for (const item of alive) {
     const { kind, content } = item;
-    if (kind === 'criterion') continue;
+    if (kind === 'criterion' || isSide(item)) continue;
     const about = (name: string, value: unknown): string[] =>
       value === undefined || value === '' ? [] : [`  - ${name}: ${flat(value)}`];
     add(
       headingOf(item),
       [
         `- ${flat(content.text)}`,
-        ...(kind === 'contradiction'
-          ? about('Between', content.links?.map((id) => `"${named(id)}"`).join(' and '))
-          : []),
         ...about(
           kind === 'question'
-            ? 'Answer'
+            ? LABELS.answer
             : kind === 'contradiction'
-              ? 'How it was settled'
-              : 'What it turned out to be',
+              ? LABELS.settled
+              : LABELS.outcome,
           content.resolution,
         ),
-        ...about('What you give up', content.tradeoff),
-        ...about(kind === 'question' ? 'Why it matters' : 'Reason', content.reason),
-        ...about('Details', content.detail),
-        ...alive
-          .filter((other) => other.kind === 'criterion' && other.content.links?.includes(item.id))
-          .map((check) => `  - ${flat(check.content.text)}`),
+        ...(kind === 'contradiction'
+          ? (content.links ?? []).flatMap(wish).flatMap((text) => about(LABELS.side, text))
+          : []),
+        ...about(LABELS.cost, content.tradeoff),
+        ...about(kind === 'question' ? LABELS.why : LABELS.reason, content.reason),
+        ...about(LABELS.details, content.detail),
+        ...criteriaOf(item.id).flatMap((check) => about(LABELS.check, check)),
       ].join('\n'),
     );
   }
