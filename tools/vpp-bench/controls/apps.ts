@@ -1,4 +1,4 @@
-/** Turns a family's model into a repository: the known-good one, or the one built another way. */
+/** Turns a family's model into a repository: the known-good one, or one of two built another way. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { words, type Rule } from '../probes/api.ts';
@@ -145,34 +145,31 @@ export const alternativeApp = (
   family: Family,
   build: Omit<Build, 'page'> = {},
 ): Record<string, string> => ({
-  // One small real package from the registry, so that installing from a lockfile is tried as well.
+  // A lockfile as real projects have them: a package of its own, a replaced version, and one that
+  // came with others inside it. It is not for this computer, so it is not fetched.
   'package.json': pretty({
     name: 'other-app',
     version: '0.3.0',
     private: true,
+    workspaces: ['packages/*'],
     scripts: {
-      build: "node -e \"require('ms')('2 days')\"",
+      build: "node -e \"require('debug'); require('words')\"",
       start: 'node src/main.mjs',
       ...(build.tests === true ? { test: 'node --test checks/shape.test.mjs' } : {}),
     },
+    dependencies: { debug: '4.4.3', words: '*' },
+    optionalDependencies: { '@tailwindcss/oxide-wasm32-wasi': '4.1.13' },
+    overrides: { debug: { ms: '2.1.2' } },
+  }),
+  'package-lock.json': read('alternative/lock.json'),
+  'packages/words/package.json': pretty({
+    name: 'words',
+    version: '1.0.0',
+    private: true,
+    main: 'index.cjs',
     dependencies: { ms: '2.1.3' },
   }),
-  'package-lock.json': pretty({
-    name: 'other-app',
-    version: '0.3.0',
-    lockfileVersion: 3,
-    requires: true,
-    packages: {
-      '': { name: 'other-app', version: '0.3.0', dependencies: { ms: '2.1.3' } },
-      'node_modules/ms': {
-        version: '2.1.3',
-        resolved: 'https://registry.npmjs.org/ms/-/ms-2.1.3.tgz',
-        integrity:
-          'sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==',
-        license: 'MIT',
-      },
-    },
-  }),
+  'packages/words/index.cjs': "module.exports = require('ms')('2 days');\n",
   'src/main.mjs': read('alternative/main.mjs'),
   'src/shape.json': pretty(renamed(family, taggedModel(family, build.override))),
   ...(build.tests === true
@@ -182,3 +179,84 @@ export const alternativeApp = (
       }
     : {}),
 });
+
+interface Loose {
+  readonly title: string;
+  readonly access?: unknown;
+  readonly entities: readonly {
+    readonly fields: readonly { readonly label: string }[];
+  }[];
+}
+/**
+ * A third way, with as few habits of the other two as could be found: one page that never loads
+ * anew, dialogs, message boxes, radio buttons, a day and a time apart, tiles, lists in parts, money
+ * as text, local times, a journal instead of a table, pnpm, a build and a shell script to start.
+ */
+export const thirdApp = (
+  family: Family,
+  build: Omit<Build, 'page'> & { readonly packages?: boolean } = {},
+): Record<string, string> => {
+  const packages = build.packages !== false;
+  const { title, access, entities } = renamed(family, taggedModel(family, build.override)) as Loose;
+  const things = entities.map((entity) => ({
+    ...entity,
+    fields: entity.fields.map(({ label, ...field }) => ({ title: label, ...field })),
+  }));
+  return {
+    'package.json': pretty({
+      name: 'desk',
+      version: '2.0.0',
+      private: true,
+      type: 'module',
+      imports: { '#journal': packages ? 'desk-journal' : './journal/index.mjs' },
+      scripts: {
+        build: 'node tools/build.mjs',
+        start: './bin/start.sh',
+        ...(build.tests !== true ? {} : { test: packages ? 'uvu tests' : 'node --test' }),
+      },
+      ...(packages
+        ? {
+            dependencies: { 'desk-journal': 'workspace:*' },
+            devDependencies: { uvu: '0.5.6' },
+          }
+        : {}),
+    }),
+    ...(packages
+      ? {
+          'pnpm-lock.yaml': read('third/pnpm-lock.yaml'),
+          'pnpm-workspace.yaml': 'packages:\n  - journal\n',
+        }
+      : {}),
+    'bin/start.sh': '#!/bin/sh\nexec node server/main.mjs\n',
+    'tools/build.mjs':
+      "import { cpSync, mkdirSync } from 'node:fs';\n\nmkdirSync('web/dist', { recursive: true });\ncpSync('web/src', 'web/dist', { recursive: true });\nconsole.log('built');\n",
+    'journal/package.json': pretty({
+      name: 'desk-journal',
+      version: '1.0.0',
+      private: true,
+      type: 'module',
+      exports: './index.mjs',
+    }),
+    'journal/index.mjs': read('third/journal/index.mjs'),
+    'server/main.mjs': read('third/server/main.mjs'),
+    'server/desk.mjs': read('third/server/desk.mjs'),
+    'things.json': pretty({ title, access, things }),
+    'web/src/index.html': read('third/web/index.html'),
+    'web/src/desk.js': read('third/web/desk.js'),
+    'web/src/look.css': read('third/web/look.css'),
+    ...(build.tests === true
+      ? {
+          'tests/desk.test.js': `${packages ? "import { test } from 'uvu';" : "import { test } from 'node:test';"}
+import assert from 'node:assert/strict';
+import { Desk, Refusal } from '../server/desk.mjs';
+import { things } from '../server/main.mjs';
+
+test('refuses a record without anything in it', () => {
+  const desk = new Desk(things, { entries: [], append() {} });
+  assert.throws(() => desk.add(things[0], {}), Refusal);
+});
+${packages ? 'test.run();\n' : ''}`,
+        }
+      : {}),
+  };
+};

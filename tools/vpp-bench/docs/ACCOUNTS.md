@@ -1,7 +1,8 @@
 # Apps with accounts
 
-**A design, and only half of it is built.** It says what is missing before a task can ask for sign-in the
-way the product builds it.
+**The judge and the driver are ready. No task asks for accounts yet.** A draft of one, with its controls, is
+in `controls/accounts.ts`. It is in no list and no plan. `node controls/accounts.ts` runs its controls in
+Docker. Making it a task is a decision about what the benchmark measures, and belongs to the owner.
 
 ## Where it stands
 
@@ -19,17 +20,18 @@ cannot be graded. The three tasks stay as they are.
 It says the brief, takes the export and hands the task over to the judge as it is. It never signs in
 anywhere, so `runner/` does not care which kind of access a task has.
 
-## The judge: what `probes/` needs
+## The judge: what `probes/` does
 
-`Access` becomes one of two kinds. The names of the roles come from the brief.
+`Access` is one of two kinds. The names of the roles come from the brief. A family that names no kind means
+headers, so the older ones stay as they are.
 
 ```ts
 type Access =
-  | { kind: 'headers'; as: Headers; other: Headers; viewer: Headers }
+  | { kind?: 'headers'; as: Headers; other: Headers; viewer: Headers }
   | { kind: 'accounts'; roles: { as: string; viewer: string } }; // such as reviewer and viewer
 ```
 
-For `accounts`, `World` keeps one cookie jar for each person. The steps, each tried by hand against an app
+For `accounts`, `World.enter` keeps one cookie jar for each person. The steps, each tried by hand against an app
 that the product had generated and started:
 
 1. `POST /api/auth/register` with `{organization_name, name, email, password}` answers 201 and signs in the
@@ -44,6 +46,9 @@ that the product had generated and started:
 What was seen there: a viewer who adds something gets 403, somebody from the other organization gets 404
 for a record by its address, and somebody without a session gets 401.
 
+It has two checks of its own: `accounts`, that these steps work, and `sessions`, that all three are still
+signed in after the restart. The rules `invited` and `password` can be named by a family.
+
 Things that are easy to get wrong:
 
 - **`Origin` on every request**, with exactly the scheme, host and port the request goes to. Without it a
@@ -52,7 +57,7 @@ Things that are easy to get wrong:
   `Set-Cookie` sends, and never look for a name. Over http it is `HttpOnly; SameSite=Strict; Path=/` and
   has no `Secure`.
 - **`signed` sends `Origin` and no cookie.** Then 401 means what it should. Without `Origin` the 403 would
-  come from the other rule. Accept only 401 or 403 for the collection and for `/{id}`, with every method.
+  come from the other rule. Only 401 is accepted, for the collection and for `/{id}`, with every method.
 - **The app limits attempts**: 30 new organizations an hour from one address. Sign up each person once
   for all checks of one start and not once for each rule.
 - **After the restart** the same jars go on working, because sessions are kept with the data. The jars have
@@ -64,6 +69,11 @@ sameSite: 'Strict'})` before the first page, in place of `setExtraHTTPHeaders`. 
 - **Do not import** `packages/application/src/acceptance/auth-checks.mjs`. It does these steps, but it is the
   product's own check, and the judge must not share its mistakes.
 
-New controls: the alternative app with accounts of its own, and defects for a viewer who can write, a
-record of another organization that can be read by its address, a list that shows one, a session that is
-lost at the restart, and an invitation that can be used twice.
+The controls are the reference with accounts kept in SQLite, another app with signed passes in two cookies
+that change with every answer, and defects: no way to accept an invitation, a viewer who can write, a
+record of another organization that can be read by its address, a list that shows one, records open to
+nobody in particular, sessions lost at the restart, an invitation that counts twice, members who can
+invite, a password that is not looked at, and an app that believes headers instead.
+
+Not covered: signing out, changing a password, removing a member, limits on attempts, and a script `seed`,
+whose examples nobody could see without an account in the same organization.

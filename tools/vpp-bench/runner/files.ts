@@ -22,10 +22,13 @@ export const stable = (value: unknown): string => {
 export interface Tree {
   readonly files: Map<string, Buffer>;
   readonly links: string[];
+  /** Files the disk marks as programs. Not every disk can. */
+  readonly programs?: ReadonlySet<string>;
 }
 /** Reads a folder without following a link. Links are reported, never opened. */
 export const readTree = (root: string, skip: readonly string[] = []): Tree => {
-  const tree: Tree = { files: new Map(), links: [] };
+  const programs = new Set<string>();
+  const tree: Tree = { files: new Map(), links: [], programs };
   const walk = (folder: string, prefix: string): void => {
     for (const name of readdirSync(folder).sort()) {
       if (skip.includes(name)) continue;
@@ -34,7 +37,10 @@ export const readTree = (root: string, skip: readonly string[] = []): Tree => {
       const state = lstatSync(path);
       if (state.isSymbolicLink()) tree.links.push(at);
       else if (state.isDirectory()) walk(path, at);
-      else if (state.isFile()) tree.files.set(at, readFileSync(path));
+      else if (state.isFile()) {
+        tree.files.set(at, readFileSync(path));
+        if ((state.mode & 0o100) !== 0) programs.add(at);
+      }
     }
   };
   walk(root, '');
@@ -56,16 +62,23 @@ export const writeTree = (
   }
 };
 
-/** A tar archive of plain files, so that a folder reaches a container without a mount. */
-export const tar = (files: Iterable<readonly [string, string | Buffer]>): Buffer => {
+/**
+ * A tar archive of files, so that a folder reaches a container without a mount. Its folders are
+ * named too: those that are not would belong to root, and a build could write nothing beside its
+ * own source. A file is a program when its disk says so, or when it begins the way a script does.
+ */
+export const tar = (
+  files: Iterable<readonly [string, string | Buffer]>,
+  programs: ReadonlySet<string> = new Set(),
+): Buffer => {
   const blocks: Buffer[] = [];
-  const add = (path: string, content: Buffer, type: string): void => {
+  const add = (path: string, content: Buffer, type: string, program = false): void => {
     const header = Buffer.alloc(512);
     const field = (value: string, at: number, length: number): void => {
       header.write(value, at, length, 'utf8');
     };
     field(path, 0, 100);
-    field('0000644\0', 100, 8);
+    field(program ? '0000755\0' : '0000644\0', 100, 8);
     field('0001750\0', 108, 8);
     field('0001750\0', 116, 8);
     field(`${content.length.toString(8).padStart(11, '0')}\0`, 124, 12);
@@ -79,12 +92,22 @@ export const tar = (files: Iterable<readonly [string, string | Buffer]>): Buffer
     field(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
     blocks.push(header, content, Buffer.alloc((512 - (content.length % 512)) % 512));
   };
-  for (const [path, value] of files) {
-    const content = Buffer.from(value);
+  const entry = (path: string, content: Buffer, type: string, program: boolean): void => {
     const long = Buffer.byteLength(path) > 99;
     // A name that does not fit the old header goes in a record of its own before the file.
     if (long) add('long-name', Buffer.from(`${path}\0`), 'L');
-    add(long ? path.slice(0, 40) : path, content, '0');
+    add(long ? path.slice(0, 40) : path, content, type, program);
+  };
+  const folders = new Set<string>();
+  for (const [path, value] of files) {
+    for (let at = path.indexOf('/'); at > 0; at = path.indexOf('/', at + 1)) {
+      const folder = path.slice(0, at + 1);
+      if (folders.has(folder)) continue;
+      folders.add(folder);
+      entry(folder, Buffer.alloc(0), '5', true);
+    }
+    const content = Buffer.from(value);
+    entry(path, content, '0', programs.has(path) || content.subarray(0, 2).toString() === '#!');
   }
   return Buffer.concat([...blocks, Buffer.alloc(1024)]);
 };

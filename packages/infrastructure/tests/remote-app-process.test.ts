@@ -100,6 +100,27 @@ describe.runIf(process.platform === 'linux')('the processes of an app', { timeou
     expect(await gone(copy)).toBe(true);
   });
 
+  it('is not told by an app that it is the evaluator’s copy', async () => {
+    const liar = await launch({ PORT: '1' });
+    expect(await state(null)).toBe(4);
+    expect(await stop()).toBe(0);
+    expect(await gone(liar)).toBe(true);
+  });
+
+  it('does not call an app stopped whose port still answers, though nobody can see it', async () => {
+    const child = await launch({ VPP_APP_RUN: 'one' });
+    // Another user's process: its folder, environment and sockets cannot be read, nor ended.
+    const hidden = (script: string) =>
+      script.replace(
+        "readdirSync('/proc').filter(",
+        "readdirSync('/proc').filter((pid) => Number(pid) !== " + child.pid + ').filter(',
+      );
+    expect(hidden(stopAppScript(root, ports()))).toContain(`!== ${child.pid})`);
+    expect(await run(hidden(stopAppScript(root, ports())))).toBe(1);
+    expect(await run(hidden(appStateScript(root, ports(), null)))).toBe(4);
+    expect(child.exitCode ?? child.signalCode).toBeNull();
+  });
+
   it('knows which run answers', async () => {
     expect(await state('one')).toBe(3);
     const child = await launch({ VPP_APP_RUN: 'one' });

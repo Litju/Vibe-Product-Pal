@@ -182,10 +182,15 @@ start time, port and source fingerprint, plus the time of the last stop). `runni
 them and then asks the sandbox whether that run answers. It never resumes or opens a sandbox.
 
 - **A stop writes its mark first**, then ends the processes and makes sure they are gone. A
-  start looks for that mark before and after the launch, so it cannot finish behind a stop.
+  start looks for that mark before and after the launch, so it cannot finish behind a stop. The
+  time of the stop is also kept with the project (`appStoppedAt`, beside its check results and
+  without a new revision), which covers a start whose sandbox does not exist yet.
+- **An app cannot hide from a stop.** One that hides its processes still has an open port. When
+  that port does not close, the whole sandbox ends, prepared changes included.
 - **An answer can be `unknown`.** The page then keeps the address it has and still offers Stop.
-- **One gap is left:** a stop that arrives in the moment before the first sandbox of a project
-  exists finds nothing to mark. The page asks again when such a start finishes, and shows the app.
+- **What is left:** the servers compare their own clocks, so a start pressed within that
+  difference after a stop can be refused, and has to be pressed again. While Run checks observes
+  its own copy of an app, a process that takes that copy's port is not told apart from it.
 
 Everything above the port boundary — every arena, every command, every pixel —
 is identical.

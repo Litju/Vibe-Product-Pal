@@ -26,6 +26,11 @@ export interface CanonicalProjectRecord {
   readonly library?: ProjectLibraryEntry;
   /** What the last checks found, so the answer survives a reload. One per check. */
   readonly checkReceipts?: readonly CheckReceipt[];
+  /**
+   * When someone last asked for the app to stop, in milliseconds. Every server can read it, also
+   * before the project has a sandbox, so a start that is under way anywhere gives up.
+   */
+  readonly appStoppedAt?: number;
 }
 
 /** One finished check, bound to the exact source and plan it was about. */
@@ -325,6 +330,7 @@ export class CanonicalProjectService {
           }),
       ...(current.library === undefined ? {} : { library: current.library }),
       ...(current.checkReceipts === undefined ? {} : { checkReceipts: current.checkReceipts }),
+      ...(current.appStoppedAt === undefined ? {} : { appStoppedAt: current.appStoppedAt }),
       ...(commandReceipts === undefined ? {} : { commandReceipts }),
     };
     if (current.project.revision === input.project.revision) {
@@ -409,6 +415,16 @@ export class CanonicalProjectService {
         ...(current.checkReceipts ?? []).filter(({ task }) => task !== receipt.task),
         receipt,
       ],
+    }));
+  }
+
+  public async recordAppStop(
+    projectId: string,
+    at: number,
+  ): Promise<CanonicalProjectResult<CanonicalProjectRecord>> {
+    return this.updateMetadata(projectId, (current) => ({
+      ...current,
+      appStoppedAt: Math.max(at, current.appStoppedAt ?? 0),
     }));
   }
 

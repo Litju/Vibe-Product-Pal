@@ -13,7 +13,7 @@ const talk = (messages: readonly string[], answered?: string): PersonWords => {
 
 describe('what the person said', () => {
   it('finds a quote whatever its case, accents and punctuation', () => {
-    const person = talk(['Nadie sabe quién tiene la escalera; ¡es un lío!']);
+    const person = talk(['¡Nadie sabe quién tiene la escalera!']);
     expect(
       wordsBehind(person, 'Nadie sabe quién tiene la escalera', 'quien tiene la ESCALERA'),
     ).toMatchObject({ quote: 'quien tiene la ESCALERA', messageId: 'm1' });
@@ -28,10 +28,8 @@ describe('what the person said', () => {
   });
 
   it('accepts a quote with the middle left out', () => {
-    const person = talk(['We lend ladders, drills and saws to the whole street']);
-    expect(wordsBehind(person, 'Lend ladders', 'We lend ladders ... the whole street')).not.toBe(
-      null,
-    );
+    const text = 'We lend ladders, drills and saws to the whole street';
+    expect(wordsBehind(talk([text]), text, 'We lend ladders ... the whole street')).not.toBeNull();
   });
 
   it('works for writing without spaces', () => {
@@ -42,7 +40,7 @@ describe('what the person said', () => {
   it('ties a plain yes to what was just said, and to nothing else', () => {
     const person = talk(
       ['Something for tools', 'Yes, exactly'],
-      'So volunteers see overdue tools in red?',
+      'Shall I put this in the plan: "Volunteers see overdue tools in red"?',
     );
     expect(wordsBehind(person, 'Volunteers see overdue tools in red', undefined)?.messageId).toBe(
       'm2',

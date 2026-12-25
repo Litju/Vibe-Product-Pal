@@ -5,6 +5,9 @@
  * document the running app serves, and nothing else of the app is read. Every rule makes its own
  * records, so no check depends on another one or on the order they run in.
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 export type Json = null | boolean | number | string | Json[] | { [name: string]: Json };
 export type Row = Record<string, Json>;
 
@@ -26,11 +29,28 @@ export type Rule = Readonly<Record<string, unknown>> & {
   readonly type: string;
   readonly in: string;
 };
-export interface Access {
+/** People a proxy has signed in already, told apart by headers. */
+export interface HeaderAccess {
+  readonly kind?: 'headers';
   readonly as: Record<string, string>;
   readonly other: Record<string, string>;
   readonly viewer: Record<string, string>;
 }
+/** People who sign in to the app itself. The names of the two roles are those of the brief. */
+export interface AccountAccess {
+  readonly kind: 'accounts';
+  readonly roles: { readonly as: string; readonly viewer: string };
+}
+export type Access = HeaderAccess | AccountAccess;
+/** The one who does the work, the same for another client, one who may only read, and a stranger. */
+export type Who = 'as' | 'other' | 'viewer' | 'nobody';
+/** Somebody with an account: what they sign in with, and the cookies the app gave them. */
+export interface Member {
+  readonly email: string;
+  readonly password: string;
+  cookies: Record<string, string>;
+}
+export type People = Record<string, Member>;
 export interface CheckResult {
   readonly id: string;
   readonly say: string;
@@ -48,13 +68,35 @@ interface Schema {
 interface Collection {
   readonly path: string;
   readonly change: 'PATCH' | 'PUT';
+  /** What the list can be asked for in the address, such as the next page. */
+  readonly query: Readonly<Record<string, Schema>>;
   readonly properties: Record<string, Schema>;
   readonly required: readonly string[];
 }
 export interface Reply {
   readonly status: number;
   readonly body: Json;
+  /** The address of the next page, when the answer's head names one. */
+  readonly next?: string;
+  /** What the answer sets as cookies, as it came. */
+  readonly cookies?: readonly string[];
 }
+
+/** Takes over what an answer sets, and drops what it takes back. No name of a cookie is expected. */
+export const keepCookies = (jar: Record<string, string>, set: readonly string[]): void => {
+  for (const line of set) {
+    const [pair = '', ...attributes] = line.split(';').map((part) => part.trim());
+    const at = pair.indexOf('=');
+    if (at <= 0) continue;
+    const ended = attributes.some((part) => {
+      const [name = '', value = ''] = part.split(/=(.*)/su);
+      if (/^max-age$/iu.test(name)) return Number(value) <= 0;
+      return /^expires$/iu.test(name) && Date.parse(value) <= Date.now();
+    });
+    if (ended) delete jar[pair.slice(0, at)];
+    else jar[pair.slice(0, at)] = pair.slice(at + 1);
+  }
+};
 
 /** The first Monday the checks use. Far from today, so an app's own data is not in the way. */
 const BASE = Date.UTC(2041, 2, 4);
@@ -63,6 +105,8 @@ const LETTERS = 'bcdfghjkmnpqrstvxz';
 
 /** The app does not do what was asked. Any other error is a fault of the evaluator. */
 export class NotMet extends Error {}
+/** The evaluator or the computer it runs on cannot do its work. */
+export class Broken extends Error {}
 export const need: (condition: unknown, message: string) => asserts condition = (
   condition,
   message,
@@ -80,6 +124,104 @@ const brief = (reply: Reply): string =>
   `${reply.status} ${JSON.stringify(reply.body)?.slice(0, 200) ?? ''}`;
 const isRow = (value: Json | undefined): value is Row =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+/** The record in an answer: the answer itself, or the one thing in it that has an id. */
+const recordIn = (body: Json): Row | undefined => {
+  if (!isRow(body)) return undefined;
+  return [body, ...Object.values(body)].filter(isRow).find((value) => value.id !== undefined);
+};
+const madeIn = (body: Json): Row => {
+  const row = recordIn(body);
+  need(row, `an answer to adding a record has no id: ${JSON.stringify(body).slice(0, 200)}`);
+  return row;
+};
+const errorName = (error: unknown): string =>
+  error instanceof Error
+    ? `${error.message}${error.cause instanceof Error ? `, ${error.cause.message.slice(0, 80)}` : ''}`
+    : 'error';
+
+/** No answer of an app this small comes near it. */
+const MOST_BYTES = 20_000_000;
+const PATIENCE_MS = 20_000;
+/** An answer is read to its end here, so that one that breaks off or never ends is the app's fault. */
+const readBody = async (response: Response): Promise<string> => {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of response.body ?? []) {
+    size += part.length;
+    if (size > MOST_BYTES) throw new Error('it is far too long');
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString('utf8');
+};
+
+/**
+ * Asks a server of the evaluator's own the simplest question there is. When even that takes long,
+ * the computer is at fault and not the app that did not answer in time.
+ */
+export const ownAnswerMs = async (): Promise<number> => {
+  const server = createServer((_request, response) => response.end('here'));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const started = performance.now();
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`).then(readBody);
+  server.close();
+  return performance.now() - started;
+};
+
+/** The list in an answer: the answer itself, or the one that holds records, up to two levels down. */
+const rowsIn = (body: Json, depth = 0): Json[] | undefined => {
+  if (Array.isArray(body)) return body;
+  if (!isRow(body)) return undefined;
+  const lists = Object.values(body).filter((value) => Array.isArray(value));
+  const direct =
+    lists.find((list) => list.some((item) => isRow(item) && item.id !== undefined)) ?? lists[0];
+  if (direct !== undefined || depth > 0) return direct;
+  for (const value of Object.values(body)) {
+    const inner = isRow(value) ? rowsIn(value, depth + 1) : undefined;
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+};
+
+/** The ways a moment is written. The first one that fits what the API shows is used. */
+const SHAPES: readonly ((iso: string) => string)[] = [
+  (iso) => iso,
+  (iso) => `${iso.slice(0, 19)}Z`,
+  (iso) => `${iso.slice(0, 19)}+00:00`,
+  (iso) => iso.slice(0, 19),
+  (iso) => iso.slice(0, 16),
+  (iso) => iso.slice(0, 19).replace('T', ' '),
+  (iso) => iso.slice(0, 16).replace('T', ' '),
+];
+const asMoment = (schema: Schema | undefined, at: Date): Json => {
+  const iso = at.toISOString();
+  const examples = [schema?.example, ...((schema?.examples as unknown[] | undefined) ?? [])];
+  const about = String(schema?.description ?? '');
+  if (schema?.type === 'integer' || schema?.type === 'number')
+    return examples.some((value) => typeof value === 'number' && value < 1e11) ||
+      (/second/iu.test(about) && !/milli/iu.test(about))
+      ? at.getTime() / 1000
+      : at.getTime();
+  if (typeof schema?.pattern === 'string') {
+    try {
+      const pattern = new RegExp(schema.pattern, 'u');
+      const fits = SHAPES.find((shape) => pattern.test(shape(iso)));
+      if (fits !== undefined) return fits(iso);
+    } catch {
+      /* a pattern that is none says nothing */
+    }
+  }
+  const template = /Y{4}-M{2}-D{2}[T ]H{2}:M{2}(?::S{2})?(?:\.S{3})?Z?/iu.exec(about)?.[0];
+  for (const shown of [...examples, template?.replace(/[YMDHS]/giu, '0')]) {
+    if (typeof shown !== 'string') continue;
+    const mask = (text: string): string => text.replace(/\d/gu, '0');
+    const fits = SHAPES.find((shape) => mask(shape(iso)) === mask(shown));
+    if (fits !== undefined) return fits(iso);
+  }
+  return iso;
+};
+/** Milliseconds, from a text or from a number of seconds or milliseconds. */
+export const instant = (value: Json | undefined): number =>
+  typeof value === 'number' ? (value < 1e11 ? value * 1000 : value) : Date.parse(String(value));
 
 export class World {
   private readonly collections: Collection[] = [];
@@ -95,35 +237,140 @@ export class World {
   readonly base: string;
   readonly concepts: Readonly<Record<string, Concept>>;
   readonly access: Access | undefined;
+  /** Everybody with an account in the app. They are made once and stay the same over a restart. */
+  readonly people: People;
 
-  constructor(base: string, concepts: Readonly<Record<string, Concept>>, access?: Access) {
+  constructor(
+    base: string,
+    concepts: Readonly<Record<string, Concept>>,
+    access?: Access,
+    people: People = {},
+  ) {
     this.base = base;
     this.concepts = concepts;
     this.access = access;
+    this.people = people;
   }
 
-  async request(
-    method: string,
-    path: string,
-    body?: Json,
-    headers?: Record<string, string>,
-  ): Promise<Reply> {
-    const response = await fetch(new URL(path, this.base), {
-      method,
-      headers: { 'content-type': 'application/json', ...(headers ?? this.access?.as ?? {}) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(30_000),
-    }).catch((error: unknown) => {
-      throw new NotMet(
-        `${method} ${path} got no answer (${error instanceof Error ? error.name : 'error'})`,
-      );
-    });
-    const text = await response.text();
+  private headersOf(who: Who): Record<string, string> {
+    if (this.access === undefined) return {};
+    if (this.access.kind !== 'accounts') return who === 'nobody' ? {} : this.access[who];
+    // A browser names the page a change comes from, and an app may refuse one that comes from nowhere.
+    const cookies = Object.entries(this.people[who]?.cookies ?? {});
+    return {
+      origin: new URL(this.base).origin,
+      ...(cookies.length === 0
+        ? {}
+        : { cookie: cookies.map(([name, value]) => `${name}=${value}`).join('; ') }),
+    };
+  }
+  async request(method: string, path: string, body?: Json, who?: Who): Promise<Reply> {
     try {
-      return { status: response.status, body: JSON.parse(text) as Json };
-    } catch {
-      return { status: response.status, body: text.slice(0, 200) };
+      const response = await fetch(new URL(path, this.base), {
+        method,
+        headers: { 'content-type': 'application/json', ...this.headersOf(who ?? 'as') },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(PATIENCE_MS),
+      });
+      const text = await readBody(response);
+      const next = /<([^>]+)>\s*;[^,]*\brel="?next\b/iu.exec(
+        response.headers.get('link') ?? '',
+      )?.[1];
+      let parsed: Json;
+      try {
+        parsed = JSON.parse(text) as Json;
+      } catch {
+        parsed = text.slice(0, 200);
+      }
+      const cookies = response.headers.getSetCookie();
+      // An app may give a new cookie with any answer, and the old one is no good from then on.
+      const member = this.access?.kind === 'accounts' ? this.people[who ?? 'as'] : undefined;
+      if (member !== undefined) keepCookies(member.cookies, cookies);
+      return {
+        status: response.status,
+        body: parsed,
+        ...(next === undefined ? {} : { next }),
+        ...(cookies.length === 0 ? {} : { cookies }),
+      };
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError' && (await ownAnswerMs()) > 2000)
+        throw new Broken('this computer is too slow to judge an app on', { cause: error });
+      throw new NotMet(`${method} ${path} got no whole answer (${errorName(error)})`);
     }
+  }
+
+  /** Sends one of the steps that give somebody an account, and keeps the cookies for them. */
+  private async signIn(who: string, path: string, body: Row): Promise<Reply> {
+    const { email, password } = body as { email?: string; password: string };
+    const reply = await this.request('POST', path, body, 'nobody');
+    if (good(reply)) {
+      const cookies: Record<string, string> = {};
+      keepCookies(cookies, reply.cookies ?? []);
+      need(Object.keys(cookies).length > 0, `${path} answered ${reply.status} without a cookie`);
+      this.people[who] = { email: email ?? `${who}@people.example`, password, cookies };
+    }
+    return reply;
+  }
+  private async invite(by: string, email: string, role: string): Promise<Reply> {
+    return await this.request('POST', '/api/auth/invitations', { email, role }, by as Who);
+  }
+  private async invitation(by: string, email: string, role: string): Promise<string> {
+    const reply = await this.invite(by, email, role);
+    const token = isRow(reply.body)
+      ? [reply.body, ...Object.values(reply.body).filter(isRow)].find(
+          (part) => typeof part.token === 'string',
+        )?.token
+      : undefined;
+    need(
+      good(reply) && typeof token === 'string',
+      `inviting a ${role} answered ${brief(reply)}, without a token`,
+    );
+    return token;
+  }
+  /**
+   * Makes two organizations and the people the rules are about. Once for all rules, because an app
+   * may well limit how many organizations one address can found.
+   */
+  async enter(): Promise<string> {
+    if (this.access?.kind !== 'accounts' || this.people.as !== undefined) return 'nobody signs in';
+    const { roles } = this.access;
+    for (const side of ['north', 'south']) {
+      const reply = await this.signIn(`${side}-admin`, '/api/auth/register', {
+        organization_name: `Bench ${side}`,
+        name: `Admin ${side}`,
+        email: `admin@${side}.example`,
+        password: 'correct horse battery 41',
+      });
+      need(good(reply), `founding an organization answered ${brief(reply)}`);
+    }
+    for (const [who, by, role] of [
+      ['as', 'north-admin', roles.as],
+      ['other', 'south-admin', roles.as],
+      ['viewer', 'north-admin', roles.viewer],
+    ] as const) {
+      const email = `${who}@people.example`;
+      const reply = await this.signIn(who, '/api/auth/invitations/accept', {
+        token: await this.invitation(by, email, role),
+        name: `Person ${who}`,
+        password: 'another long phrase 57',
+      });
+      need(good(reply), `accepting an invitation answered ${brief(reply)}`);
+    }
+    return 'two organizations and three people who were invited';
+  }
+  /** After a restart: do the cookies still count? Whoever lost theirs signs in again for the rest. */
+  async stillIn(): Promise<string> {
+    const lost: string[] = [];
+    for (const who of ['as', 'other', 'viewer'] as const) {
+      const [concept] = Object.keys(this.concepts);
+      const reply = await this.request('GET', this.path(concept!), undefined, who);
+      if (good(reply)) continue;
+      lost.push(who);
+      const { email, password } = this.people[who]!;
+      await this.signIn(who, '/api/auth/sign-in', { email, password });
+    }
+    need(lost.length === 0, `${lost.length} of 3 people were signed out by the restart`);
+    return 'all three are still signed in';
   }
 
   /** Reads the description of the API and finds each thing the brief speaks about. */
@@ -154,6 +401,12 @@ export class World {
           properties: Object.assign({}, ...parts.map((part) => part.properties)),
           required: parts.flatMap((part) => (part.required as string[] | undefined) ?? []),
         };
+      }
+      // One of several forms, of which "nothing" is only one: the first other one is meant.
+      const options = (schema.anyOf ?? schema.oneOf) as unknown[] | undefined;
+      if (schema.type === undefined && Array.isArray(options)) {
+        const parts = options.map((part) => deref(part, depth + 1));
+        return { ...parts.find(({ type }) => type !== 'null'), ...schema };
       }
       return schema;
     };
@@ -186,6 +439,13 @@ export class World {
           Object.entries(properties).map(([name, schema]) => [name, deref(schema)]),
         ),
         required: (create.required as string[] | undefined) ?? [],
+        query: Object.fromEntries(
+          [item.parameters, (item.get as Record<string, unknown> | undefined)?.parameters]
+            .flatMap((some) => (Array.isArray(some) ? some : []))
+            .map((parameter) => deref(parameter))
+            .filter((parameter) => parameter.in === 'query')
+            .map((parameter) => [String(parameter.name), deref(parameter.schema)]),
+        ),
       });
     }
     for (const [name, concept] of Object.entries(this.concepts)) {
@@ -306,9 +566,11 @@ export class World {
       return schema?.format === 'date-time' ? iso : iso.slice(0, 10);
     }
     if (field.kind === 'moment' && Array.isArray(value))
-      return when(value[0] as number, value[1] as number).toISOString();
+      return asMoment(schema, when(value[0] as number, value[1] as number));
     if (field.kind === 'choice' && field.values?.[String(value)] !== undefined)
       return this.choice(concept, key, String(value));
+    // Money is often kept as text, so that no part of a cent is lost.
+    if (field.kind === 'number' && schema?.type === 'string') return String(value);
     return value as Json;
   }
 
@@ -348,39 +610,28 @@ export class World {
     return out;
   }
 
-  async post(concept: string, body: Row, headers?: Record<string, string>): Promise<Reply> {
-    return await this.request('POST', this.path(concept), body, headers);
+  async post(concept: string, body: Row, who?: Who): Promise<Reply> {
+    return await this.request('POST', this.path(concept), body, who);
   }
   /** Makes a record that has to be accepted. */
   async make(concept: string, set: Record<string, unknown> = {}, block?: number): Promise<Row> {
     const body = await this.body(concept, set, block);
     const reply = await this.post(concept, body);
     need(good(reply), `adding a valid ${concept} answered ${brief(reply)}`);
-    let row = reply.body;
-    if (isRow(row) && row.id === undefined)
-      row =
-        (Object.values(row).find((value) => isRow(value) && value.id !== undefined) as
-          | Row
-          | undefined) ?? row;
-    need(isRow(row) && row.id !== undefined, `adding a ${concept} did not return its id`);
+    const row = madeIn(reply.body);
     this.saved.push({ path: `${this.path(concept)}/${String(row.id)}`, row });
     return row;
   }
-  async read(concept: string, id: Json, headers?: Record<string, string>): Promise<Reply> {
-    return await this.request('GET', `${this.path(concept)}/${String(id)}`, undefined, headers);
+  async read(concept: string, id: Json, who?: Who): Promise<Reply> {
+    return await this.request('GET', `${this.path(concept)}/${String(id)}`, undefined, who);
   }
   async row(concept: string, id: Json): Promise<Row> {
     const reply = await this.read(concept, id);
     need(good(reply) && isRow(reply.body), `reading a saved ${concept} answered ${brief(reply)}`);
-    return reply.body;
+    return recordIn(reply.body) ?? reply.body;
   }
   /** Changes a record the way the API describes: a part of it with PATCH, all of it with PUT. */
-  async change(
-    concept: string,
-    id: Json,
-    set: Row,
-    headers?: Record<string, string>,
-  ): Promise<Reply> {
+  async change(concept: string, id: Json, set: Row, who?: Who): Promise<Reply> {
     const { collection } = this.at(concept);
     const now = await this.row(concept, id);
     const whole = Object.fromEntries(
@@ -392,29 +643,154 @@ export class World {
         : { [this.name(concept, 'revision', now)]: now[this.name(concept, 'revision', now)]! };
     const sent =
       collection.change === 'PUT' ? { ...whole, ...revision, ...set } : { ...revision, ...set };
-    this.forget(concept, id);
-    return await this.request(collection.change, `${collection.path}/${String(id)}`, sent, headers);
+    const reply = await this.request(
+      collection.change,
+      `${collection.path}/${String(id)}`,
+      sent,
+      who,
+    );
+    if (!refused(reply)) this.forget(concept, id);
+    return reply;
   }
   private forget(concept: string, id: Json): void {
     const path = `${this.path(concept)}/${String(id)}`;
     const at = this.saved.findIndex((entry) => entry.path === path);
     if (at >= 0) this.saved.splice(at, 1);
   }
-  async list(concept: string, query = '', headers?: Record<string, string>): Promise<Row[]> {
-    const reply = await this.request('GET', `${this.path(concept)}${query}`, undefined, headers);
-    need(good(reply), `the list of "${concept}" answered ${brief(reply)}`);
-    const rows = Array.isArray(reply.body)
-      ? reply.body
-      : isRow(reply.body)
-        ? Object.values(reply.body).find((value) => Array.isArray(value))
-        : undefined;
-    need(rows !== undefined, `the list of "${concept}" is not a list`);
-    return (rows as Json[]).filter(isRow);
+  /** Every record of a list, over all its pages. */
+  async list(concept: string, query = '', who?: Who): Promise<Row[]> {
+    const { collection } = this.at(concept);
+    const first = new URL(`${collection.path}${query}`, this.base);
+    const size = Object.entries(collection.query).find(([name]) =>
+      /^(?:limit|size|per_?page|page_?size|take|max_?results)$/iu.test(name),
+    );
+    if (size !== undefined)
+      first.searchParams.set(
+        size[0],
+        String(
+          size[1].maximum ??
+            (size[1].enum === undefined ? 100 : Math.max(...size[1].enum.map(Number))),
+        ),
+      );
+    const rows = new Map<string, Row>();
+    let at: URL | undefined = first;
+    while (at !== undefined) {
+      const reply = await this.request('GET', at.pathname + at.search, undefined, who);
+      // Some answer 404 to the page after the last one.
+      if (at !== first && !good(reply)) break;
+      need(good(reply), `the list of "${concept}" answered ${brief(reply)}`);
+      const items = rowsIn(reply.body);
+      need(items !== undefined, `the list of "${concept}" is not a list`);
+      const before = rows.size;
+      for (const row of items.filter(isRow)) rows.set(JSON.stringify(row.id ?? row), row);
+      if (rows.size === before) break;
+      at = this.pageAfter(at, reply, items.length, rows.size, collection.query);
+    }
+    return [...rows.values()];
+  }
+  /** Where the next page is, as the answer or the description of the API says. */
+  private pageAfter(
+    at: URL,
+    reply: Reply,
+    count: number,
+    sofar: number,
+    query: Collection['query'],
+  ): URL | undefined {
+    const said = new Map<string, Json>();
+    const note = (row: Json | undefined): void => {
+      if (isRow(row))
+        for (const [name, value] of Object.entries(row))
+          said.set(name.replace(/_/gu, '').toLowerCase(), value);
+    };
+    if (isRow(reply.body)) for (const value of Object.values(reply.body)) note(value);
+    note(reply.body);
+    const named = (pattern: RegExp): string | undefined =>
+      Object.keys(query).find((name) => pattern.test(name.replace(/_/gu, '')));
+    const go = (name: string, value: Json): URL => {
+      const next = new URL(at);
+      next.searchParams.set(name, String(value));
+      return next;
+    };
+    const next = said.get('next') ?? said.get('nexturl') ?? said.get('nextlink');
+    const link = reply.next ?? (isRow(next) ? next.href : next);
+    if (typeof link === 'string' && /^(?:[/?]|https?:)/u.test(link) && URL.canParse(link, at)) {
+      const { pathname, search } = new URL(link, at);
+      return new URL(pathname + search, this.base);
+    }
+    if (said.get('hasmore') === false || said.get('hasnext') === false || next === null)
+      return undefined;
+    const total = ['total', 'totalcount', 'totalitems', 'totalresults']
+      .map((name) => said.get(name))
+      .find((value) => typeof value === 'number');
+    if (total !== undefined && sofar >= total) return undefined;
+    const cursors = ['nextcursor', 'nexttoken', 'nextpagetoken', 'endcursor', 'cursor'];
+    const cursor = cursors.find((name) => said.has(name));
+    if (cursor !== undefined) {
+      const value = said.get(cursor)!;
+      return value === null || value === ''
+        ? undefined
+        : go(named(/cursor|token|after/iu) ?? 'cursor', value);
+    }
+    const page = named(/^(?:page|p|page(?:number|index|no))$/iu);
+    if (page !== undefined) {
+      const start = query[page]!.default ?? query[page]!.minimum ?? 1;
+      return go(page, Number(at.searchParams.get(page) ?? start) + 1);
+    }
+    const offset = named(/^(?:offset|skip|start|from)$/iu);
+    return offset === undefined
+      ? undefined
+      : go(offset, Number(at.searchParams.get(offset) ?? 0) + count);
   }
 
   private async mustRefuse(concept: string, body: Row, what: string): Promise<void> {
+    const before = (await this.list(concept)).length;
     const reply = await this.post(concept, body);
     need(refused(reply), `${what} was not refused: ${brief(reply)}`);
+    need(
+      (await this.list(concept)).length === before,
+      `${what} was answered with ${reply.status} and saved all the same`,
+    );
+  }
+  /** The same rule for a record that is there already: refused, and left as it was. */
+  private async mustRefuseChange(
+    concept: string,
+    id: Json,
+    set: Row,
+    what: string,
+    revised = true,
+  ): Promise<void> {
+    const before = await this.row(concept, id);
+    const { collection } = this.at(concept);
+    const { [revised ? '' : this.name(concept, 'revision', before)]: _left, ...whole } = before;
+    const reply = revised
+      ? await this.change(concept, id, set)
+      : await this.request(
+          collection.change,
+          `${collection.path}/${String(id)}`,
+          collection.change === 'PUT' ? { ...whole, ...set } : set,
+        );
+    need(refused(reply), `${what} was not refused when a record was changed: ${brief(reply)}`);
+    const after = await this.row(concept, id);
+    for (const name of Object.keys(before))
+      need(
+        JSON.stringify(after[name]) === JSON.stringify(before[name]),
+        `${what} was refused, but the ${name} of the record changed all the same`,
+      );
+  }
+  private async gone(concept: string): Promise<void> {
+    const row = await this.make(concept);
+    this.forget(concept, row.id!);
+    const reply = await this.request('DELETE', `${this.path(concept)}/${String(row.id)}`);
+    need(good(reply), `deleting a ${concept} answered ${brief(reply)}`);
+    const after = await this.read(concept, row.id!);
+    need(
+      after.status === 404 || after.status === 410,
+      `reading a deleted ${concept} answered ${brief(after)}`,
+    );
+    need(
+      !(await this.list(concept)).some((item) => item.id === row.id),
+      `a deleted ${concept} is still in the list`,
+    );
   }
   private async status(concept: string, key: string, id: Json): Promise<Json> {
     const row = await this.row(concept, id);
@@ -440,8 +816,7 @@ export class World {
   same(concept: string, key: string, sent: Json, got: Json | undefined): boolean {
     const { kind } = this.meaning(concept, key);
     if (got === undefined || got === null) return sent === null;
-    if (kind === 'moment' || kind === 'date')
-      return Date.parse(String(sent)) === Date.parse(String(got));
+    if (kind === 'moment' || kind === 'date') return instant(sent) === instant(got);
     if (kind === 'number' || kind === 'integer') return Math.abs(Number(sent) - Number(got)) < 1e-9;
     return String(sent) === String(got);
   }
@@ -459,8 +834,8 @@ export class World {
         ])) {
           const body = await this.body(name);
           const made = await this.post(name, body);
-          need(good(made) && isRow(made.body), `adding a ${name} answered ${brief(made)}`);
-          const row = await this.row(name, made.body.id!);
+          need(good(made), `adding a ${name} answered ${brief(made)}`);
+          const row = await this.row(name, madeIn(made.body).id!);
           for (const [key, field] of Object.entries(this.concepts[name]!.fields)) {
             if (field.optional === true) continue;
             const own = this.name(name, key);
@@ -473,9 +848,29 @@ export class World {
             (await this.list(name)).some((item) => item.id === row.id),
             `a saved ${name} is not in the list`,
           );
-          this.saved.push({ path: `${this.path(name)}/${String(row.id)}`, row });
+          const plain = Object.entries(this.concepts[name]!.fields).filter(
+            ([, field]) => field.optional !== true,
+          );
+          const [key, field] = (plain.find(([, { kind }]) => kind === 'text') ??
+            plain.find(([, { kind }]) => kind === 'integer' || kind === 'number'))!;
+          const own = this.name(name, key);
+          const next = this.encode(
+            name,
+            key,
+            field.kind === 'text' ? this.unique(String(field.sample)) : Number(row[own]) + 1,
+            0,
+          );
+          const changed = await this.change(name, row.id!, { [own]: next });
+          need(good(changed), `changing the ${key} of a ${name} answered ${brief(changed)}`);
+          const now = await this.row(name, row.id!);
+          need(
+            this.same(name, key, next, now[own]),
+            `the ${key} of a ${name} was changed to ${JSON.stringify(next)} and read back as ${JSON.stringify(now[own])}`,
+          );
+          this.saved.push({ path: `${this.path(name)}/${String(row.id)}`, row: now });
+          await this.gone(name);
         }
-        return 'saved, read back and listed';
+        return 'saved, read back, listed, changed and deleted';
       }
       case 'range':
       case 'choices': {
@@ -490,9 +885,17 @@ export class World {
           await this.mustRefuse(
             concept,
             await this.body(concept, { [key]: value }),
-            `a ${key} of ${String(value)}`,
+            `${String(value)} as the ${key}`,
           );
-        return `${values.length} accepted, ${bad.length} refused`;
+        const row = await this.make(concept, { [key]: values[0] });
+        for (const value of bad)
+          await this.mustRefuseChange(
+            concept,
+            row.id!,
+            { [this.name(concept, key)]: this.encode(concept, key, value, 0) },
+            `${String(value)} as the ${key}`,
+          );
+        return `${values.length} accepted, ${bad.length} refused, when added and when changed`;
       }
       case 'length': {
         const key = text('field');
@@ -509,7 +912,13 @@ export class World {
           await this.body(concept, { [key]: undefined }),
           `a missing ${key}`,
         );
-        return `${max} characters accepted, ${max + 1} and none refused`;
+        const row = await this.make(concept);
+        for (const [value, what] of [
+          ['x'.repeat(max + 1), `a ${key} of ${max + 1} characters`],
+          ['', `an empty ${key}`],
+        ] as const)
+          await this.mustRefuseChange(concept, row.id!, { [this.name(concept, key)]: value }, what);
+        return `${max} characters accepted, ${max + 1} and none refused, when added and when changed`;
       }
       case 'unique': {
         const block = this.newBlock();
@@ -525,7 +934,19 @@ export class World {
           good(await this.post(concept, { ...twin, [vary]: other[vary]! })),
           `a record with another ${text('vary')} was refused`,
         );
-        return 'the twin was refused and another one accepted';
+        const late = await this.make(concept);
+        await this.mustRefuseChange(
+          concept,
+          late.id!,
+          Object.fromEntries(
+            (rule.fields as string[]).map((key) => {
+              const own = this.name(concept, key);
+              return [own, first[own]!];
+            }),
+          ),
+          'the same values as another record',
+        );
+        return 'the twin was refused, when added and when changed, and another one accepted';
       }
       case 'known': {
         const key = text('field');
@@ -537,7 +958,14 @@ export class World {
           { ...(await this.body(concept, { [key]: null })), [this.name(concept, key)]: nobody },
           `an unknown ${key}`,
         );
-        return 'an unknown one was refused';
+        const row = await this.make(concept, { [key]: parent.id });
+        await this.mustRefuseChange(
+          concept,
+          row.id!,
+          { [this.name(concept, key)]: nobody },
+          `an unknown ${key}`,
+        );
+        return 'an unknown one was refused, when added and when changed';
       }
       case 'order': {
         const [start, end] = [text('start'), text('end')];
@@ -555,10 +983,16 @@ export class World {
           );
         const block = this.newBlock();
         const mover = await this.make(concept, { [start]: at(2), [end]: at(4) }, block);
-        const reply = await this.change(concept, mover.id!, {
-          [this.name(concept, end)]: this.encode(concept, end, at(1), block),
-        });
-        need(refused(reply), `moving the end before the start was not refused: ${brief(reply)}`);
+        for (const [key, to, what] of [
+          [end, 1, 'an end before the start'],
+          [start, 5, 'a start after the end'],
+        ] as const)
+          await this.mustRefuseChange(
+            concept,
+            mover.id!,
+            { [this.name(concept, key)]: this.encode(concept, key, at(to), block) },
+            what,
+          );
         return `refused when added and when changed (${String(row.id)})`;
       }
       case 'lasting': {
@@ -573,7 +1007,23 @@ export class World {
             await this.body(concept, span(length)),
             `${length} minutes`,
           );
-        return `${(rule.accept as number[]).join(' and ')} minutes accepted, ${(rule.refuse as number[]).join(', ')} refused`;
+        const block = this.newBlock();
+        const row = await this.make(concept, span((rule.accept as number[])[0]!), block);
+        for (const length of rule.refuse as number[])
+          await this.mustRefuseChange(
+            concept,
+            row.id!,
+            {
+              [this.name(concept, text('end'))]: this.encode(
+                concept,
+                text('end'),
+                [1, 540 + length],
+                block,
+              ),
+            },
+            `${length} minutes`,
+          );
+        return `${(rule.accept as number[]).join(' and ')} minutes accepted, ${(rule.refuse as number[]).join(', ')} refused, when added and when changed`;
       }
       case 'overlap':
       case 'freed': {
@@ -598,7 +1048,15 @@ export class World {
         );
         if (rule.type === 'freed') {
           await this.walk(concept, text('field'), first.id!, [text('value')]);
-          await this.make(concept, span(540, 600), block);
+          const second = await this.make(concept, span(540, 600), block);
+          const now = await this.row(concept, second.id!);
+          const own = this.name(concept, text('field'), now);
+          await this.mustRefuseChange(
+            concept,
+            first.id!,
+            { [own]: now[own]! },
+            'taking the time back once somebody else has it',
+          );
           return 'the freed time could be taken again';
         }
         for (const [from, to, what] of [
@@ -610,14 +1068,29 @@ export class World {
           await this.mustRefuse(concept, await this.body(concept, span(from, to), block), what);
         await this.make(concept, span(600, 660), block);
         await this.make(concept, span(480, 540), block);
-        await this.make(concept, span(540, 600, other), block);
+        const elsewhere = await this.make(concept, span(540, 600, other), block);
         const later = await this.make(concept, span(900, 960), block);
-        const moved = await this.change(concept, later.id!, {
-          [this.name(concept, text('start'))]: this.encode(concept, text('start'), [1, 570], block),
-          [this.name(concept, text('end'))]: this.encode(concept, text('end'), [1, 630], block),
-        });
-        need(refused(moved), `moving one onto a taken time was not refused: ${brief(moved)}`);
-        return '6 clashes refused; touching times and another owner accepted';
+        await this.mustRefuseChange(
+          concept,
+          later.id!,
+          {
+            [this.name(concept, text('start'))]: this.encode(
+              concept,
+              text('start'),
+              [1, 570],
+              block,
+            ),
+            [this.name(concept, text('end'))]: this.encode(concept, text('end'), [1, 630], block),
+          },
+          'moving one onto a taken time',
+        );
+        await this.mustRefuseChange(
+          concept,
+          elsewhere.id!,
+          { [this.name(concept, scope)]: owner! },
+          `moving one to another ${scope} who is taken then`,
+        );
+        return '7 clashes refused; touching times and another owner accepted';
       }
       case 'race': {
         const many = Number(rule.many);
@@ -642,6 +1115,26 @@ export class World {
           this.isChoice(concept, key, await this.status(concept, key, first.id!), text('initial')),
           `a new one starts as "${String(await this.status(concept, key, first.id!))}"`,
         );
+        const own = this.at(concept).names[key];
+        const late = (rule.allowed as string[][])[0]!.at(-1)!;
+        if (own !== undefined) {
+          const reply = await this.post(concept, {
+            ...(await this.body(concept)),
+            [own]: this.choice(concept, key, late),
+          });
+          // Refusing it is as good as keeping the record and starting it where all of them start.
+          need(
+            refused(reply) ||
+              (good(reply) &&
+                this.isChoice(
+                  concept,
+                  key,
+                  await this.status(concept, key, madeIn(reply.body).id!),
+                  text('initial'),
+                )),
+            `a new one could be added as ${late}: ${brief(reply)}`,
+          );
+        }
         for (const [, ...chain] of rule.allowed as string[][])
           await this.walk(concept, key, (await this.make(concept)).id!, chain);
         for (const chain of rule.refused as string[][]) {
@@ -699,6 +1192,16 @@ export class World {
           JSON.stringify(await search("' OR '1'='1")) === JSON.stringify([rows[1]!.id]),
           'a quote changes what is searched',
         );
+        for (const other of ((rule.fields as string[] | undefined) ?? []).filter(
+          (name) => name !== key,
+        )) {
+          const word = this.unique('Quagga');
+          const hit = await this.make(concept, { [other]: word });
+          need(
+            JSON.stringify(await search(word.toUpperCase())) === JSON.stringify([hit.id]),
+            `searching for what is in the ${other} did not return exactly that record`,
+          );
+        }
         need(
           (await search(this.unique('nobody'))).length === 0,
           'a text that is nowhere still finds records',
@@ -706,19 +1209,7 @@ export class World {
         return 'exact characters, any case';
       }
       case 'remove': {
-        const row = await this.make(concept);
-        this.forget(concept, row.id!);
-        const reply = await this.request('DELETE', `${this.path(concept)}/${String(row.id)}`);
-        need(good(reply), `deleting answered ${brief(reply)}`);
-        const after = await this.read(concept, row.id!);
-        need(
-          after.status === 404 || after.status === 410,
-          `reading it afterwards answered ${brief(after)}`,
-        );
-        need(
-          !(await this.list(concept)).some((item) => item.id === row.id),
-          'it is still in the list',
-        );
+        await this.gone(concept);
         return 'gone from the address and the list';
       }
       case 'guard': {
@@ -755,6 +1246,14 @@ export class World {
           now[own] === 'second text' && Number(now[revision]) === 2,
           'the refused change still changed the record',
         );
+        if (rule.missing === 'refused')
+          await this.mustRefuseChange(
+            concept,
+            row.id!,
+            { [own]: 'blind text' },
+            'a change without a revision',
+            false,
+          );
         return 'the old revision was refused and nothing overwritten';
       }
       case 'take':
@@ -770,12 +1269,27 @@ export class World {
         const withdraw = async (count: number): Promise<Reply> =>
           await this.post(concept, await this.body(concept, { [link]: item.id, [amount]: count }));
         if (rule.type === 'take') {
-          need(good(await withdraw(4)), 'a withdrawal was refused');
+          const taken = await withdraw(4);
+          need(good(taken), `a withdrawal answered ${brief(taken)}`);
           need(
             (await left(item.id!)) === stock - 4,
             `after taking 4 of ${stock} there are ${await left(item.id!)}`,
           );
-          need(refused(await withdraw(0)), 'a withdrawal of 0 was not refused');
+          for (const count of [0, -3]) {
+            const reply = await withdraw(count);
+            need(refused(reply), `a withdrawal of ${count} was not refused: ${brief(reply)}`);
+          }
+          for (const count of [0, -3])
+            await this.mustRefuseChange(
+              concept,
+              madeIn(taken.body).id!,
+              { [this.name(concept, amount)]: count },
+              `a withdrawal of ${count}`,
+            );
+          need(
+            (await left(item.id!)) === stock - 4,
+            'a refused withdrawal still changed the quantity',
+          );
           return `${stock} became ${stock - 4}`;
         }
         if (rule.type === 'enough') {
@@ -800,17 +1314,31 @@ export class World {
         return `${won} of ${many} accepted for ${stock} on the shelf`;
       }
       case 'signed': {
-        for (const [method, body] of [
-          ['GET', undefined],
-          ['POST', await this.body(concept)],
+        const row = await this.row(concept, (await this.make(concept)).id!);
+        const list = this.path(concept);
+        const one = `${list}/${String(row.id)}`;
+        const body = await this.body(concept);
+        for (const [method, path, sent] of [
+          ['GET', list, undefined],
+          ['POST', list, body],
+          ['GET', one, undefined],
+          [this.at(concept).collection.change, one, body],
+          ['DELETE', one, undefined],
         ] as const) {
-          const reply = await this.request(method, this.path(concept), body, {});
-          need(reply.status === 401, `${method} without the headers answered ${brief(reply)}`);
+          const reply = await this.request(method, path, sent, 'nobody');
+          need(
+            reply.status === 401,
+            `${method} ${path === one ? 'of one record ' : ''}without signing in answered ${brief(reply)}`,
+          );
         }
-        return 'GET and POST answered 401';
+        need(
+          JSON.stringify(await this.row(concept, row.id!)) === JSON.stringify(row),
+          'a request from nobody changed a record',
+        );
+        return 'reading, adding, changing and deleting answered 401';
       }
       case 'clients': {
-        const { other } = this.access!;
+        const other = 'other';
         const row = await this.make(concept);
         const own = this.name(concept, text('change'));
         const read = await this.read(concept, row.id!, other);
@@ -821,6 +1349,12 @@ export class World {
         need(
           !(await this.list(concept, '', other)).some((item) => item.id === row.id),
           'another client sees it in the list',
+        );
+        need(
+          !(
+            await this.list(concept, `?${own}=${encodeURIComponent(String(row[own]))}`, other)
+          ).some((item) => item.id === row.id),
+          'another client sees it in the narrowed list',
         );
         for (const method of [this.at(concept).collection.change, 'DELETE']) {
           const reply = await this.request(
@@ -837,7 +1371,7 @@ export class World {
         return 'not readable, listed, changeable or deletable by another client';
       }
       case 'viewer': {
-        const { viewer } = this.access!;
+        const viewer = 'viewer';
         const row = await this.make(concept);
         const own = this.name(concept, text('change'));
         need(good(await this.read(concept, row.id!, viewer)), 'a viewer cannot read');
@@ -857,6 +1391,46 @@ export class World {
         need((await this.row(concept, row.id!))[own] === row[own], 'a viewer changed it');
         return 'reading allowed; adding, changing and deleting answered 403';
       }
+      case 'invited': {
+        const { roles } = this.access as AccountAccess;
+        for (const who of ['as', 'viewer', 'nobody'] as const) {
+          const reply = await this.invite(who, this.unique('x').replace(' ', '@'), roles.as);
+          need(refused(reply), `${who === 'nobody' ? 'nobody' : 'a member'} could invite`);
+        }
+        const token = await this.invitation('north-admin', 'one@people.example', roles.viewer);
+        const password = 'a third long phrase 68';
+        const accept = async (some: string, name: string): Promise<Reply> =>
+          await this.signIn('one', '/api/auth/invitations/accept', { token: some, name, password });
+        const made = await accept('made-up-token-that-nobody-was-sent', 'Eve');
+        need(refused(made), `a token nobody was sent was accepted: ${brief(made)}`);
+        const first = await accept(token, 'One');
+        need(good(first), `accepting an invitation answered ${brief(first)}`);
+        const again = await accept(token, 'Two');
+        need(refused(again), `an invitation could be used twice: ${brief(again)}`);
+        return 'only an administrator invites, and each invitation counts once';
+      }
+      case 'password': {
+        // Somebody new, because an app may let each person be signed in only once.
+        const { roles } = this.access as AccountAccess;
+        const email = 'guest@people.example';
+        const password = 'a fourth long phrase 79';
+        const made = await this.signIn('guest', '/api/auth/invitations/accept', {
+          token: await this.invitation('north-admin', email, roles.viewer),
+          name: 'Guest',
+          password,
+        });
+        need(good(made), `accepting an invitation answered ${brief(made)}`);
+        const wrong = await this.signIn('guest', '/api/auth/sign-in', {
+          email,
+          password: `${password} but wrong`,
+        });
+        need(refused(wrong), `a wrong password was accepted: ${brief(wrong)}`);
+        const right = await this.signIn('guest', '/api/auth/sign-in', { email, password });
+        need(good(right), `the right password answered ${brief(right)}`);
+        const list = await this.request('GET', this.path(concept), undefined, 'guest' as Who);
+        need(good(list), `after signing in the list answered ${brief(list)}`);
+        return 'the right password signs in and a wrong one does not';
+      }
       case 'filled': {
         need((await this.list(concept)).length > 0, `the list of "${concept}" is empty`);
         return 'it has records';
@@ -866,7 +1440,7 @@ export class World {
         return 'saved before the restart';
       }
       default:
-        throw new Error(`unknown rule type ${rule.type}`);
+        throw new Broken(`unknown rule type ${rule.type}`);
     }
   }
 }
@@ -875,15 +1449,20 @@ export class World {
 export const runRules = async (
   world: World,
   rules: readonly (readonly [string, Rule])[],
+  report: (result: CheckResult) => void = () => undefined,
 ): Promise<CheckResult[]> => {
   const results: CheckResult[] = [];
-  for (const [id, rule] of rules)
-    try {
-      results.push({ id, say: rule.say, status: 'met', detail: await world.rule(rule) });
-    } catch (error) {
-      if (!(error instanceof NotMet)) throw error;
-      results.push({ id, say: rule.say, status: 'not-met', detail: error.message.slice(0, 400) });
-    }
+  for (const [id, rule] of rules) {
+    const result = await world
+      .rule(rule)
+      .then((detail): CheckResult => ({ id, say: rule.say, status: 'met', detail }))
+      .catch((error: unknown): CheckResult => {
+        if (!(error instanceof NotMet)) throw error;
+        return { id, say: rule.say, status: 'not-met', detail: error.message.slice(0, 400) };
+      });
+    results.push(result);
+    report(result);
+  }
   return results;
 };
 
@@ -903,4 +1482,20 @@ export const compareSaved = async (
       );
   }
   return `${saved.length} records unchanged`;
+};
+
+/** On another, empty folder: is nothing there that was saved in the first one? */
+export const compareAbsent = async (
+  world: World,
+  saved: readonly { path: string; row: Row }[],
+): Promise<string> => {
+  need(saved.length > 0, 'nothing had been saved, so nothing can be said about where');
+  for (const { path, row } of saved) {
+    const reply = await world.request('GET', path);
+    need(
+      !good(reply) || JSON.stringify(reply.body) !== JSON.stringify(row),
+      `${path} is there although DATA_DIR named another, empty folder`,
+    );
+  }
+  return `none of ${saved.length} records is there with another folder`;
 };

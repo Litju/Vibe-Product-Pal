@@ -24,7 +24,11 @@ it('outlives an app that breaks off its answer and a browser that is gone', asyn
       await new Promise<void>((resolve) => {
         const request = get(
           { host: '127.0.0.1', port: gate.port, path: `${origin}/` },
-          (answer) => void answer.on('error', () => resolve()).on('close', resolve).resume(),
+          (answer) =>
+            void answer
+              .on('error', () => resolve())
+              .on('close', resolve)
+              .resume(),
         );
         request.on('error', () => resolve());
       });

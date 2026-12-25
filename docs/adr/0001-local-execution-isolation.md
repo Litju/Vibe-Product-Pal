@@ -59,7 +59,8 @@ lifecycle script runs with egress.
 An internal network is created with `gateway_mode_ipv4=isolated`. Docker otherwise gives its
 bridge an address on the computer, and through it an app could reach services that listen
 there. The self-check joins such a network and fails when anything answers at that address.
-Docker 28 introduced the setting; an older Docker is refused with that reason.
+Docker 28 introduced the setting. The version is read first and an older Docker is refused by
+name, because some ignore the setting, and a firewall can make the self-check miss that.
 
 ### Preview
 
@@ -84,7 +85,8 @@ removes the data volume explicitly.
 A sandbox is removed only by the backend that made it. Setting the computer up again
 therefore keeps a working container backend, and when a container takes over from the
 unisolated runner, that runner's sessions end first, prepared changes included. `destroy`
-gives up a start still under way, and keeps the session when Docker did not remove everything.
+ends the app first, takes the containers of a step under way away, a check included, and keeps
+the session when Docker did not remove everything.
 
 When the desktop app quits, it asks its server to end every session, for at most 15 seconds.
 Deleting a project ends its sessions first; when that fails, the project stays.
@@ -94,8 +96,11 @@ that handle created. A task that times out is removed by its own container name.
 When a server starts, and again before the first sandbox, `reapAbandonedResources` removes
 labelled resources whose owner is gone. The owner listens on a local name that the system takes
 back when it ends (a named pipe on Windows, an abstract socket on Linux), so a process number
-that another program has now fools nobody. An owner on another system, such as inside WSL, is
-left alone. It never touches a resource without the label. Resources of older versions have only
+that another program has now fools nobody. Such a name can be asked for only where it was made,
+so a label says where that is: system, machine, start of the machine and network namespace. An
+owner anywhere else counts as alive, for example another dev container on the same Docker or
+another computer that uses it. The one exception is this machine before it was last started. It
+never touches a resource without the label. Resources of older versions have only
 a pid, and are kept while any process has it.
 
 ### Unisolated local runner
@@ -115,8 +120,10 @@ a timeout kills the whole tree; the preview answers on `127.0.0.1` only, its
 application network is internal, and restart keeps data while reset clears it;
 the install gate allows only the registry; after destroy nothing labelled remains.
 
-Not yet run with real Docker: `timeout` in every container, the isolated gateway mode and its
-self-check. They are covered with a fake engine only.
+Also run with real Docker 29.10 on Linux: the isolated gateway mode and its self-check, and what
+is left of an app when its program closes in the middle of a check, or is killed: its containers
+end by themselves and the next program removes the rest
+(`sandbox-lifetime.integration.test.ts`). Not run: Docker Desktop on Windows and macOS.
 
 ## Limits (stated plainly)
 
@@ -132,6 +139,9 @@ self-check. They are covered with a fake engine only.
   filesystem is never mounted, but host-side Docker Desktop itself is trusted.
 - **Probe is a self-check, not a proof.** It measures uid, read-only root and
   egress from a fresh container. It does not measure every capability or syscall.
+- **A dev container that was made again** has another network namespace, so what its earlier one
+  left stays until the computer restarts, or for good when it has no machine id. The containers
+  have ended by then; networks and volumes remain.
 - **On macOS** the owner's name is a file in the temporary directory. When that file is cleaned
   away, only the pid is left to go by, and a reused one keeps the leftovers.
 - **`data/` is excluded from the diff by policy** at the top level, matching the

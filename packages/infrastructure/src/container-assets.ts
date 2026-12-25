@@ -21,7 +21,8 @@ export const SANDBOX_OWNER_LABEL = 'com.vibeproductpal.owner';
 export const SANDBOX_OWNER_VALUE = 'vpp-sandbox';
 export const SANDBOX_INSTANCE_LABEL = 'com.vibeproductpal.instance';
 export const SANDBOX_OWNER_PID_LABEL = 'com.vibeproductpal.ownerpid';
-/** The system the owner runs on, when it holds a lock that ends with it. See owner-lock.ts. */
+/** Where the owner runs, and whether it holds a name that ends with it. See owner-lock.ts. */
+export const SANDBOX_OWNER_HOST_LABEL = 'com.vibeproductpal.ownerhost';
 export const SANDBOX_OWNER_LOCK_LABEL = 'com.vibeproductpal.ownerlock';
 export const SANDBOX_HANDLE_LABEL = 'com.vibeproductpal.handle';
 export const SANDBOX_ROLE_LABEL = 'com.vibeproductpal.role';

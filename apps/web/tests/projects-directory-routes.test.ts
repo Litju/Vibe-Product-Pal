@@ -182,7 +182,8 @@ describe('projects directory routes', () => {
         params(projectId),
       );
       expect(deleted.status).toBe(200);
-      expect(order).toEqual(['stopped', 'ended true']);
+      // Once more afterwards, for a sandbox that was opened in between.
+      expect(order).toEqual(['stopped', 'ended true', 'stopped', 'ended true']);
       expect((await entries()).map((entry) => entry.projectId)).not.toContain(projectId);
     });
   });

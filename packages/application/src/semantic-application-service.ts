@@ -50,7 +50,7 @@ import {
   readinessForAgent,
   type DiscoveryRequest,
 } from './discovery-requests';
-import { personWordsFrom, saidAnywhere, stands, wordsBehind } from './person-words';
+import { personWordsFrom, replaces, saidAnywhere, wordsBehind } from './person-words';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -933,21 +933,21 @@ export class SemanticApplicationService {
         // What they are answering now must be about the change, or be a yes to it.
         const theirs =
           person.current !== undefined &&
-          stands(
+          replaces(
             person,
             { quote: '', messageId: person.current.id, message: person.current.text },
+            before,
             next,
-            [before],
           );
         return suggested.has(candidate.id) || !theirs ? [candidate.id] : [];
       });
       if (overwritten.length > 0)
         return candidateFailure(
           'AUTHORITY_REJECTED',
-          `The person already confirmed ${overwritten.join(', ')}. Ask them before replacing it, or keep its words.`,
+          `The person already confirmed ${overwritten.join(', ')}. Keep its words, or ask them, for one line at a time: Shall I change "<the old text>" to "<the new text>"?`,
         );
       /**
-       * A line is the person's when they agreed to it, or wrote most of what it says. Sending an
+       * A line is the person's when they agreed to it, or wrote all of what it says. Sending an
        * unconfirmed proposal again does not confirm it.
        */
       const standsBehind = (

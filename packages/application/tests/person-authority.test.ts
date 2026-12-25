@@ -68,16 +68,12 @@ describe('whose words a new item is', () => {
   });
 
   it.each([
-    [
-      'No online payments please. We take cash at the desk.',
-      'No online payments',
-      'No online payments',
-    ],
-    ['No online payments please. We take cash at the desk.', 'Take cash at the desk', 'take cash'],
+    ['No online payments please.', 'No online payments', 'No online payments'],
+    ['We take cash at the desk. Members borrow for free.', 'Take cash at the desk', 'take cash'],
     ['A member can have at most two loans', 'A member can have at most 2 loans', 'two loans'],
-    ['No, borrowers pay a deposit', 'Borrowers pay a deposit', 'borrowers pay a deposit'],
-    ['We take cash but not cards', 'Take cash', 'We take cash'],
-    ['The limit is 1,000 euros', 'A limit of 1000 euros', 'The limit is 1,000 euros'],
+    ['Yes, borrowers pay a deposit', 'Borrowers pay a deposit', 'borrowers pay a deposit'],
+    ['We take cash but not cards', 'Take cash but not cards', 'We take cash'],
+    ['The limit is 1,000 euros', 'The limit is 1000 euros', 'The limit is 1,000 euros'],
   ])('"%s" says "%s"', (message, text, said) => {
     expect(authorityOf(act(talk([message]), requirement(text, { said })))).toBe('user');
   });
@@ -96,7 +92,10 @@ describe('whose words a new item is', () => {
   });
 
   it('takes a plain yes for what was shown, and for no other number', () => {
-    const person = talk(['Great, thanks'], 'Members keep a tool for 7 days.');
+    const person = talk(
+      ['Great, thanks'],
+      'Shall I put this in the plan: "Members keep a tool for 7 days"?',
+    );
     expect(authorityOf(act(person, requirement('Members keep a tool for 7 days')))).toBe('user');
     expect(authorityOf(act(person, requirement('Members keep a tool for 60 days')))).toBe(
       'product-pal',
@@ -105,7 +104,7 @@ describe('whose words a new item is', () => {
 
   it('leaves out what the model added to their words, and says so', () => {
     const { discovery, notes } = act(
-      talk(['We must have email reminders before loans are due']),
+      talk(['We must have email reminders before loans are due.']),
       requirement('Email reminders before loans are due', {
         said: 'We must have email reminders',
         scope: 'out',
@@ -124,12 +123,9 @@ describe('whose words a new item is', () => {
 });
 
 describe('what the person asked for', () => {
-  const first = 'We must have email reminders before loans are due';
+  const first = 'We must have email reminders';
   const owned = planOf(
-    act(
-      talk([first]),
-      requirement('Email reminders before loans are due', { said: first, priority: 'must' }),
-    ),
+    act(talk([first]), requirement('Email reminders', { said: first, priority: 'must' })),
   );
   const change = (message: string, revision: object, answered?: string) =>
     act(
@@ -153,9 +149,8 @@ describe('what the person asked for', () => {
 
   it.each([
     ['Drop the email reminders', { scope: 'out' }],
-    ["We don't need email reminders", { action: 'remove' }],
-    ['The email reminders are not part of it', { scope: 'out' }],
-    ['No email reminders after all', { action: 'remove' }],
+    ['Please remove the email reminders', { action: 'remove' }],
+    ['The email reminders are not needed', { scope: 'out' }],
     ['Email reminders can come later', { scope: 'later' }],
     ['The email reminders are only nice to have', { priority: 'could' }],
   ])('is changed by "%s", and the plan says that it was', (message, revision) => {
@@ -170,11 +165,51 @@ describe('what the person asked for', () => {
   });
 
   it('is changed by a yes to exactly that proposal', () => {
-    const revision = { scope: 'later' };
+    const question = (revision: object): string =>
+      /your only question: (.+\?) When/u.exec(change('Hello', revision).refused!)![1]!;
+    for (const revision of [
+      { scope: 'later' },
+      { scope: 'out' },
+      { priority: 'could' },
+      { action: 'remove' },
+      { text: 'Email reminders or letters, 2 days before' },
+    ]) {
+      // The refusal names the question. A yes to it has to work, or people are asked for ever.
+      expect(change("Yes, that's right", revision, question(revision)).refused).toBeUndefined();
+      expect(change('Hm', revision, question(revision)).refused).toBeDefined();
+      expect(change('Yes', revision, 'Shall the email reminders be blue?').refused).toBeDefined();
+    }
+    const other = question({ scope: 'later' });
+    expect(change('Yes', { action: 'remove' }, other).refused).toBeDefined();
+  });
+
+  it.each([
+    ['Members can see notes', 'We need the notes', 'Members can not see notes'],
+    ['Only admins can delete loans', 'Admins really have loans', 'Admins can delete loans'],
+    ['Guests pay members a deposit', 'A deposit, yes', 'Members pay guests a deposit'],
+    ['Members pay 5 euros', 'Members pay, yes', 'Members pay 10 euros'],
+    ['Members can see notes', 'Lending is free', 'Lending is free'],
+  ])('"%s" is not turned round by "%s"', (text, message, next) => {
+    const before = planOf(act(talk([text]), requirement(text, { said: text })));
     expect(
-      change('Yes', revision, 'Shall the email reminders come later?').discovery,
-    ).toBeDefined();
-    expect(change('Yes', revision, 'Shall the email reminders be blue?').refused).toBeDefined();
+      act(
+        talk([text, message]),
+        { change: [{ id: 'req-001', action: 'revise', said: message, text: next }] },
+        before,
+      ).refused,
+    ).toMatch(/req-001/u);
+  });
+
+  it('is changed by a new sentence of theirs about the same thing', () => {
+    const next = 'Members keep tools for 14 days';
+    const text = 'Members keep tools for 7 days';
+    const before = planOf(act(talk([text]), requirement(text, { said: text })));
+    const after = act(
+      talk([text, next]),
+      { change: [{ id: 'req-001', action: 'revise', said: next, text: next }] },
+      before,
+    );
+    expect(planOf(after).items[0]!.content.text).toBe(next);
   });
 
   it('is not confirmed or answered with something they denied', () => {

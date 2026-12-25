@@ -1,12 +1,12 @@
 import type { ProductPalPersistenceV1 } from '@vibeproductpal/contracts';
 import {
-  agreedText,
+  askedIn,
   asksFor,
   inCommon,
   isYes,
+  sameText,
   saysAll,
-  tokensOf,
-  type Spoken,
+  type Ask,
   type Weakening,
 } from './said';
 
@@ -14,7 +14,7 @@ import {
  * Checks what Product Pal says the person said against what the person really wrote.
  *
  * The model marks its own homework otherwise. Something is the person's when they said it in
- * these words, or gave a plain yes to a message that did. See said.ts for how strict that is. All
+ * these words, or gave a plain yes to the question that shows them. See said.ts for how strict. All
  * the rest stays Product Pal's proposal until they agree to it.
  */
 export interface PersonWords {
@@ -79,27 +79,29 @@ export interface FoundQuote {
   readonly message: string;
 }
 
-/** What stands on record already, or was asked: words of it need no new proof. */
-type Known = NonNullable<Spoken['known']>;
-
 /** Whether the message with this id says the text, and nothing they wrote later takes it back. */
-const saidInMessage = (person: PersonWords, id: string, text: string, known: Known = []) => {
+const saidInMessage = (person: PersonWords, id: string, text: string): boolean => {
   const texts = person.messages.map((message) => message.text);
   const at = person.messages.findIndex((message) => message.id === id);
   return (
     at >= 0 &&
-    saysAll(
-      { about: texts[at]!, before: texts.slice(0, at), after: texts.slice(at + 1), known },
-      text,
-    )
+    saysAll({ about: texts[at]!, before: texts.slice(0, at), after: texts.slice(at + 1) }, text)
   );
 };
-const saysYes = ({ current, answered }: PersonWords): boolean =>
-  current !== undefined && answered !== undefined && isYes(current.text, answered);
-/** A plain yes to a message that had this text, word for word. */
-const saidYesTo = (person: PersonWords, text: string, known: Known = []): boolean =>
-  saysYes(person) &&
-  saysAll({ about: agreedText(person.answered ?? ''), known, asked: true }, text);
+/** A plain yes to the one question that Product Pal asked, about exactly these texts. */
+const saidYesTo = (
+  { current, answered }: PersonWords,
+  ask: Ask,
+  texts: readonly string[],
+): boolean => {
+  if (current === undefined || answered === undefined) return false;
+  const asked = askedIn(answered);
+  if (asked === null || asked.ask !== ask || !isYes(current.text, ask)) return false;
+  return ask === 'change' || ask === 'settle'
+    ? texts.length === asked.texts.length &&
+        texts.every((text, index) => sameText(text, asked.texts[index]!))
+    : texts.every((text) => asked.texts.some((entry) => sameText(entry, text)));
+};
 
 /** The person's words behind a new text, or null when they never said it. */
 export const wordsBehind = (
@@ -118,13 +120,14 @@ export const wordsBehind = (
   if (said !== undefined && message !== undefined)
     return { quote: said.trim(), messageId: message.id, message: message.text };
   const { current } = person;
-  return current !== undefined && saidYesTo(person, text)
+  return current !== undefined && saidYesTo(person, 'keep', [text])
     ? { quote: current.text.trim().slice(0, 200), messageId: current.id, message: current.text }
     : null;
 };
 /** Whether the person said this in any message, without a quote that names one. */
 export const saidAnywhere = (person: PersonWords, text: string): boolean =>
-  saidYesTo(person, text) || person.messages.some(({ id }) => saidInMessage(person, id, text));
+  saidYesTo(person, 'keep', [text]) ||
+  person.messages.some(({ id }) => saidInMessage(person, id, text));
 
 /**
  * The person's words that change something already on record. They must come after it was
@@ -151,23 +154,43 @@ export const wordsSince = (
     : { quote: said.trim(), messageId: message.id, message: message.text };
 };
 
-/** Whether the words found say this text, or are the yes to a message that had it. */
-export const stands = (
+/** Whether the words found say this text, or are the yes to the question that showed it. */
+export const stands = (person: PersonWords, found: FoundQuote, text: string): boolean =>
+  saidInMessage(person, found.messageId, text) ||
+  (found.messageId === person.current?.id && saidYesTo(person, 'keep', [text]));
+
+/**
+ * Whether the person put the new text in the place of the old one: they agreed to that change, or
+ * wrote the new text and it is plainly about the same thing.
+ */
+export const replaces = (
   person: PersonWords,
   found: FoundQuote,
-  text: string,
-  known: Known = [],
+  before: string,
+  next: string,
 ): boolean =>
-  saidInMessage(person, found.messageId, text, known) ||
-  (found.messageId === person.current?.id && saidYesTo(person, text, known));
+  (found.messageId === person.current?.id && saidYesTo(person, 'change', [before, next])) ||
+  (saidInMessage(person, found.messageId, next) &&
+    inCommon(before, next) * 2 >= Math.min(inCommon(before, before), inCommon(next, next)) &&
+    inCommon(before, next) > 0);
+
+/** Whether the person answered this question with this text. */
+export const settles = (
+  person: PersonWords,
+  found: FoundQuote,
+  question: string,
+  answer: string,
+): boolean =>
+  saidInMessage(person, found.messageId, answer) ||
+  (found.messageId === person.current?.id && saidYesTo(person, 'settle', [question, answer]));
 
 /** Whether their words are about this item, for a change that takes nothing away from it. */
-export const speaksOf = ({ quote, message }: FoundQuote, item: string): boolean =>
-  sharesWords(message, item) && (sharesWords(quote, item) || tokensOf(quote).length >= 3);
+export const speaksOf = ({ message }: FoundQuote, item: string): boolean =>
+  sharesWords(message, item);
 
 /**
  * Whether the person asked for something of theirs to go, to wait or to matter less. Speaking of
- * it is not enough. The words must say so about it, or be a yes to a message that said so.
+ * it is not enough: the words name it in full, or are a yes to the question that did.
  */
 export const asksTo = (
   person: PersonWords,
@@ -176,6 +199,4 @@ export const asksTo = (
   how: Weakening,
 ): boolean =>
   asksFor(found.message, item, how) ||
-  (found.messageId === person.current?.id &&
-    saysYes(person) &&
-    asksFor(agreedText(person.answered ?? ''), item, how, true));
+  (found.messageId === person.current?.id && saidYesTo(person, how, [item]));

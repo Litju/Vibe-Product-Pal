@@ -345,11 +345,9 @@ try {
         return tell(
           'Yes, that is right. Please write all of that into the plan and mark it confirmed.',
         );
-      if (turn === 3)
-        return tell('That is the plan I want. Lock it in and move on to the structure.');
-      return tell(
-        'Is anything still missing from the plan? If not, save it and go on to the structure.',
-      );
+      // Product Pal shows the exact lines and asks. Only a plain yes makes them the person's.
+      if (turn % 2 === 1) return tell('Yes, that is right. Move on to the structure.');
+      return tell('What do you still need me to confirm? Show me the exact lines and ask me once.');
     },
   );
   await stage(

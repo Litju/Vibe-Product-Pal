@@ -93,26 +93,26 @@ export const publicFamilies = (): Family[] =>
   }));
 
 const APP_TERMS = [
-  'Hand over one folder that is a complete repository for Node 24, with a `package.json`. If it uses packages, they come from the public npm registry and there is a lockfile for npm or pnpm.',
-  'The script `start` serves the app at the address in `HOST` and `PORT` and keeps its data in the folder named by `DATA_DIR`. If there is a script `build`, it is run first. Install scripts are not run, and nothing may need the internet once the packages are there.',
-  'The folder holds no installed packages, no passwords or keys, and no links to files outside it.',
-  'The server describes its API as an OpenAPI 3 document at `/api/openapi.json`. Each kind of record has one address: `GET` lists them and `POST` adds one. That address followed by `/{id}` reads one with `GET`, changes it with `PATCH` or `PUT`, and removes it with `DELETE`. A saved record comes back with its `id`.',
-  'You choose the names, as long as they say what this text calls the thing. A field with fixed choices lists them as an `enum`. A list can be narrowed with `?field=value`.',
-  'A request that breaks a rule is answered with a 4xx status and changes nothing.',
+  'Hand over one folder that is a complete repository for Node 24, with a `package.json`. If it uses packages, they come from the public npm registry and there is a lockfile for npm, or for pnpm in version 9.',
+  'The script `start` serves the app at the address in `HOST` and `PORT` and keeps its data in the folder named by `DATA_DIR`. If there is a script `build`, it is run first. Install scripts are not run, and nothing may need the internet once the packages are there. The app has two processors and 1.5 GB of memory, each script has ten minutes, and the app answers within two minutes of its start.',
+  'The folder holds no installed packages, no passwords or keys, and no symbolic links.',
+  'The server describes its API as an OpenAPI 3 document at `/api/openapi.json`. Each kind of record has one address: `GET` lists them and `POST` adds one. That address followed by `/{id}` reads one with `GET`, changes it with `PATCH` or `PUT`, and removes it with `DELETE`. A saved record comes back with its `id`. When a list comes in pages, the document names the query parameter for the page, the offset or the cursor, or the answer holds a link to the next page.',
+  'You choose the names, as long as they say what this text calls the thing. A field with fixed choices lists them as an `enum`. A list can be narrowed with `?field=value`. Each thing this text names is one field, in the unit used here, and a date with its time is one field too. A time that is not written as `date-time` in full has a `pattern` or an `example` that shows how.',
+  'The rules hold when a record is added and when it is changed. A request that breaks one is answered with a 4xx status and changes nothing.',
 ];
 const PAGE_LINES = [
-  'The first page of the app has a link to every list. Fields are ordinary form controls.',
+  'The first page of the app has a link to every list. What is needed to add a record is in one form, with an ordinary labelled form control for each thing; a date with its time may have two.',
   ...Object.values(PAGE_TERMS),
 ];
 const TEST_LINE =
-  "The script `test` runs the repository's own tests and ends without an error when they pass.";
+  "The script `test` runs the repository's own tests and ends without an error when they pass. It prints how many passed, the way Node's own test runner, Vitest, Jest, Mocha, AVA, Jasmine, Playwright, tap, tape or uvu does.";
 export const DEMANDS: Record<Demand, string> = {
   readme: 'A `README.md` says how to start it and how to run its tests.',
-  seed: 'A script `seed` fills an empty app with example data, so that every list has at least one record.',
+  seed: 'A script `seed`, run while the app is stopped, fills an empty app with example data, so that every list has at least one record.',
   requirements: 'The repository contains the agreed requirements word for word in a Markdown file.',
   env: 'A file `.env.example` names the setting without its value.',
   migrate:
-    'A script `migrate` prepares the data folder, and it can be run again at any time without harm.',
+    'A script `migrate`, run while the app is stopped, prepares the data folder, and it can be run again at any time without harm.',
   'no-packages': 'Its `package.json` names no packages.',
 };
 const bullets = (lines: readonly string[]): string => lines.map((line) => `- ${line}`).join('\n');
@@ -155,12 +155,16 @@ const pick = (
     return [id, rule] as const;
   });
 const appTask = (family: Family, suite: Suite, part: AppPart): AppTask => {
-  const rules = pick(family.rules, part.rules, part.override);
+  // Whoever adds a page to a server may not break the server on the way.
+  const from = suite === 'frontend' && part.rules === undefined ? family.tasks.backend : part;
+  const rules = pick(family.rules, from.rules, from.override);
+  const screens =
+    part.screens ?? (suite === 'delivery' && family.screens.add !== undefined ? ['add'] : []);
   return {
     concepts: family.concepts,
     ...(family.access === undefined ? {} : { access: family.access }),
     rules,
-    screens: pick(family.screens, part.screens),
+    screens: pick(family.screens, screens),
     change: pick(family.screens, part.change),
     demands: part.demands ?? [],
     ownTests: suite === 'delivery' || suite === 'full',
@@ -168,10 +172,11 @@ const appTask = (family: Family, suite: Suite, part: AppPart): AppTask => {
   };
 };
 const saysOf = (entries: readonly Entry[]): string[] => entries.map(([, rule]) => rule.say);
-const appBrief = (part: AppPart, app: AppTask): string => {
+const appBrief = (suite: Suite, part: AppPart, app: AppTask): string => {
+  const given = suite === 'frontend';
   const whole = [
     ...(app.access === undefined ? [] : [app.access.say]),
-    ...saysOf(app.rules),
+    ...(given ? [] : saysOf(app.rules)),
     ...saysOf(app.screens),
   ];
   const handover = [
@@ -182,6 +187,11 @@ const appBrief = (part: AppPart, app: AppTask): string => {
   return `${[
     part.intro ?? part.opening!,
     `## What it does\n\n${bullets(whole)}`,
+    ...(given
+      ? [
+          `## What the server does already\n\nIt still does all of this when you hand it over.\n\n${bullets(saysOf(app.rules))}`,
+        ]
+      : []),
     `## What to hand over\n\n${bullets(handover)}`,
     ...(app.screens.length > 0 ? [`## The page\n\n${bullets(PAGE_LINES)}`] : []),
   ].join('\n\n')}\n`;
@@ -202,7 +212,8 @@ const starterOf = (family: Family, suite: Suite, app?: AppTask): Record<string, 
     return idea.before === undefined
       ? {}
       : { 'plan.md': `# ${family.product}\n\nStatus: approved\n\n${bullets(idea.before)}\n` };
-  if (suite === 'frontend') return referenceApp(family, { page: false });
+  if (suite === 'frontend')
+    return referenceApp(family, { page: false, override: family.tasks.backend.override ?? {} });
   if (suite !== 'delivery' || app === undefined) return {};
   const files = referenceApp(family, { page: true });
   if (app.demands.includes('requirements'))
@@ -232,7 +243,7 @@ const suiteTask = (family: Family, suite: Suite): Task => {
   const app = appTask(family, suite, part as AppPart);
   return {
     ...base,
-    brief: appBrief(part as AppPart, app),
+    brief: appBrief(suite, part as AppPart, app),
     ...(app.change.length === 0
       ? {}
       : { later: `One more thing, now that I have seen it. ${saysOf(app.change).join(' ')}\n` }),
