@@ -53,11 +53,18 @@ export const isTight = (entity: SystemEntity): boolean =>
         field.defaultValue !== undefined ||
         entity.invariants.some((it) => it.kind === 'transitions' && it.field === field.name)),
   ) ||
-  entity.invariants.some(
-    (rule) =>
-      rule.kind === 'unique-together' &&
-      !entity.fields.some((field) => rule.fields.includes(field.name) && varies(field)),
-  );
+  entity.invariants.some((rule) => {
+    if (rule.kind === 'unique-together')
+      return !entity.fields.some((field) => rule.fields.includes(field.name) && varies(field));
+    // Only so many ranges fit side by side between narrow limits.
+    return (
+      rule.kind === 'no-overlap' &&
+      [rule.start, rule.end].some((name) => {
+        const range = valueBounds(entity).get(name);
+        return range !== undefined && range.high - range.low < 60;
+      })
+    );
+  });
 
 /** Whether numbered values, and the tests written for them, suit the entity. */
 const isPlain = (entity: SystemEntity, model: SystemDataModel): boolean => {

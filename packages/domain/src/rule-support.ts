@@ -124,8 +124,7 @@ export const valueBounds = (
         low: Math.max(min ?? -2147483648, -2147483648),
         high: Math.min(max ?? 2147483647, 2147483647),
       });
-    else if (type === 'number')
-      bounds.set(name, { step: 0, low: min ?? -1e15, high: max ?? 1e15 });
+    else if (type === 'number') bounds.set(name, { step: 0, low: min ?? -1e15, high: max ?? 1e15 });
   const pairs = orderedPairs(entity);
   for (let pass = 0; pass < pairs.length; pass += 1)
     for (const { left, right } of pairs) {

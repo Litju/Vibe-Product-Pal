@@ -434,6 +434,7 @@ const noOverlap = (entity: SystemEntity, rule: Rule<'no-overlap'>): string[] => 
   if (way === null)
     return [
       '// No row can be in a state that takes its range, so two may have the same one.',
+      ...ranges,
       `const first = await makeRow(ctx, ${name}, {}, ${range});`,
       ...pins('first', 'same', [start, end, ...scope]),
       ...(alone
@@ -441,11 +442,11 @@ const noOverlap = (entity: SystemEntity, rule: Rule<'no-overlap'>): string[] => 
             `expect((await submit(ctx, ${name}, await buildBody(ctx, ${name}, same))).status).toBe(201);`,
           ]
         : [`expect((await readBack(ctx, ${name}, first.id)).status).toBe(200);`]),
-      ...ranges,
     ];
   if (way.length > 0)
     return [
       '// A new row does not take its range yet. The second one is stopped when it would.',
+      ...ranges,
       `const first = await makeRow(ctx, ${name}, {}, ${range});`,
       ...pins('first', 'same', [start, end, ...scope]),
       `await advance(ctx, ${name}, first, ${lit(ignore!.field)}, ${lit(way)});`,
@@ -456,7 +457,6 @@ const noOverlap = (entity: SystemEntity, rule: Rule<'no-overlap'>): string[] => 
       `  const reply = await call(ctx, 'PATCH', ${one(entity, 'near.id')}, await stateChange(ctx, ${name}, near, ${lit(ignore!.field)}, ${lit(way.at(-1))}));`,
       ...refused('reply', 409, 'CONFLICT').map((line) => '  ' + line),
       '}',
-      ...ranges,
     ];
   const freeing = ignore === undefined ? null : wayFromStart(entity, ignore.field, ignore.values);
   const freed = freeing?.at(-1);
@@ -467,6 +467,7 @@ const noOverlap = (entity: SystemEntity, rule: Rule<'no-overlap'>): string[] => 
       it.when.values.includes(freed ?? ''),
   );
   return [
+    ...ranges,
     `const first = await makeRow(ctx, ${name}, {}, ${range});`,
     ...pins('first', 'same', [start, end, ...scope, ...stateOf(ignore)]),
     `const reply = await submit(ctx, ${name}, await buildBody(ctx, ${name}, same));`,
@@ -485,7 +486,6 @@ const noOverlap = (entity: SystemEntity, rule: Rule<'no-overlap'>): string[] => 
           '}',
         ]
       : []),
-    ...ranges,
     ...(freeing === null || !can(entity, 'update') || !alone
       ? []
       : [
