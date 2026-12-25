@@ -1,11 +1,21 @@
 import type { ProductPalPersistenceV1 } from '@vibeproductpal/contracts';
+import {
+  agreedText,
+  asksFor,
+  inCommon,
+  isYes,
+  saysAll,
+  tokensOf,
+  type Spoken,
+  type Weakening,
+} from './said';
 
 /**
  * Checks what Product Pal says the person said against what the person really wrote.
  *
- * The model marks its own homework otherwise. The rules are plain word matching, so they can
- * miss a paraphrase; then the item is kept as Product Pal's proposal, which is the safe way to
- * be wrong. They never turn a proposal into the person's words.
+ * The model marks its own homework otherwise. Something is the person's when they said it in
+ * these words, or gave a plain yes to a message that did. See said.ts for how strict that is. All
+ * the rest stays Product Pal's proposal until they agree to it.
  */
 export interface PersonWords {
   /** The person's messages, oldest first. */
@@ -15,36 +25,16 @@ export interface PersonWords {
   /** What Product Pal said just before that message, so "yes" has something to mean. */
   readonly answered?: string;
 }
+export type { Weakening };
 
-const words = (text: string): readonly string[] =>
-  text
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
-
-const COMMON = new Set(
+export const normalizedText = (text: string): string =>
   (
-    'about also been being could does each every from have into just like made make more most ' +
-    'must need only other over should some such than that them then there they this user users ' +
-    'very want wants what when where which while will with without would your ' +
-    'algo cada como con cual cuando debe desde donde ellos esta este esto hace hasta mas muy ' +
-    'nada para pero poder porque puede quien quiero sobre solo tiene tienen todo todos una unos'
-  ).split(' '),
-);
-/** Words worth comparing, cut short so that "loan" and "loans" meet. */
-const stems = (text: string): ReadonlySet<string> =>
-  new Set(
-    words(text).flatMap((word) => {
-      // Scripts without spaces: compare pairs of characters.
-      if (/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]/u.test(word))
-        return [...word].slice(1).map((char, index) => [...word][index]! + char);
-      if (/^\d+$/u.test(word)) return [word];
-      return word.length < 4 || COMMON.has(word) ? [] : [word.slice(0, 4)];
-    }),
-  );
-
-export const normalizedText = (text: string): string => words(text).join(' ');
+    text
+      .normalize('NFKD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  ).join(' ');
 
 const contains = (message: string, quote: string): boolean => {
   const said = ` ${normalizedText(message)} `;
@@ -56,55 +46,7 @@ const contains = (message: string, quote: string): boolean => {
 };
 
 /** Whether two texts talk about the same thing at all. */
-export const sharesWords = (left: string, right: string): boolean => {
-  const other = stems(right);
-  return [...stems(left)].some((stem) => other.has(stem));
-};
-
-/** Whether most of what the text says is in the source. */
-export const covers = (source: string, text: string): boolean => {
-  const wanted = [...stems(text)];
-  const has = stems(source);
-  return wanted.length > 0 && wanted.filter((stem) => has.has(stem)).length >= wanted.length * 0.6;
-};
-
-/** Whether a message is about the difference between two versions, not only about their subject. */
-export const speaksOfChange = (message: string, before: string, after: string): boolean => {
-  const [was, is, said] = [stems(before), stems(after), stems(message)];
-  const added = [...is].filter((stem) => !was.has(stem));
-  const dropped = [...was].filter((stem) => !is.has(stem));
-  return (added.length > 0 ? added : dropped).some((stem) => said.has(stem));
-};
-
-const AGREEMENT = new Set(
-  (
-    'yes yeah yep yup ok okay right correct exactly agreed agree sure good great perfect fine ' +
-    'confirm confirmed approve approved happy si vale claro correcto exacto exactamente ' +
-    'perfecto bien confirmo confirmado acuerdo adelante dale genial'
-  ).split(' '),
-);
-/** Any of these makes an answer more than a plain yes, whatever else it says. */
-const REFUSAL = new Set(
-  (
-    'no nope not nah never none neither nor don doesn didn isn aren wasn won wouldn shouldn can ' +
-    'cannot couldn disagree disagreed wrong incorrect instead rather except unless but however ' +
-    'nunca tampoco incorrecto incorrecta mal pero sino excepto salvo'
-  )
-    .split(' ')
-    .filter((word) => word !== 'can'),
-);
-/**
- * A plain yes, and nothing that takes part of it back. "Yes, but not the deposit" is not one: it
- * may agree to something, but nobody can tell to what, so it confirms nothing by itself.
- */
-export const agrees = (text: string): boolean => {
-  const all = words(text);
-  return (
-    !doesNotKnow(text) &&
-    !all.some((word) => REFUSAL.has(word)) &&
-    all.slice(0, 8).some((word) => AGREEMENT.has(word))
-  );
-};
+export const sharesWords = (left: string, right: string): boolean => inCommon(left, right) > 0;
 
 export const doesNotKnow = (text: string): boolean =>
   /\b(?:(?:do not|don t|dont) (?:really |actually )?know|no idea|not (?:really |quite )?sure|no (?:lo )?se|ni idea|no estoy segur[oa])\b/u.test(
@@ -137,32 +79,52 @@ export interface FoundQuote {
   readonly message: string;
 }
 
+/** What stands on record already, or was asked: words of it need no new proof. */
+type Known = NonNullable<Spoken['known']>;
+
+/** Whether the message with this id says the text, and nothing they wrote later takes it back. */
+const saidInMessage = (person: PersonWords, id: string, text: string, known: Known = []) => {
+  const texts = person.messages.map((message) => message.text);
+  const at = person.messages.findIndex((message) => message.id === id);
+  return (
+    at >= 0 &&
+    saysAll(
+      { about: texts[at]!, before: texts.slice(0, at), after: texts.slice(at + 1), known },
+      text,
+    )
+  );
+};
+const saysYes = ({ current, answered }: PersonWords): boolean =>
+  current !== undefined && answered !== undefined && isYes(current.text, answered);
+/** A plain yes to a message that had this text, word for word. */
+const saidYesTo = (person: PersonWords, text: string, known: Known = []): boolean =>
+  saysYes(person) &&
+  saysAll({ about: agreedText(person.answered ?? ''), known, asked: true }, text);
+
 /** The person's words behind a new text, or null when they never said it. */
 export const wordsBehind = (
   person: PersonWords,
   text: string,
   said: string | undefined,
 ): FoundQuote | null => {
-  if (said !== undefined && sharesWords(said, text)) {
-    const message = [...person.messages]
-      .reverse()
-      .find((candidate) => contains(candidate.text, said) && covers(candidate.text, text));
-    if (message !== undefined)
-      return { quote: said.trim(), messageId: message.id, message: message.text };
-  }
-  const { current, answered } = person;
-  // They answered "yes" to a message that already said this.
-  return current !== undefined &&
-    answered !== undefined &&
-    agrees(current.text) &&
-    covers(answered, text)
-    ? {
-        quote: current.text.trim().slice(0, 200),
-        messageId: current.id,
-        message: current.text,
-      }
+  const message =
+    said === undefined
+      ? undefined
+      : [...person.messages]
+          .reverse()
+          .find(
+            ({ id, text: written }) => contains(written, said) && saidInMessage(person, id, text),
+          );
+  if (said !== undefined && message !== undefined)
+    return { quote: said.trim(), messageId: message.id, message: message.text };
+  const { current } = person;
+  return current !== undefined && saidYesTo(person, text)
+    ? { quote: current.text.trim().slice(0, 200), messageId: current.id, message: current.text }
     : null;
 };
+/** Whether the person said this in any message, without a quote that names one. */
+export const saidAnywhere = (person: PersonWords, text: string): boolean =>
+  saidYesTo(person, text) || person.messages.some(({ id }) => saidInMessage(person, id, text));
 
 /**
  * The person's words that change something already on record. They must come after it was
@@ -189,13 +151,31 @@ export const wordsSince = (
     : { quote: said.trim(), messageId: message.id, message: message.text };
 };
 
-/**
- * Whether the person agreed to exactly this: a plain yes now, to a message from Product Pal that
- * already said it. A yes to something else, or to nothing in particular, is not agreement to it.
- */
-export const agreedTo = (person: PersonWords, quote: string, text: string): boolean =>
-  agrees(person.current?.text ?? '') && agrees(quote) && covers(person.answered ?? '', text);
+/** Whether the words found say this text, or are the yes to a message that had it. */
+export const stands = (
+  person: PersonWords,
+  found: FoundQuote,
+  text: string,
+  known: Known = [],
+): boolean =>
+  saidInMessage(person, found.messageId, text, known) ||
+  (found.messageId === person.current?.id && saidYesTo(person, text, known));
 
-/** Whether their words are about this item, for a change that says nothing new, such as removing it. */
+/** Whether their words are about this item, for a change that takes nothing away from it. */
 export const speaksOf = ({ quote, message }: FoundQuote, item: string): boolean =>
-  sharesWords(message, item) && (sharesWords(quote, item) || words(quote).length >= 3);
+  sharesWords(message, item) && (sharesWords(quote, item) || tokensOf(quote).length >= 3);
+
+/**
+ * Whether the person asked for something of theirs to go, to wait or to matter less. Speaking of
+ * it is not enough. The words must say so about it, or be a yes to a message that said so.
+ */
+export const asksTo = (
+  person: PersonWords,
+  found: FoundQuote,
+  item: string,
+  how: Weakening,
+): boolean =>
+  asksFor(found.message, item, how) ||
+  (found.messageId === person.current?.id &&
+    saysYes(person) &&
+    asksFor(agreedText(person.answered ?? ''), item, how, true));

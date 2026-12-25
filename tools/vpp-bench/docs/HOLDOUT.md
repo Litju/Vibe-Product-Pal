@@ -17,6 +17,21 @@ opaque ids and one hash.
 `bench seal <folder>` makes a new manifest and a new public hash. It refuses a folder inside the
 repository.
 
+## The judge of plans has changed since the pack was sealed
+
+The pack has to be validated again by whoever keeps it, before any result on it counts:
+
+- A fact can now carry the forms the judge accepts (`right`, `about`, `fine`, `words`), and wordings for
+  controls (`accept`, `refuse`). All of these are optional, and a pack without them still loads.
+- Without them the judge only looks for the words in `need`, as before. On the public tasks, with
+  their forms taken away, that let through about a quarter of the wrong wordings and refused about a
+  quarter of the right ones. So the protected Idea tasks need forms, written by somebody who may see them.
+- Every plan is now also checked for numbers and names nobody said, for one line `Status:`, and for
+  taking back what it says. The briefs changed with that, so the fingerprints did too.
+- QA tasks can carry corrections that are not quite right (`halfFixes`). In the public tasks two "right"
+  versions broke a rule of their own; the protected ones should be looked at for the same.
+- Then run `qualify` with the pack present and seal it again.
+
 ## What this is worth today
 
 **The custody is weak, and no result on these tasks may be called blind.**

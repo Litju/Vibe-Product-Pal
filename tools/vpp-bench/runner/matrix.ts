@@ -104,12 +104,15 @@ export const runMatrix = async (
   images: Record<string, string>,
   {
     only = () => true,
+    shard = () => true,
     atOnce = 8,
     report = () => undefined,
     journal,
     resume = false,
   }: {
     only?: (task: Task, control: Control) => boolean;
+    /** Which of the controls are this run's part. Neighbours differ in cost, so they are dealt out. */
+    shard?: (index: number) => boolean;
     atOnce?: number;
     /** Each row is written here as soon as it is known. */
     journal?: string;
@@ -118,11 +121,13 @@ export const runMatrix = async (
     report?: (row: MatrixRow, done: number, total: number) => void;
   } = {},
 ): Promise<Matrix> => {
-  const jobs = corpus.tasks.flatMap((task) =>
-    controlsOf(task, corpus.familyOf(task.id))
-      .filter((control) => only(task, control))
-      .map((control) => ({ task, control })),
-  );
+  const jobs = corpus.tasks
+    .flatMap((task) =>
+      controlsOf(task, corpus.familyOf(task.id))
+        .filter((control) => only(task, control))
+        .map((control) => ({ task, control })),
+    )
+    .filter((_, index) => shard(index));
   const rows: MatrixRow[] = new Array<MatrixRow>(jobs.length);
   const evaluator = evaluatorVersion();
   const known = resume && journal !== undefined ? earlier(journal) : new Map<string, MatrixRow>();
@@ -162,6 +167,40 @@ export const runMatrix = async (
     images,
     tasks: Object.fromEntries(corpus.tasks.map((task) => [task.id, fingerprint(task)])),
     rows,
+  };
+};
+
+/** One of several equal parts of the work, such as "3/8". Together they are all of it, once. */
+export const inShard = (shard: string | undefined): ((index: number) => boolean) => {
+  if (shard === undefined) return () => true;
+  const [part, parts] = (/^(\d+)\/(\d+)$/u.exec(shard) ?? []).slice(1).map(Number);
+  if (part === undefined || parts === undefined || part < 1 || part > parts)
+    throw new Error('--shard takes a part and the number of parts, such as 3/8');
+  return (index) => index % parts === part - 1;
+};
+/** Puts the parts of one run together. They must come from the same judge, images and tasks. */
+export const mergeMatrices = (parts: readonly Matrix[]): Matrix => {
+  const [first] = parts;
+  if (first === undefined) throw new Error('there is no part to put together');
+  const about = ({ evaluator, images, tasks }: Matrix): string =>
+    stable([evaluator, images, tasks]);
+  if (parts.some((part) => about(part) !== about(first)))
+    throw new Error('the parts come from different judges, images or tasks');
+  const rows = parts.flatMap((part) => part.rows);
+  const seen = new Set<string>();
+  for (const { task, control } of rows) {
+    const name = `${task} ${control}`;
+    if (seen.has(name)) throw new Error(`"${name}" is in more than one part`);
+    seen.add(name);
+  }
+  const order = Object.keys(first.tasks);
+  return {
+    ...first,
+    rows: rows.sort(
+      (left, right) =>
+        order.indexOf(left.task) - order.indexOf(right.task) ||
+        (left.control < right.control ? -1 : 1),
+    ),
   };
 };
 

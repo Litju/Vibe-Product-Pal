@@ -1,5 +1,6 @@
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
+import { pipeline } from 'node:stream';
 
 /**
  * A proxy on this computer that leads to one origin only. A browser that must use it, also
@@ -30,10 +31,12 @@ export const openOriginGate = async (
       { method: incoming.method ?? 'GET', headers },
       (answer) => {
         outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
-        answer.pipe(outgoing);
+        // An answer the app breaks off is broken off here too, or the browser would wait for it.
+        pipeline(answer, outgoing, () => undefined);
       },
     );
-    forwarded.once('error', () => outgoing.destroy());
+    forwarded.on('error', () => outgoing.destroy());
+    incoming.on('error', () => forwarded.destroy());
     outgoing.once('close', () => forwarded.destroy());
     incoming.pipe(forwarded);
   });

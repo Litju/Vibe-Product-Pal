@@ -104,12 +104,13 @@ const RunningAppNotice = ({ product }: { readonly product: ProductArenaSession }
     return () => clearInterval(timer);
   }, [product]);
   const stopping = appPreview.status === 'stopping';
-  if (appPreview.status !== 'running' && !stopping) return null;
+  const unknown = appPreview.status === 'unknown';
+  if (appPreview.status !== 'running' && !stopping && !unknown) return null;
   return (
     <div className="alert canvas-alert" role="status">
       <TriangleAlert aria-hidden="true" />
       <div>
-        <strong>Your app is still running</strong>
+        <strong>{unknown ? 'Your app may still be running' : 'Your app is still running'}</strong>
         <span>
           {appPreview.error ??
             'It was started in Preview and uses this project’s sandbox. Exporting does not need it.'}

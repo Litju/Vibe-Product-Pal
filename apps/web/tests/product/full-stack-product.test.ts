@@ -42,13 +42,14 @@ const setup = (record: WebWorkspaceRecord = fullStackRecord()) => {
   let current = record;
   const controller = new WebWorkspaceController('project-test');
   vi.spyOn(controller, 'get').mockImplementation(() => current);
-  vi.spyOn(controller, 'loadArena').mockResolvedValue(undefined);
+  const loadArena = vi.spyOn(controller, 'loadArena').mockResolvedValue(undefined);
   const mutateResult = vi.spyOn(controller, 'mutateResult');
   const queryResult = vi.spyOn(controller, 'queryResult');
   const session = new WebArenaSessionFacade<ProductSessionSnapshot>('Product', controller);
   return {
     session,
     mutateResult,
+    loadArena,
     queryResult,
     setRecord: (next: WebWorkspaceRecord) => {
       current = next;
@@ -290,19 +291,23 @@ describe('running app preview', () => {
   it('stops calling an app running once the server says it ended, and names the source change', async () => {
     const { session, queryResult, setRecord } = await runningApp();
     setRecord(fullStackRecord({ fingerprint: 'source-2' }));
-    queryResult.mockResolvedValue(ok({ status: 'idle', previewState: 'stopped' }));
+    queryResult.mockResolvedValue(ok({ status: 'stopped' }));
     await session.checkAppPreview();
+    // It asks about the app only. Inspecting the runtime would open a sandbox to answer.
+    expect(queryResult).toHaveBeenLastCalledWith('Product', '/commands/prototype', {
+      action: 'preview',
+      previewAction: 'status',
+    });
     expect(session.getSnapshot().appPreview).toMatchObject({ status: 'ended', url: null });
     expect(session.getSnapshot().appPreview.error).toMatch(/source changed/i);
   });
 
-  it('catches up and asks again when the page itself was behind', async () => {
-    const { session, queryResult, setRecord } = await runningApp();
-    queryResult.mockImplementationOnce(async () => {
-      setRecord(fullStackRecord({ fingerprint: 'source-2' }));
-      return { ok: false, body: { success: false, error: { code: 'STALE_REVISION' } } };
-    });
-    queryResult.mockResolvedValueOnce(ok({ status: 'idle', previewState: 'stopped' }));
+  it('catches up before it names the reason when the page itself was behind', async () => {
+    const { session, queryResult, loadArena, setRecord } = await runningApp();
+    loadArena.mockImplementationOnce(async () =>
+      setRecord(fullStackRecord({ fingerprint: 'source-2' })),
+    );
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped' }));
     await session.checkAppPreview();
     expect(session.getSnapshot().appPreview.status).toBe('ended');
     expect(session.getSnapshot().appPreview.error).toMatch(/source changed/i);
@@ -310,7 +315,7 @@ describe('running app preview', () => {
 
   it('tells a crash from a stop', async () => {
     const { session, queryResult } = await runningApp();
-    queryResult.mockResolvedValue(ok({ status: 'idle', previewState: 'crashed', exitCode: 1 }));
+    queryResult.mockResolvedValue(ok({ status: 'stopped', crashed: true }));
     await session.checkAppPreview();
     expect(session.getSnapshot().appPreview.error).toMatch(/because of an error/);
   });
@@ -323,6 +328,10 @@ describe('running app preview', () => {
     await session.checkAppPreview();
     queryResult.mockRejectedValueOnce(new Error('offline'));
     await session.checkAppPreview();
+    queryResult.mockResolvedValue(ok({ status: 'unknown', reason: 'It does not answer.' }));
+    await session.checkAppPreview();
+    await session.findRunningApp();
+    expect(session.getSnapshot().appPreview.url).toBe('http://127.0.0.1:4321/');
     expect(session.getSnapshot().appPreview.status).toBe('running');
   });
 
@@ -352,6 +361,38 @@ describe('running app preview', () => {
     queryResult.mockResolvedValueOnce(ok({ status: 'stopped' }));
     await session.findRunningApp();
     expect(session.getSnapshot().appPreview).toMatchObject({ status: 'ended', url: null });
+  });
+
+  it('can stop an app nobody can say anything about', async () => {
+    const { session, queryResult } = setup();
+    queryResult.mockResolvedValueOnce(ok({ status: 'unknown', reason: 'It does not answer.' }));
+    await session.findRunningApp();
+    expect(session.getSnapshot().appPreview).toMatchObject({
+      status: 'unknown',
+      url: null,
+      error: 'It does not answer.',
+    });
+    queryResult.mockResolvedValueOnce(refused('It did not stop.'));
+    expect(session.startAppPreview('stop').ok).toBe(true);
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('unknown'));
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped', stopped: 1 }));
+    expect(session.startAppPreview('stop').ok).toBe(true);
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('idle'));
+  });
+
+  it('shows an app whose start finished although it was stopped meanwhile', async () => {
+    const { session, mutateResult, queryResult } = setup();
+    let finishStart: (value: unknown) => void = () => undefined;
+    mutateResult.mockImplementationOnce(
+      () => new Promise((resolve) => (finishStart = resolve)) as never,
+    );
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped', stopped: 0 }));
+    session.startAppPreview('start');
+    session.startAppPreview('stop');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('idle'));
+    queryResult.mockResolvedValueOnce(ok({ status: 'running', url: 'http://127.0.0.1:4321' }));
+    finishStart(ok({ status: 'running', url: 'http://127.0.0.1:4321', ready: true }));
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
   });
 
   it('refuses to stop an app that is not running', () => {

@@ -1,4 +1,9 @@
-import type { DataModelFailure, EntityOperation, SystemEntity } from './system-data-model';
+import type {
+  DataModelFailure,
+  EntityOperation,
+  SystemDataModel,
+  SystemEntity,
+} from './system-data-model';
 
 /**
  * Who may do what, as data. An app whose data model carries this contract is generated with
@@ -357,4 +362,76 @@ export const accessProblem = (
   if (open !== undefined)
     return bad(`${path}.entities`, `"${open.name}" has no rule. Every entity needs one.`);
   return referenceProblem(value as unknown as SystemAccess, entities);
+};
+
+/**
+ * The entities this one belongs to, and what those belong to in turn, without itself. A row belongs
+ * to the one it is deleted with. A loan only names its tool, so closing the tool leaves it open.
+ */
+const ownersOf = (
+  entity: SystemEntity,
+  entities: ReadonlyMap<string, SystemEntity>,
+): readonly SystemEntity[] => {
+  const found = new Set<SystemEntity>([entity]);
+  for (const { fields } of found)
+    for (const { references, onDelete } of fields) {
+      const target =
+        references === undefined || onDelete !== 'cascade' ? undefined : entities.get(references);
+      if (target !== undefined) found.add(target);
+    }
+  found.delete(entity);
+  return [...found];
+};
+
+/**
+ * Rules of a new contract that a child entity would undo: rows that hang on a row some role
+ * cannot see, or on one it may no longer change. Only for a contract that is being proposed. A
+ * project saved before this check keeps opening, so parseSystemDataModel does not ask.
+ */
+export const newAccessProblem = ({
+  entities: list,
+  access,
+}: SystemDataModel): DataModelFailure | null => {
+  if (access === undefined) return null;
+  const entities = new Map(list.map((entity) => [entity.name, entity] as const));
+  for (const [index, rule] of access.entities.entries()) {
+    const entity = entities.get(rule.entity)!;
+    const at = `dataModel.access.entities[${index}]`;
+    for (const { name: role } of access.roles) {
+      const may = (operation: EntityOperation) => rolesFor(rule, operation).includes(role);
+      for (const { references } of entity.fields) {
+        if (references === undefined || references === entity.name) continue;
+        if (!limitedToOwnRows(entityAccessFor(access, references), role, 'read')) continue;
+        const open = (['list', 'read', 'update', 'delete'] as const).find(
+          (operation) =>
+            may(operation) &&
+            !limitedToOwnRows(rule, role, operation === 'list' ? 'read' : operation),
+        );
+        if (open !== undefined)
+          return bad(
+            `${at}.ownRows`,
+            `"${role}" sees only its own ${references} rows, but may ${open} every ${entity.name}, also those of a ${references} it cannot see. Add ownRows to ${entity.name} with roles ["${role}"] and operations ["read"], or remove "${role}" from allow.${open}.`,
+          );
+      }
+      for (const parent of ownersOf(entity, entities)) {
+        const parentRule = entityAccessFor(access, parent.name);
+        // Someone who never works with the parent has nothing that its guard takes away.
+        if (
+          !(['create', 'update', 'delete'] as const).some((operation) =>
+            rolesFor(parentRule, operation).includes(role),
+          )
+        )
+          continue;
+        for (const guard of parentRule.guards ?? []) {
+          const open = (['update', 'delete'] as const).find(may);
+          if (guard.roles.includes(role) || open === undefined) continue;
+          return bad(
+            `${at}.allow.${open}`,
+            `"${role}" may not change a ${parent.name} whose ${guard.field} is ${guard.values.join(' or ')} (guard "${guard.id}"), but may still ${open} the ${entity.name} rows that belong to it. Remove "${role}" from allow.${open} of ${entity.name}, or keep that data in fields of ${parent.name}.`,
+          );
+        }
+      }
+    }
+  }
+  return null;
 };

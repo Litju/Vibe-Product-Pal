@@ -3,6 +3,7 @@ import { sha256CanonicalJson } from './artifacts';
 import {
   parseSystemDataModel,
   enforcementTargets,
+  type EntityInvariant,
   type EntityOperation,
   type SystemDataModel,
   type SystemEntity,
@@ -233,6 +234,66 @@ export const asksForAccessControl = (statement: string): boolean =>
             !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
         ),
     );
+
+/** What a generated app cannot do by itself, because it reaches no service and runs nothing later. */
+const OUTSIDE_THE_APP: readonly (readonly [RegExp, string])[] = [
+  [
+    /\b(?:(?:sms|e-?mail|text(?: message)?|push|whatsapp) (?:reminders?|notifications?|alerts?|receipts?|invoices?)|(?:send|sends|sent|sending|remind\w*|notif\w*|alert(?:s|ed)?|(?<!\b(?:the|an?|their|his|her|its|by|with|and|or) )(?:texts?|e-?mails?)) (?:the |a |an |every |each |all )?(?:members?|users?|people|customers?|clients?|patients?|owners?|borrowers?|staff|team|admins?|them|him|her|reminders?|notifications?|invitations?|messages?|newsletters?)\b|(?:told|tell|tells|told|informed?|invited?|reminded|notified) (?:\w+ ){0,4}by (?:sms|e-?mail|text(?: message)?|mail|phone|push|whatsapp)|(?:enviar?|envía|mandar?|avisar?|recordar) (?:\w+ ){0,3}(?:sms|correos?|e-?mails?|mensajes?|avisos?|recordatorios?|notificaciones))\b/giu,
+    'send messages',
+  ],
+  [
+    /\b(?:online payments?|pay(?:s|ing)? (?:\w+ )?(?:online|by card|with a card)|take (?:card|credit card) payments?|stripe|paypal|pag(?:ar|os?) (?:en línea|online|con tarjeta))(?!\p{L})/giu,
+    'take payments',
+  ],
+  [
+    /\b(?:(?:upload|attach|subir|adjuntar)\w* (?:\w+ ){0,4}(?:files?|photos?|pictures?|images?|documents?|receipts?|pdfs?|scans?|archivos?|fotos?|imágenes)|(?:file|photo|picture|image|document) uploads?)\b/giu,
+    'keep uploaded files',
+  ],
+  [
+    /\b(?:(?:nightly|scheduled) (?:job|run|report|backup|export)s?|automatically (?:every|each|after|once) (?:\w+ )?(?:nights?|mornings?|days?|weeks?|months?|hours?)|(?:run|runs|generate|generates|back up|export|exports|delete|deletes|archive|archives) (?:\w+ ){0,4}every (?:night|morning|day|week|month|hour))\b/giu,
+    'do something at a set time',
+  ],
+  [
+    /\b(?:sync\w*|integrat\w+|import\w*|export\w*) (?:\w+ ){0,3}(?:with|to|from|into) (?:google|outlook|slack|excel|quickbooks|salesforce|teams|calendar|another (?:app|system|service))\b/giu,
+    'talk to another service',
+  ],
+];
+const wantedOutside = (statement: string): readonly string[] =>
+  OUTSIDE_THE_APP.filter(([pattern]) =>
+    statement
+      .split(/[.;!?\n]/u)
+      .some((sentence) =>
+        [...sentence.matchAll(pattern)].some(
+          (match) =>
+            !RULED_OUT_BEFORE.test(sentence.slice(0, match.index)) &&
+            !RULED_OUT_AFTER.test(sentence.slice(match.index + match[0].length)),
+        ),
+      ),
+  ).map(([, name]) => name);
+
+const beginnings = (text: string): readonly string[] =>
+  (text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).map((word) => word.slice(0, 4));
+/** Said by nearly every rule and requirement, so sharing one of these shows nothing. */
+const EVERYWHERE = new Set(
+  beginnings('that this with from must only when then have been will each'),
+);
+/** Whether a sentence and a rule of the data model are about the same thing, beyond its entity. */
+const aboutTheRule = (prose: string, entity: SystemEntity, rule: EntityInvariant): boolean => {
+  const { message, kind: _kind, id, ...parts } = rule;
+  void _kind;
+  const named = JSON.stringify(parts);
+  const names = entity.fields
+    .filter(({ name }) => named.includes(`"${name}"`))
+    .flatMap(({ label, values = [] }) => [
+      label,
+      ...values.filter((it) => named.includes(`"${it}"`)),
+    ]);
+  const own = new Set(beginnings(`${entity.name} ${entity.label} ${entity.plural}`));
+  const about = new Set(beginnings([message, ...names].join(' ').replace(/_/gu, ' ')));
+  return beginnings(prose).some(
+    (word) => about.has(word) && !own.has(word) && !EVERYWHERE.has(word),
+  );
+};
 
 /** Ways to sign in or recover an account that no generated app has. */
 const UNSUPPORTED_SIGN_IN: readonly (readonly [RegExp, string])[] = [
@@ -655,7 +716,15 @@ export const deriveImplementationSpec = (
     gaps.push({ id: `gap-${source}-${sourceId}`, source, sourceId, reason });
   for (const requirement of requirements) {
     const criteria = requirement.criteria?.length ?? 0;
-    if (requirement.type === 'nonfunctional')
+    // A plan from before versioned requirements keeps the specification it was approved with.
+    const outside = requirement.version === undefined ? [] : wantedOutside(requirement.statement);
+    if (outside.length > 0)
+      gap(
+        'requirement',
+        requirement.id,
+        `"${requirement.title}" seems to need the app to ${outside.join(' and ')}. No generated app does that, so check what of it is really built.`,
+      );
+    else if (requirement.type === 'nonfunctional')
       gap(
         'requirement',
         requirement.id,
@@ -675,6 +744,12 @@ export const deriveImplementationSpec = (
         'requirement',
         `${requirement.id}-criteria`,
         `"${requirement.title}" has ${criteria} acceptance ${criteria === 1 ? 'check' : 'checks'} written in the plan. The generated tests follow the data model, not that wording, so go through ${criteria === 1 ? 'it' : 'them'} by hand.`,
+      );
+    else if (requirement.version !== undefined)
+      gap(
+        'requirement',
+        `${requirement.id}-unchecked`,
+        `"${requirement.title}" is tied to generated parts, but the plan does not say how to tell that it works. Nothing here shows that it is met.`,
       );
     if (access !== undefined) {
       const open = openAccessRequests(requirement, model, access);
@@ -713,6 +788,18 @@ export const deriveImplementationSpec = (
       hasServer &&
       targets.length > 0 &&
       targets.every((target) => enforcementTargets(model).includes(target)) &&
+      wantedOutside(prose).length === 0 &&
+      // Naming a rule is a claim. One about something else enforces nothing of what is written.
+      targets.every((target) => {
+        const [name, id] = target.split('.');
+        const entity = model.entities.find((item) => item.name === name);
+        const rule = entity?.invariants.find((item) => item.id === id);
+        return (
+          entity === undefined ||
+          rule === undefined ||
+          aboutTheRule(`${item.name}. ${prose}`, entity, rule)
+        );
+      }) &&
       // Access rules answer only prose about who may do what, and only what they really limit.
       (!targets.includes('access') ||
         (access !== undefined &&
@@ -728,7 +815,7 @@ export const deriveImplementationSpec = (
     gap(
       'system',
       rule.id,
-      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced. Name the one that covers it, or add one.`,
+      `System rule "${rule.name}" is not compiled into generated code; only the data model invariants are enforced. Name the one that says the same, or add one.`,
     );
   for (const constraint of system.constraints.filter((item) => !enforced(item)))
     gap(

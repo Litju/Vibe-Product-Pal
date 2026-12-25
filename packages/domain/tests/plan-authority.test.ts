@@ -94,7 +94,7 @@ const entity = (name: string, traceIds: readonly string[]) => ({
   invariants: [],
   traceIds,
 });
-const architecture = (from: AcceptedSnapshot): SystemPayloadV1 => {
+const architecture = (from: AcceptedSnapshot, access?: object): SystemPayloadV1 => {
   const base = createSystemPayloadFromBrainstorm('p1', from);
   if (!base.ok) throw new Error(base.error.message);
   const composed = composeSystemArchitecture(
@@ -105,7 +105,10 @@ const architecture = (from: AcceptedSnapshot): SystemPayloadV1 => {
         { name: 'Loans', boundary: 'Lends.', kind: 'API', traceIds: ['req-001', 'problem'] },
         { name: 'Catalogue', boundary: 'Lists.', kind: 'API', traceIds: ['req-002'] },
       ],
-      dataModel: { entities: [entity('loan', ['req-001']), entity('tool', ['req-002'])] } as never,
+      dataModel: {
+        entities: [entity('loan', ['req-001']), entity('tool', ['req-002'])],
+        ...(access === undefined ? {} : { access }),
+      } as never,
     },
     'p1',
   );
@@ -298,7 +301,105 @@ describe('a plan revised after Structure', () => {
   });
 });
 
+describe('access rules made for a requirement', () => {
+  const asked = change(discovery, [
+    {
+      type: 'add',
+      kind: 'requirement',
+      content: { text: 'Only admins can delete loans' },
+      stamp: user,
+    },
+  ]);
+  const rule = asked.items.at(-1)!.id;
+  const all = ['admin', 'member'];
+  const allow = { list: all, read: all, create: all, update: all, delete: ['admin'] };
+  const before = architecture(snapshot(asked), {
+    roles: [
+      { name: 'admin', label: 'Admin' },
+      { name: 'member', label: 'Member' },
+    ],
+    entities: ['loan', 'tool'].map((name) => ({ entity: name, allow })),
+    traceIds: [rule],
+  });
+
+  it.each([
+    ['removed', { type: 'retire', id: rule, stamp: user }],
+    ['removed', { type: 'revise', id: rule, content: { scope: 'later' }, stamp: user }],
+    [
+      'revised',
+      {
+        type: 'revise',
+        id: rule,
+        content: { text: 'Members can delete their own loans' },
+        stamp: user,
+      },
+    ],
+  ] as const)('are marked for another look when it is %s, and stay usable', (how, step) => {
+    const after = followed(change(asked, [step]), before);
+    expect(after.staleParts).toEqual([
+      {
+        partId: 'access-rules',
+        partName: 'Who may do what',
+        partKind: 'access',
+        requirementId: rule,
+        change: how,
+      },
+    ]);
+    expect(after.dataModel?.access?.brainstormRefs).toEqual(how === 'removed' ? [] : [rule]);
+    expect(spec(after).gaps.map(({ id }) => id)).toContain(`gap-system-access-rules-${rule}-stale`);
+  });
+});
+
 describe('the implementation spec', () => {
+  it('says what nobody can check, and what no generated app does', () => {
+    const texts = [
+      'Text the member a reminder by SMS two days before the loan is due',
+      'Members pay online',
+      'Attach a photo of the tool',
+      'Notify the owner when a loan is late',
+      'Pagar en línea con tarjeta',
+      'Show which tools are out',
+      'No email notifications are needed',
+      'Members log a habit every day',
+      'Show the loans of every week in one list',
+      'The admin gets a list of members with their email',
+      'Store the email the member gave',
+      'Record card payments made at the desk',
+    ];
+    const items = change(
+      undefined,
+      texts.map((text) => ({
+        type: 'add',
+        kind: 'requirement',
+        content: { text, priority: 'must' },
+        stamp: user,
+      })),
+    );
+    const base = architecture(snapshot(items));
+    const { gaps } = spec({
+      ...base,
+      dataModel: {
+        ...base.dataModel!,
+        entities: base.dataModel!.entities.map((part) => ({
+          ...part,
+          brainstormRefs: items.items.map(({ id }) => id),
+        })),
+      },
+    });
+    const about = gaps.filter(({ sourceId }) => /^req-\d+(?:-unchecked)?$/u.test(sourceId));
+    expect(about.map(({ sourceId }) => sourceId)).toEqual([
+      'req-001',
+      'req-002',
+      'req-003',
+      'req-004',
+      'req-005',
+      ...['06', '07', '08', '09', '10', '11', '12'].map((id) => `req-0${id}-unchecked`),
+    ]);
+    expect(about[0]!.reason).toContain('send messages');
+    expect(about[1]!.reason).toContain('take payments');
+    expect(about[2]!.reason).toContain('keep uploaded files');
+  });
+
   it('carries versions and checks, and reports only what the first version is missing', () => {
     const derived = spec(architecture(snapshot(discovery)));
     expect(derived.requirements.find(({ id }) => id === 'req-001')).toMatchObject({

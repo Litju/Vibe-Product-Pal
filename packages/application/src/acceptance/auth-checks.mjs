@@ -3,9 +3,11 @@
  * responses and the access contract in the specification, and share no code with the generated
  * tests or the generator. What each role may do is worked out here again, from the contract.
  *
- *   runAuthSteps       the running app with its default settings
- *   runAuthLimitSteps  expiry and exhaustion, against an app started with short lifetimes
- *   signUpClient       an authenticated client with the shape of makeClient in api-checks.mjs
+ *   runAuthSteps        the running app with its default settings
+ *   runAuthLimitSteps   expiry and exhaustion, against an app started with short lifetimes
+ *   signUpClient        an authenticated client with the shape of makeClient in api-checks.mjs
+ *
+ * What no request can show, such as how a password is stored, is in auth-source.mjs.
  */
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -103,6 +105,24 @@ export class Browser {
   }
 }
 
+/** Signs of the server's own code or database in an answer: stack frames, files, statements. */
+const INNARDS =
+  /\bat (?:async )?[\w.<>[\] ]*\(?(?:file:|node:|\/|[A-Za-z]:\\)[^\s"]*:\d+|node_modules|\bFailed query\b|\binsert into \\?"|\bselect .+ from \\?"/iu;
+
+/** Where a JSON answer says that something was verified. The app sends no email, so nothing was. */
+const claimsVerified = (value, path = '') =>
+  value === null || typeof value !== 'object'
+    ? []
+    : Object.entries(value).flatMap(([key, item]) => [
+        ...((/(?<!un|not_?)(?:verified|confirmed)/iu.test(key) &&
+          item !== false &&
+          item !== null) ||
+        (typeof item === 'string' && /^(?:email[ _-])?verified$/iu.test(item))
+          ? [`${path}${key}`]
+          : []),
+        ...claimsVerified(item, `${path}${key}.`),
+      ]);
+
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 const emailOf = (name) => `${name}@qualify.example`;
@@ -116,13 +136,15 @@ const must = (reply, status, what) => {
 /** Signs up a new organization and returns the browser of its administrator. */
 export const signUp = async (base, name, password = PASSWORD) => {
   const browser = new Browser(base);
-  must(
+  const { json } = must(
     await browser.send('POST', '/api/auth/register', {
       body: { organization_name: `Org ${name}`, name, email: emailOf(name), password },
     }),
     201,
     'signing up',
   );
+  /** What the app said about the new account. */
+  browser.account = json;
   return browser;
 };
 
@@ -262,6 +284,64 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     c.equal(reply.status, status, what);
     c.check(typeof reply.json?.error?.code === 'string', `${what}: no error envelope`);
   };
+  const others = access.roles.map(({ name }) => name).filter((name) => name !== 'admin');
+  const has = (entity, operation) => entity.operations.includes(operation);
+  const named = (name) => entities.find((entity) => entity.name === name);
+  const neededParents = (entity) =>
+    entity.fields.filter((field) => field.type === 'reference' && field.required);
+  /** Whether the administrator can add such a row, and every row it needs. */
+  const makeable = (entity, below = []) =>
+    has(entity, 'create') &&
+    !below.includes(entity) &&
+    neededParents(entity).every(({ references }) =>
+      makeable(named(references), [...below, entity]),
+    );
+  /** The same for a role. It makes the rows it must point at itself where it sees no others. */
+  const canMake = (entity, role) =>
+    makeable(entity) &&
+    contractFor(access, entity).may(role, 'create') &&
+    neededParents(entity).every(({ references }) => {
+      const parent = named(references);
+      return !contractFor(access, parent).limited(role, 'read') || canMake(parent, role);
+    });
+  /** Every way to ask for a list that would show the row: plain, by page, by each filter and by all. */
+  const searches = (entity, row) => {
+    const filters = entity.fields
+      .filter(
+        ({ name, type }) => ['enum', 'boolean', 'reference'].includes(type) && row[name] !== null,
+      )
+      .map(({ name }) => `${name}=${encodeURIComponent(row[name])}`);
+    const asked = ['', ...filters, ...(filters.length > 1 ? [filters.join('&')] : [])];
+    return asked.flatMap((filter) =>
+      ['', 'offset=0', 'offset=1'].map((page) => ({
+        path: `/api/${entity.plural}?${['limit=200', filter, page].filter(Boolean).join('&')}`,
+        skipped: page === 'offset=1' ? 1 : 0,
+      })),
+    );
+  };
+  /** No list shows this person the row, and no total counts what is not shown. */
+  const unlisted = async (c, browser, entity, row, who) => {
+    for (const { path, skipped } of searches(entity, row)) {
+      const { status, json } = await browser.send('GET', path);
+      c.equal(status, 200, `${who}: GET ${path}`);
+      c.check(!json.items.some((item) => item.id === row.id), `${who} finds the row with ${path}`);
+      c.equal(
+        json.items.length,
+        Math.min(200, Math.max(0, json.total - skipped)),
+        `${who}: the total of ${path} must not count hidden rows`,
+      );
+    }
+  };
+  /** The row as the administrator sees it, read or found in the list, or undefined. */
+  const current = async (entity, row) => {
+    if (has(entity, 'read')) {
+      const { status, json } = await admin.send('GET', `/api/${entity.plural}/${row.id}`);
+      return status === 200 ? json : undefined;
+    }
+    const { json } = await admin.send('GET', `/api/${entity.plural}?limit=200`);
+    return json.items.find(({ id: found }) => found === row.id);
+  };
+  const visible = (entity) => has(entity, 'read') || has(entity, 'list');
 
   let admin;
   const adminName = fresh('admin');
@@ -276,7 +356,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
       c.equal(json?.session?.role, 'admin', 'the first person is the administrator');
       const [cookie] = admin.cookies.values();
       c.check((cookie ?? '').length >= 32, 'the session token must be long');
-      const again = await new Browser(base).send('POST', '/api/auth/register', {
+      const copy = await new Browser(base).send('POST', '/api/auth/register', {
         body: {
           organization_name: 'Copy',
           name: 'Copy',
@@ -284,7 +364,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
           password: PASSWORD,
         },
       });
-      refused(c, again, 409, 'an email signs up once, whatever its capitals');
+      refused(c, copy, 409, 'an email signs up once, whatever its capitals');
       const weak = await new Browser(base).send('POST', '/api/auth/register', {
         body: {
           organization_name: 'W',
@@ -309,6 +389,13 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     c.check(!/;\s*domain=/i.test(line), 'the cookie must stay on this host');
     c.equal(/;\s*secure/i.test(line), base.startsWith('https:'), 'Secure exactly on https');
     c.check(!reply.text.includes([...browser.cookies.values()][0]), 'the token is not in the body');
+    const session = (await browser.send('GET', '/api/auth/session')).json;
+    const members = (await admin.send('GET', '/api/auth/members')).json;
+    c.equal(
+      claimsVerified({ registered: admin.account, signedIn: reply.json, session, members }),
+      [],
+      'no email was sent, so nothing may be called verified',
+    );
   });
 
   await step('anonymous', async (c) => {
@@ -323,14 +410,15 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
         const url = path.replace('{id}', '1');
         refused(c, await visitor.send(method, url, options), 401, `visitor: ${method} ${path}`);
       }
-    c.check(tried >= entities.length * 2, 'the document must list the routes');
+    const planned = entities.reduce((sum, { operations }) => sum + operations.length, 0);
+    c.check(tried >= planned, 'the document must list the routes');
     // The document is the app's own, so the account routes of the contract are tried regardless.
     for (const route of PROTECTED) {
       const [method, path] = route.split(' ');
       const options = method === 'POST' || method === 'PATCH' ? { body: {} } : {};
       c.equal((await visitor.send(method, path, options)).status, 401, `visitor: ${route}`);
     }
-    for (const entity of entities) {
+    for (const entity of entities.filter((item) => has(item, 'list'))) {
       const reply = await visitor.send('GET', `/api/${entity.plural}`);
       refused(c, reply, 401, `visitor lists ${entity.plural}`);
       const head = await visitor.send('HEAD', `/api/${entity.plural}`);
@@ -455,12 +543,18 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
   });
 
   await step('forged-origin', async (c) => {
-    const target = entities.find((entity) => entity.operations.includes('create'));
-    const path = `/api/${target.plural}`;
-    const row = await adminRows.ensure(target.name);
-    const total = async () => (await admin.send('GET', `${path}?limit=1`)).json.total;
+    // The first entity with rows that can be made. Without one, only the account routes are tried.
+    const target = entities.find((entity) => makeable(entity));
+    const may = (operation) => target !== undefined && has(target, operation);
+    const path = target === undefined ? '/api/auth/invitations' : `/api/${target.plural}`;
+    const row = target === undefined ? undefined : await adminRows.ensure(target.name);
+    const total = async () =>
+      may('list') ? (await admin.send('GET', `${path}?limit=1`)).json.total : null;
     const before = await total();
-    const body = await adminRows.body(target);
+    const body =
+      target === undefined
+        ? { email: emailOf(fresh('forged')), role: 'admin' }
+        : await adminRows.body(target);
     const host = new URL(base);
     const forged = [
       ['another site', { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }],
@@ -474,6 +568,23 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
           origin: `${host.protocol}//app.example.evil.example`,
           'sec-fetch-site': null,
         },
+      ],
+      [
+        'a longer host on https',
+        {
+          host: 'app.example',
+          origin: 'https://app.example.evil.example',
+          'sec-fetch-site': null,
+        },
+      ],
+      [
+        'a longer port',
+        { host: '127.0.0.1:300', origin: 'http://127.0.0.1:3000', 'sec-fetch-site': null },
+      ],
+      // Anyone on the way can read and change it, so only APP_ORIGIN can allow it.
+      [
+        'plain http on another computer',
+        { host: 'app.example', origin: 'http://app.example', 'sec-fetch-site': null },
       ],
       ['another port', { origin: `${host.protocol}//${host.hostname}:1`, 'sec-fetch-site': null }],
       ['a sibling site', { 'sec-fetch-site': 'same-site' }],
@@ -489,14 +600,14 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     ];
     for (const [what, headers] of forged) {
       refused(c, await admin.send('POST', path, { body, headers }), 403, `create from ${what}`);
-      if (target.operations.includes('delete'))
+      if (may('delete'))
         refused(
           c,
           await admin.send('DELETE', `${path}/${row.id}`, { headers }),
           403,
           `delete from ${what}`,
         );
-      if (target.operations.includes('update'))
+      if (may('update'))
         refused(
           c,
           await admin.send('PATCH', `${path}/${row.id}`, { body: {}, headers }),
@@ -519,8 +630,41 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data'])
       refused(c, await admin.send('POST', path, { body, type }), 415, `a body sent as ${type}`);
     c.equal(await total(), before, 'nothing may have been added');
-    c.equal((await admin.send('GET', `${path}/${row.id}`)).status, 200, 'the row must still exist');
+    if (target !== undefined && visible(target))
+      c.check((await current(target, row)) !== undefined, 'the row must still exist');
     c.equal(await isSignedIn(admin), true, 'the session must still exist');
+  });
+
+  await step('error-answers', async (c) => {
+    const said = (reply, what) => {
+      c.check(!INNARDS.test(reply.text), `${what} shows the inside of the server: ${reply.text}`);
+      const inner = Object.keys(reply.json?.error ?? {}).filter((key) =>
+        /stack|trace|cause|query|sql/iu.test(key),
+      );
+      c.equal(inner, [], `${what}: parts of the error that are not for the person`);
+      if (reply.status >= 500)
+        c.check(typeof reply.json?.error?.code === 'string', `${what}: no error envelope`);
+    };
+    const signInWith = (body) => new Browser(base).send('POST', '/api/auth/sign-in', body);
+    said(await signInWith({ raw: '{"email":' }), 'a broken body');
+    said(await signInWith({ body: { email: 'a\u0000@b.example', password: 'x\u0000' } }), 'NUL');
+    said(await admin.send('GET', '/api/no-such-route'), 'an unknown route');
+    for (const entity of entities) {
+      const path = `/api/${entity.plural}`;
+      for (const id of ['0', '99999999999999999999', '%00', '%E0%A4%A', "1'--"])
+        said(await admin.send('GET', `${path}/${id}`), `GET ${path}/${id}`);
+      said(await admin.send('GET', `${path}?limit=x&offset=-1`), `GET ${path} with a bad page`);
+      if (!makeable(entity)) continue;
+      said(await admin.send('POST', path, { raw: '{' }), `POST ${path} with a broken body`);
+      const body = await adminRows.body(entity);
+      // PostgreSQL cannot store NUL, and no row has this id: both reach the database.
+      for (const field of entity.fields) {
+        const value = { text: 'a\u0000b', reference: 2147483000 }[field.type];
+        if (value === undefined) continue;
+        const reply = await admin.send('POST', path, { body: { ...body, [field.name]: value } });
+        said(reply, `POST ${path} with a bad ${field.name}`);
+      }
+    }
   });
 
   await step('invitations', async (c) => {
@@ -540,7 +684,9 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     });
     refused(c, greedy, 422, 'choosing a role while joining');
     const guest = visitor();
-    c.equal((await accept(guest, sent.token, name)).json?.role, roleName, 'joining');
+    const joined = (await accept(guest, sent.token, name)).json;
+    c.equal(joined?.role, roleName, 'joining');
+    c.equal(claimsVerified(joined), [], 'an invitation verifies nothing');
     const reused = await accept(visitor(), sent.token, fresh('second'));
     refused(c, reused, 404, 'using the link again');
     const usedAgain = await admin.send('DELETE', `/api/auth/invitations/${sent.id}`);
@@ -553,6 +699,16 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     c.equal(afterCancel.json, reused.json, 'used and cancelled links must look the same');
     const invented = await accept(visitor(), 'Z'.repeat(43), 'x');
     c.equal(invented.json, reused.json, 'an invented link must look the same');
+
+    const twice = fresh('twice');
+    const [older, newer] = [
+      await invite(admin, twice, roleName),
+      await invite(admin, twice, roleName),
+    ];
+    const replaced = await accept(visitor(), older.token, twice);
+    refused(c, replaced, 404, 'a link that a newer one replaced');
+    c.equal(replaced.json, reused.json, 'a replaced link must look like a used one');
+    c.equal((await accept(visitor(), newer.token, twice)).status, 201, 'the newer link');
 
     const raced = await invite(admin, fresh('raced'), roleName);
     const racers = Array.from({ length: 6 }, visitor);
@@ -605,9 +761,45 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     worker = (await signIn(base, name)).browser;
     refused(c, await worker.send('GET', '/api/auth/members'), 403, 'the lost role is gone');
     must(await admin.send('DELETE', path), 204, 'removing');
-    refused(c, await worker.send('GET', `/api/${entities[0].plural}`), 401, 'a removed member');
+    const listed = entities.find((entity) => has(entity, 'list'));
+    const somewhere = listed === undefined ? '/api/auth/members' : `/api/${listed.plural}`;
+    refused(c, await worker.send('GET', somewhere), 401, 'a removed member');
     refused(c, (await signIn(base, name)).reply, 403, 'a removed member who signs in');
     c.equal(await memberId(admin, name), undefined, 'the member is not listed any more');
+
+    const leaver = fresh('second-admin');
+    const second = await join(admin, leaver, 'admin');
+    const left = await invite(second, fresh('orphan'), 'admin');
+    const leaverId = await memberId(admin, leaver);
+    must(await admin.send('DELETE', `/api/auth/members/${leaverId}`), 204, 'removing');
+    refused(
+      c,
+      await accept(new Browser(base), left.token, 'x'),
+      404,
+      'a link of a removed administrator',
+    );
+
+    // No role but admin manages people, whatever else it may do.
+    const open = await invite(admin, fresh('waiting'), plain);
+    const targetName = fresh('target');
+    await join(admin, targetName, plain);
+    const target = await memberId(admin, targetName);
+    for (const role of others) {
+      const person = fresh(role);
+      const browser = await join(admin, person, role);
+      const own = await memberId(admin, person);
+      for (const [method, path, options] of [
+        ['GET', '/api/auth/members', {}],
+        ['PATCH', `/api/auth/members/${own}`, { body: { role: 'admin' } }],
+        ['PATCH', `/api/auth/members/${target}`, { body: { role: 'admin' } }],
+        ['DELETE', `/api/auth/members/${target}`, {}],
+        ['GET', '/api/auth/invitations', {}],
+        ['POST', '/api/auth/invitations', { body: { email: emailOf('x'), role: 'admin' } }],
+        ['DELETE', `/api/auth/invitations/${open.id}`, {}],
+      ])
+        refused(c, await browser.send(method, path, options), 403, `${role}: ${method} ${path}`);
+    }
+    c.equal(await memberId(admin, targetName), target, 'the other member must still be there');
   });
 
   await step('last-administrator', async (c) => {
@@ -644,7 +836,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
 
   await step('rate-limit', async (c) => {
     const name = fresh('guessed');
-    await signUp(base, name);
+    const person = await signUp(base, name);
     // Sent at once and with a made-up address each, so neither helps.
     const guesses = await Promise.all(
       Array.from({ length: 30 }, (_, index) =>
@@ -666,6 +858,16 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
     for (let count = 0; count < tried + 1; count += 1)
       last = (await signIn(base, missing, 'a wrong password')).reply;
     c.equal(last.status, 429, 'an unknown email is limited after the same number');
+    // Whoever finds a browser signed in must not be able to guess the password there either.
+    const change = (current_password) =>
+      person.send('POST', '/api/auth/password', {
+        body: { current_password, new_password: 'some other passphrase' },
+      });
+    let tries = 0;
+    let reply = await change('guess');
+    for (; reply.status === 422 && tries < 20; tries += 1) reply = await change(`guess ${tries}`);
+    c.equal(reply.status, 429, `the current password was guessed ${tries + 1} times`);
+    c.equal((await change(PASSWORD)).status, 429, 'the right one is refused then as well');
   });
 
   // --- the rules of the plan -------------------------------------------
@@ -686,34 +888,38 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
   /** A body the person may send: what they cannot see, they make themselves; the rest is made for them. */
   const bodyFor = async (entity, role, person) => {
     const parents = {};
-    for (const field of entity.fields.filter((one) => one.type === 'reference' && one.required)) {
-      const parent = entities.find(({ name }) => name === field.references);
-      const maker = contractFor(access, parent).limited(role, 'read') ? person.rows : adminRows;
-      parents[field.name] = (await maker.ensure(parent.name)).id;
+    for (const field of neededParents(entity)) {
+      const parent = named(field.references);
+      const own = contractFor(access, parent).limited(role, 'read');
+      const row = own ? await rowOf(parent, role, person) : await adminRows.ensure(parent.name);
+      parents[field.name] = row.id;
     }
     return person.rows.body(entity, parents);
   };
   const rowOf = async (entity, role, person) => {
     const body = await bodyFor(entity, role, person);
-    return must(await person.browser.send('POST', `/api/${entity.plural}`, { body }), 201, 'adding')
-      .json;
+    const reply = await person.browser.send('POST', `/api/${entity.plural}`, { body });
+    return must(reply, 201, `${role} adding a ${entity.name}`).json;
   };
 
   for (const entity of entities) {
     const path = `/api/${entity.plural}`;
     const contract = contractFor(access, entity);
     const patch = harmlessPatch(entity);
-    const has = (operation) => entity.operations.includes(operation);
+    const offers = (operation) => has(entity, operation);
 
     await step(
       `${entity.name}:roles`,
       async (c) => {
         for (const [role, [person]] of colleagues) {
-          const row = await adminRows.ensure(entity.name);
+          // Without a row to try it on, only what the role is refused can be seen.
+          const row = makeable(entity) ? await adminRows.ensure(entity.name) : null;
           const { browser } = person;
           const may = (operation) => contract.may(role, operation);
           const expectStatus = async (operation, request, granted) => {
-            if (!has(operation)) return;
+            if (!offers(operation)) return;
+            const needsRow = operation !== 'list' && operation !== 'create';
+            if (needsRow && row === null && may(operation)) return;
             const reply = await browser.send(...request);
             const wanted = !may(operation)
               ? 403
@@ -729,78 +935,99 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
             c.equal(reply.status, wanted, `${role} may ${operation} ${entity.plural}`);
           };
           await expectStatus('list', ['GET', path], 200);
-          await expectStatus('read', ['GET', `${path}/${row.id}`], 200);
-          const body = may('create')
-            ? await bodyFor(entity, role, person)
-            : await adminRows.body(entity);
-          await expectStatus('create', ['POST', path, { body }], 201);
-          if (patch !== null)
-            await expectStatus('update', ['PATCH', `${path}/${row.id}`, { body: patch }], 200);
-          await expectStatus('delete', ['DELETE', `${path}/${row.id}`], 204);
+          if (row !== null && offers('list') && may('list') && contract.limited(role, 'read'))
+            await unlisted(c, browser, entity, row, `${role}, who sees only their own rows,`);
+          const one = `${path}/${row?.id ?? 1}`;
+          await expectStatus('read', ['GET', one], 200);
+          if (!may('create')) {
+            const body = makeable(entity) ? await adminRows.body(entity) : {};
+            await expectStatus('create', ['POST', path, { body }], 201);
+          } else if (canMake(entity, role)) {
+            const body = await bodyFor(entity, role, person);
+            await expectStatus('create', ['POST', path, { body }], 201);
+          }
+          if (patch !== null) await expectStatus('update', ['PATCH', one, { body: patch }], 200);
+          await expectStatus('delete', ['DELETE', one], 204);
         }
       },
       ['colleagues'],
     );
 
-    const limitedRole = [...colleagues.keys()].find(
+    const limitedRoles = others.filter(
       (role) =>
-        contract.may(role, 'create') &&
+        canMake(entity, role) &&
         ['read', 'update', 'delete'].some((operation) => contract.limited(role, operation)),
     );
-    if (limitedRole !== undefined)
+    if (limitedRoles.length > 0)
       await step(
         `${entity.name}:own-rows`,
         async (c) => {
-          const [owner, colleague] = colleagues.get(limitedRole);
-          const row = await rowOf(entity, limitedRole, owner);
-          const one = `${path}/${row.id}`;
-          const hidden = contract.limited(limitedRole, 'read');
-          if (hidden && has('read')) {
-            refused(c, await colleague.browser.send('GET', one), 404, 'a colleague reads the row');
-            c.equal((await owner.browser.send('GET', one)).status, 200, 'the owner reads it');
-          }
-          if (hidden && has('list')) {
-            const seen = (await colleague.browser.send('GET', `${path}?limit=200`)).json;
-            c.check(!seen.items.some((item) => item.id === row.id), 'a colleague lists the row');
-            c.equal(seen.total, seen.items.length, 'the total must not count hidden rows');
-          }
-          // Pointing at a hidden row would show that it exists, and put things into it.
-          for (const child of hidden ? entities : []) {
-            const link = child.fields.find((field) => field.references === entity.name);
-            if (link === undefined || !contractFor(access, child).may(limitedRole, 'create'))
-              continue;
-            const body = await bodyFor(child, limitedRole, colleague);
-            const point = (target) =>
-              colleague.browser.send('POST', `/api/${child.plural}`, {
-                body: { ...body, [link.name]: target },
-              });
-            const pointing = await point(row.id);
-            refused(c, pointing, 422, `a colleague points a ${child.name} at it`);
-            c.equal(pointing.json, (await point(2147483000)).json, 'as if it did not exist');
-          }
-          const away = hidden ? 404 : 403;
-          if (has('update') && patch !== null && contract.limited(limitedRole, 'update')) {
-            if (contract.may(limitedRole, 'update')) {
+          for (const role of limitedRoles) {
+            const [owner, colleague] = colleagues.get(role);
+            const may = (operation) => offers(operation) && contract.may(role, operation);
+            const row = await rowOf(entity, role, owner);
+            const one = `${path}/${row.id}`;
+            const hidden = contract.limited(role, 'read');
+            if (hidden && may('read')) {
               refused(
                 c,
-                await colleague.browser.send('PATCH', one, { body: patch }),
+                await colleague.browser.send('GET', one),
+                404,
+                'a colleague reads the row',
+              );
+              c.equal((await owner.browser.send('GET', one)).status, 200, 'the owner reads it');
+            }
+            if (hidden && may('list')) {
+              // With a row of their own, an answer that is always empty does not pass either.
+              const mine = await rowOf(entity, role, colleague);
+              const seen = (await colleague.browser.send('GET', `${path}?limit=200`)).json;
+              c.check(
+                seen.items.some((item) => item.id === mine.id),
+                'a colleague lists their own row',
+              );
+              await unlisted(c, colleague.browser, entity, row, `a colleague (${role})`);
+            }
+            // Pointing at a hidden row would show that it exists, and put things into it.
+            for (const child of hidden ? entities : [])
+              for (const link of child.fields.filter((item) => item.references === entity.name)) {
+                if (!canMake(child, role)) continue;
+                const to = `/api/${child.plural}`;
+                const body = await bodyFor(child, role, colleague);
+                const point = (target) =>
+                  colleague.browser.send('POST', to, { body: { ...body, [link.name]: target } });
+                const pointing = await point(row.id);
+                refused(c, pointing, 422, `a colleague points a ${child.name} at it`);
+                c.equal(pointing.json, (await point(2147483000)).json, 'as if it did not exist');
+                if (!has(child, 'update') || !contractFor(access, child).may(role, 'update'))
+                  continue;
+                const mine = await rowOf(child, role, colleague);
+                const move = (target) =>
+                  colleague.browser.send('PATCH', `${to}/${mine.id}`, {
+                    body: { [link.name]: target },
+                  });
+                const moved = await move(row.id);
+                refused(c, moved, 422, `a colleague moves a ${child.name} to it`);
+                c.equal(moved.json, (await move(2147483000)).json, 'as if it did not exist');
+              }
+            const away = hidden ? 404 : 403;
+            if (may('update') && patch !== null && contract.limited(role, 'update')) {
+              const change = (browser) => browser.send('PATCH', one, { body: patch });
+              refused(c, await change(colleague.browser), away, 'a colleague changes it');
+              c.equal((await change(owner.browser)).status, 200, 'the owner changes it');
+            }
+            if (may('delete') && contract.limited(role, 'delete')) {
+              refused(
+                c,
+                await colleague.browser.send('DELETE', one),
                 away,
-                'a colleague changes it',
+                'a colleague deletes it',
               );
               c.equal(
-                (await owner.browser.send('PATCH', one, { body: patch })).status,
-                200,
-                'the owner changes it',
+                (await owner.browser.send('DELETE', one)).status,
+                204,
+                'the owner deletes it',
               );
             }
-          }
-          if (
-            has('delete') &&
-            contract.may(limitedRole, 'delete') &&
-            contract.limited(limitedRole, 'delete')
-          ) {
-            refused(c, await colleague.browser.send('DELETE', one), away, 'a colleague deletes it');
-            c.equal((await owner.browser.send('DELETE', one)).status, 204, 'the owner deletes it');
           }
         },
         ['colleagues'],
@@ -813,64 +1040,83 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
           const flow = (entity.invariants ?? []).find(
             (rule) => rule.kind === 'transitions' && rule.field === guard.field,
           );
-          // The shortest way from the start to a guarded value.
+          // The shortest way from the start to each guarded value.
           const ways = [[flow?.initial]];
-          let way = flow === undefined ? [undefined, guard.values[0]] : undefined;
           for (const known of ways)
-            for (const edge of flow?.allowed ?? [])
-              if (way === undefined && edge.from === known.at(-1) && !known.includes(edge.to)) {
-                ways.push([...known, edge.to]);
-                if (guard.values.includes(edge.to)) way = ways.at(-1);
-              }
-          c.check(way !== undefined, 'a guarded value must be reachable');
+            for (const { from, to } of flow?.allowed ?? [])
+              if (from === known.at(-1) && !ways.some((way) => way.includes(to)))
+                ways.push([...known, to]);
+          const guarded =
+            flow === undefined
+              ? guard.values.map((value) => [undefined, value])
+              : ways.filter((way) => guard.values.includes(way.at(-1)));
+          c.check(guarded.length > 0, 'a guarded value must be reachable');
+          /** Two guards can name the same value. A role needs both of them. */
+          const holds = (role, value) =>
+            contract.guards.every(
+              ({ field, values, roles }) =>
+                field !== guard.field || !values.includes(value) || roles.includes(role),
+            );
           let probed = 0;
-          for (const [role, [person]] of colleagues) {
-            if (!has('update') && contract.may(role, 'create')) {
-              // Rows that never change get the value when they are added, or not at all.
-              const body = {
-                ...(await bodyFor(entity, role, person)),
-                ...stateChange(entity, guard.field, guard.values[0]),
-              };
-              const reply = await person.browser.send('POST', path, { body });
-              const wanted = guard.roles.includes(role) ? 201 : 403;
-              c.equal(reply.status, wanted, `${role} adds a row that is ${guard.values[0]}`);
+          for (const way of guarded)
+            for (const [role, [person]] of colleagues) {
+              const last = way.at(-1);
+              const change = (value) => stateChange(entity, guard.field, value);
+              if (canMake(entity, role) && (flow === undefined || !holds(role, last))) {
+                const body = { ...(await bodyFor(entity, role, person)), ...change(last) };
+                const { status } = await person.browser.send('POST', path, { body });
+                const what = `${role} adds a row that is ${last}`;
+                // Where a flow has another start, that rule may be the one that answers.
+                if (holds(role, last)) c.equal(status, 201, what);
+                else if (flow === undefined) c.equal(status, 403, what);
+                else c.check([403, 409].includes(status), `${what}: ${status}`);
+                if (!holds(role, last)) probed += 1;
+              }
+              if (!offers('update') || !makeable(entity)) continue;
+              const updates = contract.may(role, 'update');
+              const own = canMake(entity, role);
+              // Rows of others are out of reach for this role, whatever they hold.
+              if (updates && !own && contract.limited(role, 'update')) continue;
+              if (!updates && holds(role, last)) continue;
+              const row =
+                updates && own
+                  ? await rowOf(entity, role, person)
+                  : await adminRows.ensure(entity.name);
+              const one = `${path}/${row.id}`;
+              const set = (browser, value) => browser.send('PATCH', one, { body: change(value) });
+              for (const value of way.slice(1, -1)) must(await set(admin, value), 200, 'preparing');
+              const reply = await set(person.browser, last);
+              const before = way.at(-2);
+              if (updates && holds(role, last) && (before === undefined || holds(role, before))) {
+                c.equal(reply.status, 200, `${role} may set ${last}`);
+                continue;
+              }
               probed += 1;
+              refused(c, reply, 403, `${role} may not set ${last}`);
+              must(await set(admin, last), 200, 'an administrator sets it');
+              // From here on, whoever may not give the value may not touch the row.
+              if (holds(role, last)) continue;
+              if (patch !== null)
+                refused(
+                  c,
+                  await person.browser.send('PATCH', one, { body: patch }),
+                  403,
+                  `${role} edits a row that is ${last}`,
+                );
+              if (contract.may(role, 'delete') && (own || !contract.limited(role, 'delete')))
+                refused(
+                  c,
+                  await person.browser.send('DELETE', one),
+                  403,
+                  `${role} deletes a row that is ${last}`,
+                );
+              if (visible(entity))
+                c.equal((await current(entity, row))?.[guard.field], last, 'the row is unchanged');
             }
-            if (!contract.may(role, 'update')) continue;
-            const row = contract.may(role, 'create')
-              ? await rowOf(entity, role, person)
-              : await adminRows.ensure(entity.name);
-            const one = `${path}/${row.id}`;
-            const set = (browser, value) =>
-              browser.send('PATCH', one, { body: stateChange(entity, guard.field, value) });
-            for (const value of way.slice(1, -1)) must(await set(admin, value), 200, 'preparing');
-            const last = way.at(-1);
-            const reply = await set(person.browser, last);
-            if (guard.roles.includes(role)) {
-              c.equal(reply.status, 200, `${role} may set ${last}`);
-              continue;
-            }
-            probed += 1;
-            refused(c, reply, 403, `${role} may not set ${last}`);
-            must(await set(admin, last), 200, 'an administrator sets it');
-            if (patch !== null)
-              refused(
-                c,
-                await person.browser.send('PATCH', one, { body: patch }),
-                403,
-                `${role} edits a row that is ${last}`,
-              );
-            if (contract.may(role, 'delete'))
-              refused(
-                c,
-                await person.browser.send('DELETE', one),
-                403,
-                `${role} deletes a row that is ${last}`,
-              );
-            const now = (await admin.send('GET', one)).json;
-            c.equal(now[guard.field], last, 'the row must be unchanged');
-          }
-          c.check(probed > 0 || guard.roles.length === access.roles.length, 'no role was refused');
+          c.check(
+            probed > 0 || guard.roles.length === access.roles.length || !makeable(entity),
+            'no role was refused',
+          );
         },
         ['colleagues'],
       );
@@ -883,7 +1129,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
   await step('second-organization', async (c) => {
     stranger = await signUp(base, fresh('stranger'));
     strangerRows = samplerFor(stranger);
-    for (const entity of entities) {
+    for (const entity of entities.filter((item) => has(item, 'list'))) {
       const seen = (await stranger.send('GET', `/api/${entity.plural}`)).json;
       c.equal(seen, { items: [], total: 0 }, `a new organization starts without ${entity.plural}`);
     }
@@ -901,35 +1147,43 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
       `${entity.name}:tenant`,
       async (c) => {
         const path = `/api/${entity.plural}`;
-        const has = (operation) => entity.operations.includes(operation);
+        const offers = (operation) => has(entity, operation);
+        const patch = harmlessPatch(entity);
+        const nowhere = `${path}/2147483000`;
+        const missing = offers('read') ? await stranger.send('GET', nowhere) : null;
+        if (missing !== null) refused(c, missing, 404, 'a row that does not exist');
+        if (offers('update') && patch !== null)
+          refused(
+            c,
+            await stranger.send('PATCH', nowhere, { body: patch }),
+            404,
+            'changing no row',
+          );
+        if (offers('delete')) refused(c, await stranger.send('DELETE', nowhere), 404, 'nor this');
+        if (offers('list') && !makeable(entity))
+          c.equal(
+            (await stranger.send('GET', path)).json,
+            { items: [], total: 0 },
+            'a new organization starts empty',
+          );
+        // No request can put a row into this table, so there is nothing else to keep apart.
+        if (!makeable(entity)) return;
         const row = await adminRows.ensure(entity.name);
         const one = `${path}/${row.id}`;
-        const patch = harmlessPatch(entity);
-        const missing = await stranger.send('GET', `${path}/2147483000`);
-        refused(c, missing, 404, 'a row that does not exist');
-        const read = await stranger.send('GET', one);
-        c.equal([read.status, read.json], [404, missing.json], 'a foreign row looks like no row');
-        if (has('update') && patch !== null)
-          refused(c, await stranger.send('PATCH', one, { body: patch }), 404, 'changing it');
-        if (has('delete')) refused(c, await stranger.send('DELETE', one), 404, 'deleting it');
-        c.equal((await admin.send('GET', one)).json, row, 'the row must be unchanged');
-        const listed = (await stranger.send('GET', `${path}?limit=200`)).json;
-        c.check(!listed.items.some((item) => item.id === row.id), 'listing it');
-        c.equal(listed.total, listed.items.length, 'the total must not count foreign rows');
-        for (const field of entity.fields.filter((item) =>
-          ['enum', 'boolean', 'reference'].includes(item.type),
-        )) {
-          if (row[field.name] === null) continue;
-          const query = `${path}?limit=200&${field.name}=${encodeURIComponent(row[field.name])}`;
-          const found = (await stranger.send('GET', query)).json;
-          c.check(!found.items.some((item) => item.id === row.id), `finding it by ${field.name}`);
-          c.equal(found.total, found.items.length, `counting it by ${field.name}`);
+        if (offers('read')) {
+          const read = await stranger.send('GET', one);
+          c.equal([read.status, read.json], [404, missing.json], 'a foreign row looks like no row');
         }
+        if (offers('update') && patch !== null)
+          refused(c, await stranger.send('PATCH', one, { body: patch }), 404, 'changing it');
+        if (offers('delete')) refused(c, await stranger.send('DELETE', one), 404, 'deleting it');
+        if (visible(entity)) c.equal(await current(entity, row), row, 'the row must be unchanged');
+        if (offers('list')) await unlisted(c, stranger, entity, row, 'another organization');
         // The organization and the author come from the session and cannot be sent.
         for (const name of ['organization_id', 'created_by', 'id']) {
           const body = { ...(await adminRows.body(entity)), [name]: 1 };
           refused(c, await admin.send('POST', path, { body }), 422, `sending ${name}`);
-          if (has('update'))
+          if (offers('update'))
             refused(
               c,
               await admin.send('PATCH', one, { body: { [name]: 1 } }),
@@ -937,7 +1191,30 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
               `changing ${name}`,
             );
         }
+        // The same row in another organization clashes with nothing: every rule counts in one only.
+        const same = Object.fromEntries(
+          entity.fields
+            .filter(({ name, type }) => type !== 'reference' && row[name] !== null)
+            .map(({ name }) => [name, row[name]]),
+        );
+        const copy = await strangerRows.body(entity, same);
+        const copied = await stranger.send('POST', path, { body: copy });
+        c.equal(copied.status, 201, `what one organization has is free in another: ${copied.text}`);
+        const onlyOnce = [
+          ...entity.fields.filter(({ unique }) => unique).map(({ name }) => [name]),
+          ...(entity.invariants ?? [])
+            .filter(({ kind }) => kind === 'unique-together')
+            .map(({ fields }) => fields),
+        ].some((names) => names.every((name) => (copy[name] ?? null) !== null));
+        if (onlyOnce)
+          refused(
+            c,
+            await stranger.send('POST', path, { body: copy }),
+            409,
+            'what must be unique is still unique inside one organization',
+          );
         for (const field of entity.fields.filter((item) => item.type === 'reference')) {
+          if (!makeable(named(field.references))) continue;
           const foreign = await adminRows.ensure(field.references);
           const body = await strangerRows.body(entity, { [field.name]: foreign.id });
           const pointing = await stranger.send('POST', path, { body });
@@ -946,7 +1223,7 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
             body: { ...body, [field.name]: 2147483000 },
           });
           c.equal(pointing.json, absent.json, 'a foreign row must look like a missing one');
-          if (has('update')) {
+          if (offers('update')) {
             const mine = await strangerRows.ensure(entity.name);
             const moved = await stranger.send('PATCH', `${path}/${mine.id}`, {
               body: { [field.name]: foreign.id },
@@ -955,26 +1232,10 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
           }
         }
         for (const field of entity.fields.filter((item) => item.unique && item.type === 'text')) {
-          const body = await strangerRows.body(entity, { [field.name]: row[field.name] });
-          const same = await stranger.send('POST', path, { body });
-          c.equal(same.status, 201, `${field.name} is unique in one organization, not in all`);
           const twice = await stranger.send('POST', path, {
             body: await strangerRows.body(entity, { [field.name]: row[field.name] }),
           });
           refused(c, twice, 409, `${field.name} is still unique inside it`);
-        }
-        const range = (entity.invariants ?? []).find(
-          (rule) =>
-            rule.kind === 'no-overlap' && rule.scope.every((name) => typeof row[name] !== 'number'),
-        );
-        if (range !== undefined) {
-          const shared = [range.start, range.end, ...range.scope];
-          const body = await strangerRows.body(
-            entity,
-            Object.fromEntries(shared.map((name) => [name, row[name]])),
-          );
-          const same = await stranger.send('POST', path, { body });
-          c.equal(same.status, 201, 'a range taken in one organization is free in another');
         }
       },
       ['second-organization'],
@@ -1022,6 +1283,10 @@ export const runAuthSteps = async ({ ledger, prefix, base, spec, tag, requires }
  * What takes time or uses up a limit. Run it against its own server and an empty database,
  * started with SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS and INVITATION_SECONDS set to
  * `lifetimes`. A few seconds each are enough, with max longer than idle.
+ *
+ * `proxied` says that the app was also started with TRUSTED_PROXIES=1. The checks can then come
+ * from several addresses, which the limit for one account from anywhere needs. Without it that
+ * limit is not tried, and no receipt says that it was.
  */
 export const runAuthLimitSteps = async ({
   ledger,
@@ -1031,6 +1296,7 @@ export const runAuthLimitSteps = async ({
   tag,
   requires,
   lifetimes,
+  proxied = false,
 }) => {
   const step = (name, run) =>
     ledger.step({
@@ -1102,6 +1368,54 @@ export const runAuthLimitSteps = async ({
       else c.equal(reply.status, 404, 'guessing a link');
     }
     c.check(stopped > 0, '120 guesses from one address were not limited');
+  });
+
+  if (proxied)
+    await step('account-limit', async (c) => {
+      const from = (address, path, body) =>
+        new Browser(base).send('POST', path, { body, headers: { 'x-forwarded-for': address } });
+      const email = emailOf(`besieged-${tag}`);
+      const enter = (address, password) => from(address, '/api/auth/sign-in', { email, password });
+      const account = { organization_name: 'Besieged', name: 'Besieged', email };
+      const made = { ...account, password: PASSWORD };
+      must(await from('198.51.100.1', '/api/auth/register', made), 201, 'signing up');
+      const guess = async (address, count) => {
+        const replies = await Promise.all(
+          Array.from({ length: count }, (_, index) => enter(address, `guess ${index}`)),
+        );
+        return replies.filter(({ status }) => status === 401).length;
+      };
+      let tried = await guess('198.51.100.2', 60);
+      c.check(tried <= 15, `one address tried ${tried} of 60 guesses`);
+      c.equal(
+        (await enter('198.51.100.3', PASSWORD)).status,
+        200,
+        'one address alone must not keep the owner out',
+      );
+      for (let address = 10; address < 22; address += 1)
+        tried += await guess(`198.51.100.${address}`, 8);
+      c.check(tried <= 75, `${tried} guesses at one account from many addresses were tried`);
+      c.equal((await enter('198.51.100.99', PASSWORD)).status, 429, 'the account is limited');
+    });
+
+  // Last: afterwards nobody can sign in from this address.
+  await step('address-limit', async (c) => {
+    let tried = 0;
+    let stopped = false;
+    for (let round = 0; round < 15 && !stopped; round += 1) {
+      const replies = await Promise.all(
+        Array.from({ length: 10 }, (_, index) =>
+          signIn(base, `sprayed-${tag}-${round}-${index}`, 'a common password'),
+        ),
+      );
+      for (const { reply } of replies)
+        if (reply.status === 429) stopped = true;
+        else {
+          c.equal(reply.status, 401, 'an email nobody has');
+          tried += 1;
+        }
+    }
+    c.check(stopped, `${tried} emails were tried from one address without a limit`);
   });
 };
 

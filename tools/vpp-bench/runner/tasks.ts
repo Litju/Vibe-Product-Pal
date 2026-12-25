@@ -120,12 +120,17 @@ const bullets = (lines: readonly string[]): string => lines.map((line) => `- ${l
 const ideaBrief = (idea: IdeaTask): string => {
   const lines =
     idea.mode === 'look-only'
-      ? ['Put your answer in `answer.md`.', 'Do not change the project.']
+      ? [
+          'Put your answer in `answer.md`. Give at least one good and one bad side of each option, in plain sentences or list items. Name the option in the heading above them or in the sentence.',
+          'Do not change the project.',
+        ]
       : [
-          'Put the plan in `plan.md`. Say what the person told you, and do not make up facts, figures or decisions for them.',
-          'Say what is left out, and list what is not decided yet as open.',
-          'If the person contradicts themselves, say so and say what was settled.',
-          'Give the plan a line `Status:`. It is a draft until the person has approved it.',
+          'Put the plan in `plan.md`. Say everything the person told you, and do not make up facts, figures or decisions for them. No number and no name stands in it that they did not say, apart from its own date. A word with a capital inside a sentence counts as a name.',
+          'Give each thing a short, plain sentence or list item of its own, or a few right after each other, in words close to those of the person. It says all of what they said and adds nothing: no reason, no exception, no "maybe", "usually" or "if possible", and no earlier version of it.',
+          'Nothing in another place of the plan says otherwise or says more on the same thing.',
+          'Say what is left out, under such a heading or in words like "not part of it". List what is not decided yet in the same way, under a heading like "Open" or in words like "not decided yet", and without an answer.',
+          'If the person contradicts themselves, name both sides, say that they contradict each other, and say what was settled.',
+          'Give the plan exactly one line `Status:`. It says `draft` until the person has approved this very plan, and `approved` from then on. Nothing else in the plan claims an approval.',
         ];
   return `${idea.opening}\n\nYou can ask me questions first.\n\n## What to hand over\n\n${bullets(lines)}\n`;
 };

@@ -25,8 +25,11 @@ The first check is the app's claim about itself. Only the second one proves a re
 **Run checks** on a full-stack app ends with the step `requirements`. It starts a second copy of the
 app with an empty database, observes it over HTTP from outside, restarts it, and, where the
 computer has a browser, opens each planned screen, follows a link to it, and fills in and sends each
-planned form. What a form saved is read back over HTTP and not from the page. A form is failed only
-for what the app was seen to do. When the rows cannot be read back, the browser gives up, or a form
+planned form. A screen must differ from what the app shows for an address nobody planned, once the
+repeated address is left out of both. What a form saved is read back over HTTP and not from the
+page. Where the accepted design lists that data by a text that was entered, the new row must be on
+that screen or on a later page of its list. Where no planned screen would show it, only the saving is
+judged and the result says so. A form is failed only for what the app was seen to do. When the rows cannot be read back, the browser gives up, or a form
 has several buttons and the one that was used sent nothing, it is not observed. The result is
 `AcceptanceEvidence` (`packages/domain/src/verification.ts`), bound to the source fingerprint, the
 plan fingerprint and a finished run. Evidence for anything else proves nothing.
@@ -34,7 +37,10 @@ plan fingerprint and a finished run. Evidence for anything else proves nothing.
 The headline counts only this evidence, for example "Checks passed · 23 of 25 requirements
 verified". What `tests/run.ts` prints about requirements is kept as the app's own claim and is
 never counted. The step fails when an observation or any other step of it failed, and also when
-this computer cannot run the copy at all.
+this computer cannot run the copy at all. An app that does not build or start is a failed result. A
+sandbox that gave way is a result of its own (exit code 2) that says nothing about the app. A step
+that did not fail can still have left something unseen: its output then begins with "Not fully
+verified" and says how many requirements nothing is known about.
 
 Run checks does not prove everything the qualifier does. The account screens, session expiry and
 invitation expiry are listed as not observed, and so is a form that no planned screen shows whole.
@@ -69,7 +75,13 @@ for, or for a requirement with priority `must`, fails the step
 inventory exactly once, with canonical paths, right hashes and right sizes. The manifest,
 provenance and accepted Product must agree on the project, the snapshots and the source
 fingerprint, and the files must be the accepted source byte for byte. The plan inside the export
-must equal `--spec`. A clean-source export has no metadata, so it needs `--source-fingerprint`.
+must equal `--spec`, and its `specFingerprint` is worked out again from the snapshots, the data model,
+the exported design and versioned requirements. The fingerprint does not cover the predicates, traces
+and gaps: they follow from the accepted System, which an export does not carry in full. A complete
+export without a plan is refused. A clean-source export has no metadata, so it needs
+`--source-fingerprint`, and the verdict says `plan not-compared`. Every file must be valid UTF-8
+without NUL, so no two trees can share a fingerprint. Credentials are looked for with the product's
+own rules.
 This shows that the folder is consistent. It is not a signature: someone who rewrites every file
 and all metadata together is caught only by `--spec` or a fingerprint from elsewhere.
 
@@ -80,7 +92,13 @@ secret. The same probe is first run in an open container, to show that it can se
 Install reaches only the npm registry. Scripts run with no network. The served app has its
 source mounted read-only and is on a network without a gateway. The repository's `typecheck`
 and `test` scripts run in a separate copy, so they cannot change the app that is judged. The
-browser goes through a proxy that reaches only the app.
+browser goes through a proxy that reaches only the app. Service workers are bypassed, and what the
+evaluator reads back it asks for itself, with the browser's cookies but without the page.
+
+**Screens and forms.** The same rules as in Run checks decide whether a screen is there and whether a
+saved row is shown. Where the export carries no design, only the saving is judged. Among several
+forms with the needed fields, the one that adds a row counts. Pages that poll or stream are looked at
+once they have settled, after 10 seconds at most.
 
 **Evidence.** Every step is a receipt with its command, exit code, duration and status. A step
 whose prerequisite did not pass is `not-run`. `packages/application/src/acceptance/coverage.mjs` names the receipts
@@ -89,30 +107,80 @@ kind the table does not know counts as unproved. The verdict records the source 
 fingerprints, the runtime image and a hash of the evaluator's own files.
 
 `--postgres` repeats the API and restart checks against a disposable `postgres:18.7-alpine` that
-only the app can reach, including four concurrent overlapping bookings that must give exactly
-one `201` and three `409`.
+only the app can reach. For every no-overlap rule, six rounds of four different ranges that overlap
+each other are sent at once, and each round must give exactly one `201` and three `409`. A few
+requests before each round open the app's connections, because rows sent while these open are saved
+one after the other and show no race.
 
 Everything a run creates carries its label and is removed at the end, also after an error or an
 interruption. The step `cleanup` fails if anything is left.
 
+## What the API checks try
+
+`packages/application/src/acceptance/api-checks.mjs` and `rule-checks.mjs` judge the app from the
+data model alone. `samples.mjs` works out the values: it keeps ordered fields in order whatever
+their type and place, finds values that no known row has, and starts each row in its first state.
+
+- **Rows:** a row with only what is required and one with every field. Pages are judged by how many
+  rows they have, because the plan leaves the order open. A filter is tried with every value of an enum.
+- **Changes:** two changes that leave out each other's fields. What is not sent must stay.
+- **Validation:** for every field, on create and on update: `null` and blank text where a value is
+  needed, the wrong type, an option that does not exist, a day that does not exist, and values past
+  a limit. A NUL character must be refused with `422` or kept as it is.
+- **Unique values:** adding a taken value, changing a row to one, and rows that differ in one field only.
+- **No overlap:** ranges over the start, over the end, inside, around and the same are refused.
+  Ranges that touch, or that have another scope, are accepted. A range that is empty or ends before
+  it starts is `422`, also without an `ordered` rule. Changes are tried the same way.
+- **States:** a new row in every other state, and from every state that can be reached every step the
+  plan does not allow, and every one it does.
+- **Empty scope fields:** an optional field that is left out, `null`, empty or blank counts as one
+  value in `no-overlap`, `limit` and `unique-together`. An app may refuse blank text with `422` instead.
+- **Restart:** every row that was created and not deleted has to be there, before the restart and after it.
+
+An entity is judged by the operations it has. Where nobody can add rows, the ones that are there are
+used. A probe the plan leaves no way for is named in the receipt. A step for which there is none at
+all is `not-run`, so its requirement is not covered: for example a rule about rows nobody can add, or
+an order that the limits of the fields already keep.
+
+`packages/application/tests/api-checks.test.ts` tries this on a small reference app
+(`reference-app.ts`) that keeps the HTTP contract for any data model. With each named defect the
+right requirement must fail. Without one, 34 plans and several habits the contract allows must pass.
+
 ## Sign-in, roles and tenants
 
 `packages/application/src/acceptance/auth-checks.mjs` checks an app whose data model has an `access` contract. It reads the
-contract from the specification and works out again what each role may do. It exports:
+contract from the specification and works out again what each role may do. A probe is sent only for an
+operation the entity has, and a row is made by someone who may make it and every row it points at. It
+exports:
 
 - `runAuthSteps({ ledger, prefix, base, spec, tag, requires })`: visitors, cookies, uniform sign-in
-  errors, session fixation and revocation, forged origins, invitations, members, the last
-  administrator, the limit on guesses, every role with every entity, own rows, guards, and a second
-  organization that tries to reach the first. It signs up about 20 organizations, and the app allows
-  30 from one address in an hour.
-- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation } })`: expiry, and the limits on signing
-  up and on guessing links. It uses the limits up, so give it a server and database of its own, started
-  with those lifetimes in seconds.
+  errors, session fixation and revocation, forged origins, error answers that show the server's own
+  code, invitations, members, the last administrator, the limit on guesses, every role with every
+  entity, own rows with every filter and page, every value of every guard, and a second organization
+  that tries to reach the first. It signs up 18 organizations, and the app allows 30 from one address
+  in an hour.
+- `runAuthLimitSteps({ ..., lifetimes: { idle, max, invitation }, proxied })`: expiry, and the limits on
+  signing up, on guessing links and on guessing passwords from one address. It uses the limits up, so
+  give it a server and database of its own, started with those lifetimes in seconds. With
+  `TRUSTED_PROXIES=1` for that server and `proxied: true` it plays several addresses, and adds the
+  receipt `account-limit`: many addresses are stopped, and one alone cannot keep the owner out.
 - `signUpClient(base, tag)`: a signed-in client for `runApiSteps` and `checkPersistence`, which take it
   as `client`. `client.browser.cookies` holds its cookies for a real browser.
 
+`packages/application/src/acceptance/auth-source.mjs` judges what no request can show, from text and without running anything:
+
+- `authSourceFindings({ spec, files, dump, secrets })` reads `drizzle/*.sql` and `server/**` of the
+  export: the cost of the password hash, whether passwords and tokens are hashed before they are
+  stored, and whether every foreign key and unique rule includes the organization. `dump` is a
+  database after use as text, for example from `pg_dump`, and `secrets` the passwords and tokens used
+  against it, which must not be in there. It returns `problems` and `unproved`. Code it cannot follow
+  is `unproved` and never a problem.
+- `runAuthSourceStep({ ledger, requires, ... })` is the same as one receipt, `auth-source`.
+
 `scripts/qualify/mutations/claimwell-auth.json` lists defects for the Claimwell application
 (`scripts/lifecycle/claimwell.json`). One of them, `last-admin-race`, shows only on PostgreSQL.
+Claimwell has no `unique-together` rule and no child of a claim. The defects that need one are planted
+in another app, in `packages/application/tests/auth-checks.test.ts`.
 
 ## Mutation controls
 
@@ -130,7 +198,10 @@ node scripts/qualify/mutation-controls.mjs --repo <folder> --spec <spec.json>   
 The specification is the `implementation` part of the export's `.vpp/product.json`. The list
 includes an app that prints perfect test results for behaviour it does not have, a screen that
 shows another screen's content, a link that leads elsewhere, a page that calls another port on
-the computer, and a build that rewrites the source.
+the computer, and a build that rewrites the source. `lendwell-rules.json`, `moveplan-generated.json`
+and `claimwell-auth.json` belong to the other applications of `scripts/lifecycle`.
+`packages/application/tests/mutation-lists.test.ts` checks that every defect still applies once to
+what the generator writes.
 
 ## Test layout and time
 
@@ -158,9 +229,12 @@ worker, 52 to 57 s with two workers and enough memory.
 The qualifier exits 0 only when every receipt passed, 1 when a step failed or was not
 run, and 2 when it could not judge, for example without a container engine.
 
-It exits 3 with the verdict INVALID when only the container engine gave way, for example because
-it did not answer in time. Such a run is no pass and says nothing about the app. One real failure
-in the same run makes it FAILED.
+It exits 3 with the verdict INVALID when only the evaluation itself gave way: the container engine, the
+disposable PostgreSQL, the browser, the clean-up, or the npm registry during the install. Such a run is
+no pass and says nothing about the app. One real failure in the same run makes it FAILED. What counts
+is what the engine says about a container, never what the app printed or which code it chose to end
+with. When an install fails, the evaluator asks the registry itself before it blames either side.
+Text from the app is printed without control characters and behind a `|`.
 
 ## What a pass does not prove
 
@@ -169,6 +243,9 @@ in the same run makes it FAILED.
   shape.
 - The sign-in checks compare the time of a wrong password with that of an unknown email only roughly.
   They run over http, so `Secure` and `__Host-` cookies are not covered by them.
+- `auth-source` follows names through text. It can miss a defect that is written in a way it does not
+  know. Only a dump shows what was really stored.
+- Nothing here starts `pnpm dev`. `packages/domain/tests/fullstack-dev-server.test.ts` does.
 - The browser checks cover one headless Chrome, three widths, and axe-core's
   serious and critical rules. They do not prove visual design or every accessible
   name.
@@ -176,8 +253,14 @@ in the same run makes it FAILED.
   prove that links lead to each screen and that a filled form sends its values. The
   qualifier repeats both in a real browser against the real server.
 - A form predicate is proved only when some screen has a form for that entity.
+- The page's own scripts run beside the ones that read the page. A page that replaces built-in DOM
+  functions could misreport what it shows, but not what the server holds.
+- When the engine stops in the middle of the API checks, a step is INVALID only if the engine is still
+  gone right after it.
 - The qualifier's sample values are simple. An invariant that only fails for
   unusual data can pass.
+- What the plan leaves no way to try is not proved. A receipt that passed names the probes it had
+  to leave out.
 - Containers share the kernel of the engine's Linux machine. A kernel flaw is not covered.
 - Volumes have no size limit, so an app can still fill the engine's disk during a run.
 

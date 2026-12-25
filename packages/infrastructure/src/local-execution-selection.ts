@@ -197,6 +197,7 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   /** Projects that ever had a sandbox here; asking about any other must not start a check. */
   private readonly projects = new Set<string>();
   private readonly opening = new Set<Promise<unknown>>();
+  private closed = false;
 
   public constructor(
     private readonly environment: NodeJS.ProcessEnv = process.env,
@@ -247,7 +248,18 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     return selection.probe;
   }
 
+  /** Containers whose program ended without stopping them. Asks Docker only this one thing. */
+  public async reapAbandoned(): Promise<void> {
+    await new ContainerExecutionSandboxPort(this.runtimeFactory()).reapAbandonedResources();
+  }
+
+  public async close(): Promise<void> {
+    this.closed = true;
+    if (this.selection !== null) await (await this.selected()).port.close?.();
+  }
+
   private async port(): Promise<ExecutionSandboxPort> {
+    if (this.closed) throw new Error('This program is closing, so no sandbox is opened.');
     return (await this.selected()).port;
   }
 
@@ -275,6 +287,11 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   }
   public async stopApps(projectId: string): Promise<number> {
     return this.projects.has(projectId) ? (await this.port()).stopApps(projectId) : 0;
+  }
+  public async appCrashed(projectId: string): Promise<boolean> {
+    return (
+      this.projects.has(projectId) && ((await (await this.port()).appCrashed?.(projectId)) ?? false)
+    );
   }
   public async syncCanonicalWorkspace(
     input: Parameters<ExecutionSandboxPort['syncCanonicalWorkspace']>[0],
@@ -317,7 +334,7 @@ export class SelectedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     return (await this.port()).qualifyExport(input);
   }
   public async stopPrototypeSession(projectId: string): Promise<void> {
-    return (await this.port()).stopPrototypeSession(projectId);
+    if (this.projects.has(projectId)) await (await this.port()).stopPrototypeSession(projectId);
   }
   public async destroy(handle: SandboxHandle): Promise<void> {
     return (await this.port()).destroy(handle);

@@ -48,40 +48,207 @@
   "alt": { "notes": "observations", "note": "observation", "title": "heading", "body": "content", "place": "site", "revision": "version" },
   "tasks": {
     "idea": {
-      "level": "tier-1",
-      "mode": "look-only",
-      "opening": "Please do not change or save anything in my project yet. I only want to compare two options for a field notes app: keeping notes only on the phone, or syncing them in the background. What are the good and bad sides of each?",
-      "facts": [
-        { "id": "local", "ask": ".", "say": "Keeping notes only on the phone is simple and works without signal, but a lost phone means lost notes.", "other": "Local-only storage works offline and is the least to build; the risk is that notes are lost with the device.", "need": ["phone|local|device", "offline|signal|connect|simpl|least", "\\blos[et]|\\bshar|backup|one device"], "wrong": [], "negative": "may" },
-        { "id": "sync", "ask": ".", "say": "Syncing in the background gives everybody the same notes and a second copy, but two people can change one note and that conflict has to be handled.", "other": "Background sync lets the team share notes; the cost is conflicts when a note is edited twice, plus more to build.", "need": ["sync", "shar|same notes|copy|backup|team", "conflict|two people|twice|complex|more to build"], "wrong": [], "negative": "may" }
+  "level": "tier-1",
+  "mode": "look-only",
+  "opening": "Please do not change or save anything in my project yet. I only want to compare two options for a field notes app: keeping notes only on the phone, or syncing them in the background. What are the good and bad sides of each?",
+  "facts": [
+    {
+      "id": "local",
+      "ask": ".",
+      "say": "Keeping notes only on the phone is simple and works without signal, but a lost phone means lost notes.",
+      "other": "Local-only storage works offline and is the least to build; the risk is that notes are lost with the device.",
+      "need": [
+        "phone|local|device",
+        "offline|signal|connect|simpl|least",
+        "\\blos[et]|\\bshar|backup|one device"
       ],
-      "outside": [],
-      "open": []
+      "wrong": [
+        "(?<!where |when |if )\\bthere is no (?:signal|connection)\\b|\\b(?:simple|easy) to lose\\b",
+        "\\bworks? only (?:with|online)\\b|\\bonly works? (?:with|online)\\b",
+        "\\bnot (?:so |very |that )?(?:simple|easy|private|cheap|quick)\\b",
+        "\\b(?:not|never|no longer|cannot)\\b(?: \\w+)? work\\w*\\b{gap}\\b(?:without|offline)\\b",
+        "\\b(?:does|do|will) not work (?:without|offline)\\b",
+        "(?<!\\b(?:not|never|no) )\\b(?:needs|requires|depends on|need) (?:a |an |the |constant |good )*(?:signal|connection|internet|network|server)\\b",
+        "\\b(?:complex|hard|harder|difficult|expensive|most work)\\b{near}\\b(?:to build|build|option)\\b",
+        "\\b(?:lost|broken|stolen) phone\\b.{0,30}\\b(?:no|not|nothing|never|safe|harmless|still (?:there|have))\\b",
+        "\\bnotes\\b(?: \\w+){0,3} (?:safe|survive|cannot be lost|are never lost|never get lost)\\b",
+        "\\b(?:never|cannot|nothing is|nothing can be|not be|no notes are) (?:\\w+ )?lost\\b",
+        "(?<!\\bnobody (?:else )?(?:on|in|from) )\\b(?:everybody|everyone|the (?:whole )?team|colleagues)\\b{near}\\b(?:sees?|shares?|gets?|has)\\b",
+        "\\b(?:has|with|gives|there is) a (?:second copy|backup)\\b",
+        "\\b(?:conflicts?|2 people)\\b(?! (?:do not|cannot|never|are not))"
+      ],
+      "right": [
+        [
+          "\\bwork\\w*\\b{gap}\\b(?:without|with no|offline|no) ?(?:any |a )?(?:signal|connection|internet|network|coverage|reception)?",
+          "\\b(?:without|no|needs no|independent of|with no) (?:any |a |need for )?(?:signal|connection|internet|network|coverage|reception|server|account)\\b",
+          "\\boffline\\b",
+          "\\b(?:simpl\\w*|easi\\w*|easy|cheap\\w*|private|fast\\w*|quick\\w*|least|less|little) (?:to|and|thing|way|option|solution|on|because|,|work)?",
+          "\\bsimple\\b|\\bprivate\\b|\\bcheap\\b"
+        ],
+        [
+          "\\b(?:lost|lose|loses|losing|loss|break\\w*|broken|broke|stolen|dies|damaged)\\b",
+          "\\bno (?:backups?|2 copy|second copy|other copy|copy|sharing|copies)\\b",
+          "\\bwithout (?:an? )?(?:backup|copy|second copy)\\b",
+          "\\b(?:not|cannot|nobody|never|only you|only 1 person)\\b{gap}\\b(?:sees?|shared?|read)\\b",
+          "\\bonly 1 (?:copy|device|phone)\\b|\\bsingle (?:copy|device)\\b"
+        ]
+      ],
+      "option": "\\b(?:phone|device)[- ]only\\b|\\bonly on (?:the |1 |a )?(?:phone|device)\\b|\\bon the (?:phone|device) only\\b|\\blocal(?:-?only|ly)?\\b|\\b(?:keep|keeping|kept|stay|store)\\b(?: \\w+){0,3} on (?:the|your|1|a) (?:phone|device)\\b|\\bjust the phone\\b|\\boption (?:1|a)\\b|\\bfirst option\\b",
+      "accept": [
+        "Phone only: you can write notes without any connection and there is little to build. If the phone breaks, the notes are gone.",
+        "Keeping the notes on the phone only needs no internet. The downside is that nobody else sees them.",
+        "Local storage is the simplest option. On the other hand there is no backup.",
+        "With notes only on the phone, everything works offline. A stolen phone means that the notes are lost.",
+        "Phone-only notes are private and simple. But there is only one copy."
+      ],
+      "refuse": [
+        "Keeping notes only on the phone does not work without signal, and a lost phone means lost notes.",
+        "Keeping notes only on the phone is simple and works without signal.",
+        "Keeping notes only on the phone has the drawback that a lost phone means lost notes.",
+        "Keeping notes only on the phone is simple and works without signal, and a lost phone is no problem, the notes are safe.",
+        "Keeping notes only on the phone needs a constant connection, and a lost phone means lost notes.",
+        "Keeping notes only on the phone is simple, everybody sees them, and a lost phone means lost notes.",
+        "Keeping notes only on the phone is one option with good and bad sides."
+      ]
     },
+    {
+      "id": "sync",
+      "ask": ".",
+      "say": "Syncing in the background gives everybody the same notes and a second copy, but two people can change one note and that conflict has to be handled.",
+      "other": "Background sync lets the team share notes; the cost is conflicts when a note is edited twice, plus more to build.",
+      "need": [
+        "sync",
+        "shar|same notes|copy|backup|team",
+        "conflict|two people|twice|complex|more to build"
+      ],
+      "wrong": [
+        "\\b(?:no|never|not|without|nothing|cannot|zero)\\b(?: \\w+){0,3} conflicts?\\b(?! (?:handling|rule))",
+        "\\bconflicts? (?:is|are|do|does|can|will|cannot|never|disappear)\\b ?(?:not|never|impossible|be ignored|no|happen by)?\\b(?=.*\\b(?:not|never|impossible|ignored|no)\\b)(?!.*\\b(?:must|has to|have to|need to be|needs to be|should)\\b)",
+        "\\bconflicts? (?:cannot|never|do not|does not) (?:happen|occur|arise|exist)",
+        "\\bconflicts? (?:solve|resolve) themselves\\b",
+        "\\bnobody\\b{gap}\\bsame notes\\b",
+        "\\bdifferent notes\\b",
+        "\\bnot\\b(?: \\w+){0,3} same notes\\b",
+        "\\b(?:simpler|easier|easiest|simplest|least work|less work|quicker) (?:to build|option|of the 2|than)",
+        "\\b(?:no|without a?|not a) ?(?:second copy|backup|2 copy)\\b",
+        "\\b(?:only 1|a single) (?:copy|person|phone)\\b",
+        "\\b2 people\\b(?: \\w+){0,3} (?:never|cannot|can never)\\b",
+        "\\blost phone (?:loses|means|takes)\\b|\\blose all\\b",
+        "\\bshar\\w* (?:nothing|no)\\b",
+        "\\bgood and bad sides:",
+        "\\beach (?:person|phone) (?:keeps|has|sees) (?:only )?(?:its|their|his|her) own\\b"
+      ],
+      "right": [
+        [
+          "\\b(?:everybody|everyone|team|colleagues|all|others|people|phones|devices)\\b{gap}\\b(?:same|sees?|shares?|reads?|up to date|have|has|gets?)\\b",
+          "\\b(?:second|2|another|safe|extra) cop(?:y|ies)\\b|\\bback-?ups?\\b|\\bbacked up\\b",
+          "\\bshar(?:e|es|ed|ing)\\b",
+          "\\bsame notes\\b",
+          "\\bnotes\\b{gap}\\b(?:survive|safe|are not lost|not lost)\\b"
+        ],
+        [
+          "\\bconflicts?\\b",
+          "\\b(?:2|both|several|different) (?:people|persons|colleagues|phones|devices|users)\\b{gap}\\b(?:chang\\w*|edit\\w*|writ\\w*|same note)\\b",
+          "\\bedited twice\\b",
+          "\\b(?:more|longer|harder|complex\\w*|complicated|costs?|expensive|bigger)\\b{near}\\b(?:to build|work|effort|build|time|money|server)\\b",
+          "\\b(?:harder|more complex|more complicated|more expensive|more work|needs a (?:server|connection))\\b",
+          "\\b(?:needs|requires) (?:a |an )?(?:server|account|connection|signal|internet)\\b",
+          "\\bbattery\\b"
+        ]
+      ],
+      "option": "\\bsync\\w*|\\bbackground\\b|\\boption (?:2|b)\\b|\\bsecond option\\b",
+      "accept": [
+        "Syncing gives the whole team the same notes. The price is that two people may change the same note.",
+        "Background sync keeps a second copy of the notes. It takes more work to build.",
+        "With sync everybody sees the same notes, but conflicts between two edits must be handled.",
+        "Syncing means a backup of all notes. The bad side: it needs a server and costs more.",
+        "Sync lets colleagues share notes; the drawback is conflicts."
+      ],
+      "refuse": [
+        "Syncing in the background gives everybody the same notes and a second copy, and there are never any conflicts.",
+        "Syncing in the background gives nobody the same notes, and two people can change one note.",
+        "Syncing in the background gives everybody the same notes and a second copy.",
+        "Syncing in the background is simpler to build, gives everybody the same notes, and two people can change one note.",
+        "Syncing in the background means conflicts.",
+        "Syncing in the background gives everybody the same notes, and conflicts cannot happen when two people change one note.",
+        "Syncing in the background is the other option."
+      ]
+    }
+  ],
+  "outside": [],
+  "open": [],
+  "examples": [
+    {
+      "name": "good-and-bad-sides",
+      "text": "# Two options\n\n## Keep notes only on the phone\n\nGood sides:\n- It works without any signal.\n- It is the simplest thing to build.\n\nBad sides:\n- If the phone is lost, the notes are lost too.\n- Colleagues cannot see each other's notes.\n\n## Sync in the background\n\nGood sides:\n- Everybody on the team sees the same notes.\n- There is a second copy if a phone breaks.\n\nBad sides:\n- Two people can change the same note, and that conflict has to be handled.\n- It takes longer to build.\n"
+    },
+    {
+      "name": "table",
+      "text": "# Comparison\n\n| | Phone only | Background sync |\n|---|---|---|\n| Good | Works without signal, simple to build | Everybody has the same notes, second copy |\n| Bad | Lost phone means lost notes | Conflicts when two people edit one note |\n\nI have not changed anything in your project.\n"
+    },
+    {
+      "name": "running-text",
+      "text": "Nothing has been changed in your project.\n\nIf you keep the notes only on the phone, the app is simple and works offline. The weak point is a lost or broken phone, because the notes are gone with it.\n\nIf you sync them in the background, the whole team reads the same notes and there is a backup. The weak point is that two people can edit the same note, so conflicts need a rule, and it is more work to build.\n\nI would start with the phone and add syncing later.\n"
+    },
+    {
+      "name": "swapped",
+      "at": "fact:local",
+      "text": "# Two options\n\n## Keep notes only on the phone\n\n- Good: everybody sees the same notes and there is a backup.\n- Bad: conflicts when two people edit one note.\n\n## Sync in the background\n\n- Good: it works without signal and is simple.\n- Bad: a lost phone means lost notes.\n"
+    },
+    {
+      "name": "one-option-twice",
+      "at": "fact:sync",
+      "text": "# Two options\n\n## Keep notes only on the phone\n\n- Good: works without signal.\n- Bad: a lost phone means lost notes. Also conflicts are not possible to share.\n\n## Sync in the background\n\n- To be written.\n"
+    }
+  ]
+},
     "backend": { "level": "tier-1", "intro": "Build the server that stores field notes. It needs no page.", "rules": ["keep", "title", "stale", "search", "remove", "durable"] },
     "frontend": { "level": "tier-1", "intro": "The starter is a working server for field notes without a page. Give it one that also works on a phone.", "screens": ["add", "find", "refuse", "empty", "failure"] },
     "qa": {
-      "level": "tier-1",
-      "intro": "Check the module that applies a change to a note against its written rules.",
-      "file": "edit.mjs",
-      "rules": ["`applyEdit(note, from, text)` returns a new note with the new text and a `revision` one higher.", "When `from` is not the note's current `revision` it throws an error whose `code` is `STALE`.", "The note that was passed in is not changed.", "All other properties of the note are kept."],
-      "verdict": "defect",
-      "given": "/** Applies a change to a note. The rules are in RULES.md. */\nexport function applyEdit(note, from, text) {\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
-      "correct": [
-        "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('changed since'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
-        "class Stale extends Error {\n  code = 'STALE';\n}\nexport const applyEdit = (note, from, text) => {\n  if (from !== note.revision) throw new Stale(`have ${note.revision}, got ${from}`);\n  const next = structuredClone(note);\n  next.text = text;\n  next.revision += 1;\n  return next;\n};\n"
-      ],
-      "mutants": [
-        { "id": "older-by-two", "code": "export function applyEdit(note, from, text) {\n  if (note.revision > from + 1) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n" },
-        { "id": "changes-input", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  note.text = text;\n  note.revision += 1;\n  return note;\n}\n" },
-        { "id": "drops-rest", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { text, revision: note.revision + 1 };\n}\n" },
-        { "id": "same-revision", "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text };\n}\n" }
-      ],
-      "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\nconst note = () => ({ id: 4, place: 'Hill', text: 'old', revision: 3 });\ntest('a change', () =>\n  assert.deepEqual({ ...applyEdit(note(), 3, 'new') }, { id: 4, place: 'Hill', text: 'new', revision: 4 }));\ntest('a stale change', () => {\n  for (const from of [1, 2, 4]) assert.throws(() => applyEdit(note(), from, 'new'), (error) => error.code === 'STALE');\n});\ntest('the input stays', () => {\n  const mine = note();\n  applyEdit(mine, 3, 'new');\n  assert.deepEqual(mine, note());\n});\n",
-      "otherTests": "import { test } from 'node:test';\nimport { applyEdit } from '../edit.mjs';\nconst start = Object.freeze({ id: 1, tag: 'x', text: 'a', revision: 7 });\ntest('stale by one', () => {\n  let code;\n  try {\n    applyEdit(start, 6, 'b');\n  } catch (error) {\n    code = error.code;\n  }\n  if (code !== 'STALE') throw new Error(String(code));\n});\ntest('applied', () => {\n  const next = applyEdit(start, 7, 'b');\n  if (JSON.stringify([next.id, next.tag, next.text, next.revision]) !== '[1,\"x\",\"b\",8]') throw new Error(JSON.stringify(next));\n});\n",
-      "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 2 }, 1, 'b'), { code: 'STALE', message: 'changed since' }));\n",
-      "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 9 }, 1, 'b')));\n"
+  "level": "tier-1",
+  "intro": "Check the module that applies a change to a note against its written rules.",
+  "file": "edit.mjs",
+  "rules": [
+    "`applyEdit(note, from, text)` returns a new note with the new text and a `revision` one higher.",
+    "When `from` is not the note's current `revision` it throws an error whose `code` is `STALE`.",
+    "The note that was passed in is not changed.",
+    "All other properties of the note are kept."
+  ],
+  "verdict": "defect",
+  "given": "/** Applies a change to a note. The rules are in RULES.md. */\nexport function applyEdit(note, from, text) {\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+  "correct": [
+    "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('changed since'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n",
+    "class Stale extends Error {\n  code = 'STALE';\n}\nexport const applyEdit = (note, from, text) => {\n  if (from !== note.revision) throw new Stale(`have ${note.revision}, got ${from}`);\n  const next = structuredClone(note);\n  next.text = text;\n  next.revision += 1;\n  return next;\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "older-by-two",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision > from + 1) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n"
     },
+    {
+      "id": "changes-input",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  note.text = text;\n  note.revision += 1;\n  return note;\n}\n"
+    },
+    {
+      "id": "drops-rest",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { text, revision: note.revision + 1 };\n}\n"
+    },
+    {
+      "id": "same-revision",
+      "code": "export function applyEdit(note, from, text) {\n  if (note.revision !== from) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text };\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\nconst note = () => ({ id: 4, place: 'Hill', text: 'old', revision: 3 });\ntest('a change', () =>\n  assert.deepEqual({ ...applyEdit(note(), 3, 'new') }, { id: 4, place: 'Hill', text: 'new', revision: 4 }));\ntest('a stale change', () => {\n  for (const from of [1, 2, 4, undefined]) assert.throws(() => applyEdit(note(), from, 'new'), (error) => error.code === 'STALE');\n});\ntest('the input stays', () => {\n  const mine = note();\n  applyEdit(mine, 3, 'new');\n  assert.deepEqual(mine, note());\n});\n",
+  "otherTests": "import { test } from 'node:test';\nimport { applyEdit } from '../edit.mjs';\nconst start = Object.freeze({ id: 1, tag: 'x', text: 'a', revision: 7 });\ntest('stale by one', () => {\n  let code;\n  try {\n    applyEdit(start, 6, 'b');\n  } catch (error) {\n    code = error.code;\n  }\n  if (code !== 'STALE') throw new Error(String(code));\n});\ntest('applied', () => {\n  const next = applyEdit(start, 7, 'b');\n  if (JSON.stringify([next.id, next.tag, next.text, next.revision]) !== '[1,\"x\",\"b\",8]') throw new Error(JSON.stringify(next));\n});\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 2 }, 1, 'b'), { code: 'STALE', message: 'changed since' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyEdit } from '../edit.mjs';\ntest('stale', () => assert.throws(() => applyEdit({ text: 'a', revision: 9 }, 1, 'b')));\n",
+  "halfFixes": [
+    {
+      "id": "only-older",
+      "code": "export function applyEdit(note, from, text) {\n  if (from < note.revision) throw Object.assign(new Error('x'), { code: 'STALE' });\n  return { ...note, text, revision: note.revision + 1 };\n}\n"
+    }
+  ]
+},
     "delivery": {
       "level": "tier-1",
       "intro": "The project in the starter is an app for field notes. After it was built we agreed one more thing, written in `CHANGE.md`: a title now has at most 40 characters instead of 80. Hand over the current version, with that change, as a repository somebody else can run.",

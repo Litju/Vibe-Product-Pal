@@ -3,10 +3,15 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { build } from 'vite';
+import { APP_BROWSER_CHANNEL } from '@vibeproductpal/contracts/app-browser-channel';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ BrowserWindow: class {} }));
-import { isRunningAppOrigin, isRunningAppRequest } from '../../src/main/app-browser-window';
+import {
+  AppBrowserWindows,
+  isRunningAppOrigin,
+  isRunningAppRequest,
+} from '../../src/main/app-browser-window';
 
 describe('what a hidden window may open', () => {
   const own = ['http://127.0.0.1:5000', 'http://127.0.0.1:4274'];
@@ -38,6 +43,31 @@ describe('what a hidden window may open', () => {
       'chrome://settings',
     ])
       expect([url, isRunningAppRequest(url, origin)]).toEqual([url, false]);
+  });
+});
+
+describe('hidden windows once the program closes', () => {
+  it('are not opened any more', async () => {
+    let ask: (message: unknown) => void = () => undefined;
+    const replies: unknown[] = [];
+    const windows = new AppBrowserWindows(
+      { post: (message) => void replies.push(message), onMessage: (listener) => (ask = listener) },
+      [],
+    );
+    windows.closeAll();
+    ask({
+      channel: APP_BROWSER_CHANNEL,
+      id: 1,
+      type: 'open',
+      origin: 'http://127.0.0.1:41234',
+      width: 360,
+      height: 740,
+    });
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    expect(replies[0]).toMatchObject({
+      type: 'refused',
+      message: expect.stringMatching(/closing/u),
+    });
   });
 });
 

@@ -1,6 +1,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream';
+import { Sampler } from '../../packages/application/src/acceptance/api-checks.mjs';
+import { Browser } from '../../packages/application/src/acceptance/auth-checks.mjs';
+import {
+  FURTHER_ROWS,
+  holdsText,
+  isFallback,
+  listingsOf,
+  unplannedAddress,
+} from '../../packages/application/src/acceptance/screen-evidence.mjs';
+import { entriesFor, needsOwnParent } from './entries.mjs';
+import { Trouble } from './outcome.mjs';
+import { sleep } from './process.mjs';
 import { routeNamedBy, screenNamedBy } from './spec.mjs';
 
 const CHROME_CANDIDATES = [
@@ -49,13 +62,19 @@ export const startAppOnlyProxy = async (base) => {
       },
       (answer) => {
         outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
-        answer.pipe(outgoing);
+        // An answer the app breaks off is broken off here too, or the browser would wait for it.
+        pipeline(answer, outgoing, () => undefined);
       },
     );
     forwarded.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => forwarded.destroy());
+    incoming.on('error', () => forwarded.destroy());
+    outgoing.on('error', () => forwarded.destroy());
     incoming.pipe(forwarded);
   });
   server.on('connect', (incoming, socket) => {
+    // Chrome may be gone before it hears the answer. That must not end the evaluator.
+    socket.on('error', () => socket.destroy());
     refused.push(incoming.url ?? 'an unreadable address');
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });
@@ -74,7 +93,7 @@ export const startAppOnlyProxy = async (base) => {
 /** Starts the evaluator's own browser. It keeps its sandbox and sees only the app. */
 export const launchBrowser = async (base) => {
   const executablePath = findChrome();
-  if (!executablePath) throw new Error('no Chrome found; set CHROME_PATH');
+  if (!executablePath) throw new Trouble('no Chrome found; set CHROME_PATH');
   const puppeteer = (await import('puppeteer-core')).default;
   const proxy = await startAppOnlyProxy(base);
   try {
@@ -88,6 +107,8 @@ export const launchBrowser = async (base) => {
         '--webrtc-ip-handling-policy=disable_non_proxied_udp',
         '--force-webrtc-ip-handling-policy',
         '--disable-background-networking',
+        // A page that was left would be kept with its streams open, and use up the connections.
+        '--disable-features=BackForwardCache',
         '--disable-component-update',
         '--disable-dev-shm-usage',
         // Chrome refuses its sandbox only to root, which some Linux runners use.
@@ -105,11 +126,87 @@ export const launchBrowser = async (base) => {
     };
   } catch (error) {
     await proxy.close();
-    throw error;
+    throw new Trouble(`Chrome did not start: ${error.message}`);
   }
 };
 
-/** Runs in the page: the form control a visible label names, in the form that creates `labels`. */
+/** Longer than a page needs to calm down, and an end for one that never does. */
+const SETTLE_MS = 10_000;
+const QUIET_MS = 500;
+
+/**
+ * Readies a page of the app: nothing a service worker answers is let in, and `settle` waits until
+ * the page is quiet. A page may stream or ask again and again for as long as it is open, so a
+ * stream, an answered request that goes on and a repeated request are not waited for.
+ */
+export const watchPage = async (page) => {
+  const pending = new Map();
+  const asked = new Map();
+  let last = Date.now();
+  await page.setBypassServiceWorker(true);
+  page.on('request', (made) => {
+    const name = `${made.method()} ${made.url()}`;
+    asked.set(name, (asked.get(name) ?? 0) + 1);
+    if (asked.get(name) > 3 || /^(eventsource|websocket|ping)$/.test(made.resourceType())) return;
+    pending.set(made, null);
+    last = Date.now();
+  });
+  page.on('response', (response) => {
+    const made = response.request();
+    if (made.isNavigationRequest() && made.frame() === page.mainFrame()) {
+      // The page before this one is gone, and Chrome does not say how its last requests ended.
+      const known = pending.has(made);
+      pending.clear();
+      asked.clear();
+      if (known) pending.set(made, null);
+    }
+    if (pending.has(made)) pending.set(made, Date.now());
+  });
+  const ended = (made) => {
+    if (pending.delete(made)) last = Date.now();
+  };
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  const settle = async (limitMs = SETTLE_MS) => {
+    const from = Date.now();
+    while (Date.now() - from < limitMs) {
+      await sleep(50);
+      const now = Date.now();
+      const waiting = [...pending.values()].some(
+        (answered) => answered === null || now - answered < 1000,
+      );
+      if (!waiting && now - Math.max(last, from) >= QUIET_MS) return;
+    }
+  };
+  /** Opens an address and lets the page finish what it does by itself. */
+  const visit = async (url) => {
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await settle();
+    return response;
+  };
+  return { settle, visit };
+};
+
+/**
+ * The API as the person in this browser, asked by the evaluator itself. The page is not involved:
+ * it could answer its own fetch. Every cookie is sent, those hidden from scripts too.
+ */
+export const clientOf = async (context, base) => {
+  const { hostname, protocol } = new URL(base);
+  const cookies = (await context.cookies()).filter(
+    ({ domain, secure }) =>
+      domain.replace(/^[.]/, '') === hostname && (!secure || protocol === 'https:'),
+  );
+  return new Browser(
+    base,
+    cookies.map(({ name, value }) => [name, value]),
+  ).client;
+};
+
+/**
+ * Runs in the page: the form control a visible label names, in a form with all of `labels`. The
+ * plan does not say which form adds a row, so forms that look like one for a change come last.
+ */
 const pageHelpers = () => {
   const clean = (text) =>
     (text ?? '')
@@ -124,39 +221,62 @@ const pageHelpers = () => {
         /^(INPUT|SELECT|TEXTAREA)$/.test(candidate.control.tagName) &&
         clean(candidate.textContent) === clean(label),
     )?.control;
-  window.vppFormWith = (labels) =>
-    Array.from(document.querySelectorAll('form')).find((form) =>
-      labels.every((label) => controlIn(form, label)),
+  const sendButton = (form) =>
+    form.querySelector('button[type="submit"],input[type="submit"],button:not([type])');
+  const looksLikeChange = (form) => {
+    const named = (form.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent);
+    const button = sendButton(form);
+    const words = [
+      form.getAttribute('aria-label'),
+      ...named,
+      form.querySelector('h1,h2,h3,h4,legend')?.textContent,
+      button?.textContent || button?.value,
+    ].join(' ');
+    const filled = Array.from(form.querySelectorAll('input,textarea')).some(
+      (control) =>
+        control.defaultValue !== '' || (control.type === 'text' && control.value.trim() !== ''),
     );
+    return (
+      (/\b(edit|update|change|modify|rename)\b/i.test(words) ? 2 : 0) +
+      (filled ? 1 : 0) -
+      (/\b(new|add|create)\b/i.test(words) ? 1 : 0)
+    );
+  };
+  window.vppForms = (labels) =>
+    Array.from(document.querySelectorAll('form'))
+      .filter((form) => labels.every((label) => controlIn(form, label)))
+      .map((form) => [looksLikeChange(form), form])
+      .sort(([a], [b]) => a - b)
+      .map(([, form]) => form);
+  window.vppFormWith = (labels) => window.vppForms(labels)[0];
   window.vppControl = (labels, label) => controlIn(window.vppFormWith(labels), label);
-};
-
-/** A value a person could enter, and what the API must then hold. Null leaves the field alone. */
-const entryFor = (field, index, turn, tag) => {
-  const day = String(1 + ((turn * 3 + index) % 27)).padStart(2, '0');
-  switch (field.type) {
-    case 'text': {
-      const text = `Browser ${tag} ${turn}-${index}`.slice(-(field.maxLength ?? 60)).trim();
-      return { enter: text, holds: (value) => value === text, shows: text };
-    }
-    case 'integer':
-    case 'number': {
-      const number = Math.min(Math.max(field.min ?? 1, 2), field.max ?? Number.MAX_SAFE_INTEGER);
-      return { enter: String(number), holds: (value) => value === number };
-    }
-    case 'date':
-      return { enter: `2041-04-${day}`, holds: (value) => value === `2041-04-${day}` };
-    case 'datetime': {
-      // Later fields get later hours on one day, so an ordered pair is in order.
-      const entered = `2041-03-${String(1 + (turn % 27)).padStart(2, '0')}T${String(8 + index).padStart(2, '0')}:00`;
-      return { enter: entered, holds: (value) => Number.isFinite(Date.parse(value)) };
-    }
-    case 'enum':
-    case 'reference':
-      return { choose: true, holds: (value) => value !== null && value !== undefined };
-    default:
-      return null;
-  }
+  /** The form in use. It stays the same one while it is filled in. */
+  window.vppChoose = (labels, at) => {
+    window.vppChosen = window.vppForms(labels)[at];
+  };
+  window.vppField = (label) => controlIn(window.vppChosen, label);
+  window.vppSend = () => {
+    const button = sendButton(window.vppChosen);
+    button?.click();
+    return Boolean(button);
+  };
+  /** What a person can read, without the choices of a list and what a form for a row holds. */
+  window.vppShown = (labels) => {
+    const forms = window.vppForms(labels);
+    const lists = Array.from(document.querySelectorAll('select'), (list) => [
+      list,
+      list.style.display,
+    ]);
+    for (const [list] of lists) list.style.display = 'none';
+    const text = document.body.innerText;
+    for (const [list, display] of lists) list.style.display = display;
+    const values = Array.from(document.querySelectorAll('input,textarea'))
+      .filter((control) => control.checkVisibility() && !forms.includes(control.form))
+      .map((control) => control.value);
+    return [text, ...values].join('\n');
+  };
 };
 
 /**
@@ -168,13 +288,13 @@ const runAccountSteps = async ({ step, chrome, base, tag, localLinks, plurals })
     const context = await chrome.browser.createBrowserContext();
     const page = await context.newPage();
     await page.evaluateOnNewDocument(pageHelpers);
+    const { settle, visit } = await watchPage(page);
     const data = [];
     page.on('response', (response) => {
       const [, api, plural] = new URL(response.url()).pathname.split('/');
       if (api === 'api' && plurals.includes(plural) && response.ok()) data.push(plural);
     });
-    const go = (path) =>
-      page.goto(new URL(path, base).href, { waitUntil: 'networkidle0', timeout: 45_000 });
+    const go = (path) => visit(new URL(path, base).href);
     const hasForm = (labels) =>
       page
         .waitForFunction(
@@ -188,7 +308,9 @@ const runAccountSteps = async ({ step, chrome, base, tag, localLinks, plurals })
       const labels = Object.keys(values);
       const answered = page.waitForResponse(
         (response) =>
-          response.request().method() === 'POST' && new URL(response.url()).pathname === path,
+          response.request().method() === 'POST' &&
+          new URL(response.url()).pathname === path &&
+          !response.fromServiceWorker(),
         { timeout: 20_000 },
       );
       answered.catch(() => {});
@@ -209,11 +331,15 @@ const runAccountSteps = async ({ step, chrome, base, tag, localLinks, plurals })
         Object.entries(values),
       );
       const response = await answered;
-      await page.waitForNetworkIdle({ idleTime: 300, timeout: 20_000 });
+      await settle();
       return response.status();
     };
-    const session = () =>
-      page.evaluate(async () => (await (await fetch('/api/auth/session')).json()).session);
+    const session = async () => {
+      const { status, json } = await (await clientOf(context, base))('GET', '/api/auth/session');
+      if (status !== 200 || json?.session === undefined)
+        throw new Error(`the session could not be read: ${status}`);
+      return json.session;
+    };
     const press = (name) =>
       page.evaluate((text) => {
         const found = Array.from(document.querySelectorAll('button,a[href]')).find(
@@ -327,13 +453,26 @@ const runAccountSteps = async ({ step, chrome, base, tag, localLinks, plurals })
 };
 
 /** Browser checks: load, screens at their addresses, links, forms, widths, axe, console. */
-export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoRoot, cookies }) => {
+export const runBrowserSteps = async ({
+  ledger,
+  base,
+  spec,
+  design,
+  tag,
+  requires,
+  repoRoot,
+  cookies,
+}) => {
   const entities = spec?.dataModel?.entities ?? [];
   const predicates = spec?.predicates ?? [];
   const id = (name) => `browser:${name}`;
   const errors = [];
   let chrome = null;
   let page = null;
+  let settle;
+  let visit;
+  /** An address nobody planned. A server may say so with an error status, which Chrome logs. */
+  let unplanned = null;
 
   const step = (name, title, fn, extra = []) =>
     ledger.step({
@@ -341,7 +480,15 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       name: title,
       requires: [...requires, id('launch'), ...extra.map(id)],
       command: `${base} (headless Chrome)`,
-      run: async () => ({ ok: true, detail: (await fn()) ?? '' }),
+      run: async () => {
+        try {
+          return { ok: true, detail: (await fn()) ?? '' };
+        } catch (error) {
+          // A page can only end its own tab. Without the whole browser nothing was looked at.
+          if (!chrome.browser.connected) throw new Trouble(`Chrome ended: ${error.message}`);
+          throw error;
+        }
+      },
     });
 
   await ledger.step({
@@ -356,7 +503,8 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       page = await chrome.browser.newPage();
       page.on('console', (message) => {
         if (message.type() !== 'error') return;
-        if ((message.location()?.url ?? '').endsWith('/favicon.ico')) return;
+        const from = message.location()?.url ?? '';
+        if (from.endsWith('/favicon.ico') || from === unplanned) return;
         errors.push(`console: ${message.text()}`);
       });
       // Chrome makes requests of its own, so only what the page asks for is held against the app.
@@ -367,6 +515,7 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       });
       page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
       await page.evaluateOnNewDocument(pageHelpers);
+      ({ settle, visit } = await watchPage(page));
       await page.setViewport({ width: 1280, height: 800 });
       return { ok: true, detail: chrome.executablePath };
     },
@@ -374,7 +523,7 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
   if (chrome === null || page === null) return { close: async () => {} };
 
   const open = async (path) => {
-    const response = await page.goto(base + path, { waitUntil: 'networkidle0', timeout: 45_000 });
+    const response = await visit(base + path);
     if (response?.status() !== 200) throw new Error(`GET ${path} returned ${response?.status()}`);
   };
   const address = () => new URL(page.url()).pathname.replace(/(?<=.)[/]+$/, '');
@@ -388,14 +537,34 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       text: (document.querySelector('main') ?? document.body).innerText.trim(),
     }));
   const showsScreen = async (name) => {
-    const { title, headings, text } = await seen();
-    if (text === '') throw new Error('the screen has no text');
     const wanted = name.trim().toLowerCase();
-    if (![title, ...headings].some((value) => value.toLowerCase().includes(wanted)))
+    // A slow answer is not a missing screen, so it is looked at for a while.
+    for (const until = Date.now() + 10_000; ; await sleep(500)) {
+      const { title, headings, text } = await seen();
+      const named = [title, ...headings].some((value) => value.toLowerCase().includes(wanted));
+      if (named && text !== '') return text;
+      if (Date.now() < until) continue;
+      if (text === '') throw new Error('the screen has no text');
       throw new Error(
         `neither the title nor a heading says "${name}": ${JSON.stringify([title, ...headings.slice(0, 4)])}`,
       );
-    return text;
+    }
+  };
+  const atUnplanned = new Map();
+  const textAtUnplanned = async (path) => {
+    if (!atUnplanned.has(path)) {
+      unplanned = new URL(base + path).href;
+      await visit(unplanned);
+      atUnplanned.set(path, (await seen()).text);
+    }
+    return atUnplanned.get(path);
+  };
+  /** A fallback can repeat the address, and so say the name of a screen that does not exist. */
+  const isNotFallback = async (route, text) => {
+    const path = unplannedAddress(route, `x${tag}`);
+    if (path === null) return;
+    if (isFallback({ path: route, text }, { path, text: await textAtUnplanned(path) }))
+      throw new Error(`${route} shows only what the app shows for any address, such as ${path}`);
   };
 
   await step('load', 'the start page renders', async () => {
@@ -427,7 +596,6 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
   );
 
   // What the app shows for an address nobody planned. A screen must not look like that.
-  let unknownText = null;
   const shownAt = new Map();
   for (const predicate of predicates.filter(({ kind }) => kind === 'ui-screen')) {
     const route = routeNamedBy(predicate);
@@ -436,10 +604,7 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
       `screen:${predicate.target}`,
       `"${name}" is shown at ${route}`,
       async () => {
-        if (unknownText === null) {
-          await page.goto(`${base}/vpp-no-such-screen-${tag}`, { waitUntil: 'networkidle0' });
-          unknownText = (await seen()).text;
-        }
+        const unknownText = await textAtUnplanned(`/vpp-no-such-screen-${tag}`);
         await open(route);
         if (address() !== route) throw new Error(`the app moved to ${address()}`);
         const text = await showsScreen(name);
@@ -449,6 +614,7 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
         if (twin !== undefined && twin !== route)
           throw new Error(`it shows exactly what ${twin} shows`);
         shownAt.set(text, route);
+        await isNotFallback(route, text);
         return `${route} shows "${name}"`;
       },
       ['load'],
@@ -489,10 +655,10 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
               return link !== undefined;
             }, route);
             if (clicked) {
-              await page.waitForNetworkIdle({ idleTime: 300, timeout: 20_000 });
+              await settle();
               if (address() !== route)
                 throw new Error(`the link to ${route} on ${from} led to ${address()}`);
-              await showsScreen(name);
+              await isNotFallback(route, await showsScreen(name));
               return `clicked from ${from} to ${route}`;
             }
           }
@@ -508,11 +674,148 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
     );
   }
 
+  /** Rows of their own for the references a rule counts by, made over HTTP before the form opens. */
+  const parentsFor = async (entity, turn) => {
+    const parents = new Map();
+    for (const field of entity.fields.filter((candidate) => needsOwnParent(entity, candidate))) {
+      const sampler = new Sampler(await clientOf(page.browserContext(), base), entities, `${tag}b`);
+      sampler.slot = 600 + turn * 20;
+      // Where the API adds no such row, the form is tried with one that it offers.
+      const parent = await sampler.ensure(field.references).catch(() => null);
+      if (parent !== null) parents.set(field.name, parent.id);
+    }
+    return parents;
+  };
+
+  /** Fills in and sends one form. Answers the created row, or why this form did not add one. */
+  const sendForm = async (entity, needed, place, at, entries) => {
+    await visit(base + place);
+    await page.evaluate((labels, index) => window.vppChoose(labels, index), needed, at);
+    const entered = [];
+    for (const entry of entries) {
+      const { field } = entry;
+      const exists = await page.evaluate((label) => Boolean(window.vppField(label)), field.label);
+      if (!exists) {
+        if (field.required) return { problem: `the form has no field "${field.label}"` };
+        continue;
+      }
+      if (entry.choose !== undefined) {
+        const offered = await page
+          .waitForFunction(
+            (label) =>
+              Array.from(window.vppField(label)?.options ?? []).some(({ value }) => value !== ''),
+            { timeout: 15_000 },
+            field.label,
+          )
+          .then(() => true)
+          .catch(() => false);
+        if (!offered) {
+          if (field.required) return { problem: `"${field.label}" offers no choice` };
+          continue;
+        }
+      }
+      await page.evaluate(
+        (label, value, wanted) => {
+          const control = window.vppField(label);
+          const options = Array.from(control.options ?? []);
+          const next =
+            value ??
+            (options.find((option) => option.value === wanted && wanted !== '')?.value ||
+              control.value ||
+              options.find((option) => option.value !== '').value);
+          // Each element type has its own setter; the page's framework listens to that one.
+          const prototype = {
+            INPUT: HTMLInputElement,
+            SELECT: HTMLSelectElement,
+            TEXTAREA: HTMLTextAreaElement,
+          }[control.tagName].prototype;
+          Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, next);
+          control.dispatchEvent(new Event('input', { bubbles: true }));
+          control.dispatchEvent(new Event('change', { bubbles: true }));
+        },
+        field.label,
+        entry.enter ?? null,
+        entry.choose ?? null,
+      );
+      entered.push(entry);
+    }
+    const rows = `/api/${entity.plural}`;
+    const pathOf = (response) => new URL(response.url()).pathname;
+    const answered = page.waitForResponse(
+      (response) =>
+        !response.fromServiceWorker() &&
+        ((response.request().method() === 'POST' && pathOf(response) === rows) ||
+          (/^(PATCH|PUT)$/.test(response.request().method()) &&
+            pathOf(response).startsWith(`${rows}/`))),
+      { timeout: 20_000 },
+    );
+    answered.catch(() => {});
+    if (!(await page.evaluate(() => window.vppSend())))
+      return { problem: 'the form has no submit button' };
+    const response = await answered.catch(() => null);
+    if (response === null) return { problem: `the form on ${place} sent no POST ${rows}` };
+    if (response.request().method() !== 'POST')
+      return { problem: `the form on ${place} changes a ${entity.label} and adds none` };
+    return { response, entered };
+  };
+
+  /** The row as the API holds it, read by the evaluator. What the page says is not evidence. */
+  const readBack = async (entity, created) => {
+    const client = await clientOf(page.browserContext(), base);
+    const rows = `/api/${entity.plural}`;
+    if (entity.operations.includes('read'))
+      return (await client('GET', `${rows}/${created.id}`)).json;
+    if (!entity.operations.includes('list')) return created;
+    for (let offset = 0; ; offset += 200) {
+      const { json } = await client('GET', `${rows}?limit=200&offset=${offset}`);
+      const row = json?.items?.find(({ id: rowId }) => rowId === created.id);
+      if (row !== undefined || !(json?.items?.length > 0) || offset > 2000) return row;
+    }
+  };
+
+  /** Whether a list shows one of the texts, on its first page or on one a person can turn to. */
+  const isListed = async (route, texts, needed, total) => {
+    await visit(base + route);
+    const shown = async () => {
+      const all = await page.evaluate((labels) => window.vppShown(labels), needed);
+      return texts.some((text) => holdsText(all, text));
+    };
+    for (const until = Date.now() + 5_000; Date.now() < until; await sleep(500))
+      if (await shown()) return true;
+    // A page of a list holds at least one row, so there are never more pages than rows.
+    for (let turned = 0; turned <= total; turned += 1) {
+      const more = await page.evaluate(
+        (source, flags) => {
+          const height = document.documentElement.scrollHeight;
+          window.scrollTo(0, height);
+          const pattern = new RegExp(source, flags);
+          const control = Array.from(document.querySelectorAll('button,a[href],[role="button"]'))
+            .filter(
+              (item) =>
+                item.checkVisibility() &&
+                !item.disabled &&
+                item.getAttribute('aria-disabled') !== 'true',
+            )
+            .find((item) => pattern.test(item.getAttribute('aria-label') ?? item.textContent));
+          control?.click();
+          return { height, turned: control !== undefined };
+        },
+        FURTHER_ROWS.source,
+        FURTHER_ROWS.flags,
+      );
+      await settle();
+      if (await shown()) return true;
+      const grew = await page.evaluate(() => document.documentElement.scrollHeight);
+      if (!more.turned && grew <= more.height) return false;
+    }
+    return false;
+  };
+
   let turn = 0;
   for (const entity of entities.filter(({ operations }) => operations.includes('create'))) {
     await step(
       `form:${entity.name}`,
-      `the ${entity.label} form saves what was entered`,
+      `the ${entity.label} form saves what was entered and shows it where the plan lists it`,
       async () => {
         turn += 1;
         const needed = entity.fields
@@ -526,114 +829,57 @@ export const runBrowserSteps = async ({ ledger, base, spec, tag, requires, repoR
             ...(await localLinks()),
           ]),
         ];
+        const entries = entriesFor(entity, turn, tag, await parentsFor(entity, turn));
+        const problems = [];
+        let sent = null;
         let place = null;
         for (const path of places) {
-          await page.goto(base + path, { waitUntil: 'networkidle0', timeout: 45_000 });
-          if (await page.evaluate((labels) => Boolean(window.vppFormWith(labels)), needed)) {
-            place = path;
-            break;
+          if (sent !== null || problems.length >= 6) break;
+          await visit(base + path);
+          const forms = await page.evaluate((labels) => window.vppForms(labels).length, needed);
+          // Taking the wrong one of several forms is the evaluator's mistake, so each gets its turn.
+          for (let at = 0; at < Math.min(forms, 3) && sent === null; at += 1) {
+            const tried = await sendForm(entity, needed, path, at, entries);
+            if (tried.problem !== undefined) problems.push(tried.problem);
+            else [sent, place] = [tried, path];
           }
         }
-        if (place === null)
-          throw new Error(`no screen has a form with ${needed.join(', ') || 'its fields'}`);
-
-        const entered = [];
-        for (const [index, field] of entity.fields.entries()) {
-          const entry = entryFor(field, index, turn, tag);
-          if (entry === null) continue;
-          const exists = await page.evaluate(
-            (labels, label) => Boolean(window.vppControl(labels, label)),
-            needed,
-            field.label,
+        if (sent === null)
+          throw new Error(
+            problems[0] ?? `no screen has a form with ${needed.join(', ') || 'its fields'}`,
           );
-          if (!exists) {
-            if (field.required) throw new Error(`the form has no field "${field.label}"`);
-            continue;
-          }
-          if (entry.choose)
-            await page
-              .waitForFunction(
-                (labels, label) =>
-                  Array.from(window.vppControl(labels, label)?.options ?? []).some(
-                    (option) => option.value !== '',
-                  ),
-                { timeout: 15_000 },
-                needed,
-                field.label,
-              )
-              .catch(() => {
-                throw new Error(`"${field.label}" offers no choice`);
-              });
-          await page.evaluate(
-            (labels, label, value) => {
-              const control = window.vppControl(labels, label);
-              const next =
-                value ??
-                (control.value ||
-                  Array.from(control.options).find((option) => option.value !== '').value);
-              // Each element type has its own setter; the page's framework listens to that one.
-              const prototype = {
-                INPUT: HTMLInputElement,
-                SELECT: HTMLSelectElement,
-                TEXTAREA: HTMLTextAreaElement,
-              }[control.tagName].prototype;
-              Object.getOwnPropertyDescriptor(prototype, 'value').set.call(control, next);
-              control.dispatchEvent(new Event('input', { bubbles: true }));
-              control.dispatchEvent(new Event('change', { bubbles: true }));
-            },
-            needed,
-            field.label,
-            entry.enter ?? null,
-          );
-          entered.push({ field, ...entry });
-        }
-
-        const posted = page.waitForResponse(
-          (response) =>
-            response.request().method() === 'POST' &&
-            new URL(response.url()).pathname === `/api/${entity.plural}`,
-          { timeout: 20_000 },
-        );
-        posted.catch(() => {});
-        await page.evaluate((labels) => {
-          const button = window
-            .vppFormWith(labels)
-            .querySelector('button[type="submit"],input[type="submit"],button:not([type])');
-          if (!button) throw new Error('the form has no submit button');
-          button.click();
-        }, needed);
-        const response = await posted;
+        const { response, entered } = sent;
         if (response.status() !== 201)
           throw new Error(`submitting the ${entity.label} form returned ${response.status()}`);
         const created = await response.json();
         if (!Number.isInteger(created?.id)) throw new Error('the saved row has no id');
 
-        // The evaluator reads the row back itself. What the page says about it is not evidence.
-        const stored = await page.evaluate(
-          async (path) => (await fetch(path)).json(),
-          `/api/${entity.plural}/${created.id}`,
-        );
+        const stored = await readBack(entity, created);
         const wrong = entered.filter(({ field, holds }) => !holds(stored?.[field.name]));
         if (wrong.length > 0)
           throw new Error(
             `not saved as entered: ${wrong.map(({ field }) => field.label).join(', ')}`,
           );
-        await page.reload({ waitUntil: 'networkidle0' });
-        const visible = entered.find(({ shows }) => shows !== undefined);
         const receipt = `row ${created.id} saved from ${place} with ${entered.length} fields and read back`;
-        if (visible === undefined)
-          return `${receipt}; it has no text, so nothing was looked for on the page`;
-        const listed = await page
-          .waitForFunction(
-            (text) => document.body.innerText.includes(text),
-            { timeout: 10_000 },
-            visible.shows,
-          )
-          .then(() => true)
-          .catch(() => false);
-        return listed
-          ? `${receipt}; "${visible.shows}" is on the page after a reload`
-          : `${receipt}; the page does not list "${visible.shows}" after a reload`;
+        const listings = listingsOf(design, entity, spec.dataModel.access)
+          .map(({ route, fields }) => ({
+            route,
+            texts: entered
+              .filter(({ field, shows }) => shows !== undefined && fields.includes(field.name))
+              .map(({ shows }) => shows),
+          }))
+          .filter(({ route, texts }) => routes.includes(route) && texts.length > 0);
+        if (listings.length === 0)
+          return `${receipt}; only the saving was judged: ${design ? 'no planned screen lists a text that was entered' : 'the export carries no design that says where rows are listed'}`;
+        const client = await clientOf(page.browserContext(), base);
+        const { json } = await client('GET', `/api/${entity.plural}?limit=1`);
+        const total = Math.min(Number.isInteger(json?.total) ? json.total : 200, 200);
+        for (const { route, texts } of listings)
+          if (await isListed(route, texts, needed, total))
+            return `${receipt}; ${route} lists it after a reload`;
+        throw new Error(
+          `${receipt}, but ${listings.map(({ route }) => route).join(' and ')} should list it and shows no "${listings[0].texts[0]}"`,
+        );
       },
       ['load'],
     );

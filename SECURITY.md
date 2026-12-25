@@ -47,9 +47,21 @@ branches.
   and no storage access. It can only call tools the application exposes, over a
   token-guarded callback, and those tools produce an inert _proposal_. Canonical
   state changes only when a person presses Apply. There is no second write path.
-- **Prototype source runs only inside a sandbox** — Vercel Sandbox when
-  deployed, a bounded local sandbox on desktop. With no sandbox available the
-  execution port fails closed rather than running untrusted source on the host.
+- **Prototype source runs only inside a sandbox** — a Vercel Sandbox microVM when
+  deployed, a Docker container on the desktop and in local development. A
+  container has no host files, no credentials, no route to the internet and no
+  address of the computer on its network. It is measured before first use, and
+  needs Docker 28 or newer. Containers share the kernel of Docker's Linux machine,
+  so this is not a virtual machine of its own; the limits are listed in
+  [ADR 0001](docs/adr/0001-local-execution-isolation.md).
+- **Without a sandbox nothing runs.** The one exception is a person who sets
+  `VPP_TRUSTED_LOCAL_EXECUTION=1` on their own computer: prototype source then runs
+  there **without** containment. Use it only for code you trust.
+- **Looking at a hosted app** happens in a second microVM that has no secrets and
+  can reach only that app. What it reports is checked like any other untrusted input.
+- **An app ends with its project and its program.** It has a time limit that its
+  own container or microVM enforces. Closing the desktop app stops it, deleting a
+  project stops it first, and what a crash left behind is removed at the next start.
 
 ## Deploying this yourself
 

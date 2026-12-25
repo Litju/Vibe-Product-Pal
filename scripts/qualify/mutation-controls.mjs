@@ -4,7 +4,7 @@
  * sees each of them and does not reject the original.
  *
  *   node scripts/qualify/mutation-controls.mjs --repo <export> --spec <spec.json>
- *        --mutations <defects.json> [--only <name,name>] [--json out.json] [--keep <folder>]
+ *        --mutations <defects.json> [--only <name,name>] [--shard 3/8] [--json out.json] [--keep <folder>]
  *
  * Every mutant is judged by the qualifier alone, so its code runs only in containers. A defect
  * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". Each names
@@ -16,12 +16,11 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isTrouble } from './outcome.mjs';
+import { quoted } from './process.mjs';
 import { resealExport } from './scan.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-
-/** Steps that fail when this computer or its container engine has trouble, not the app. */
-const ENVIRONMENT_STEPS = ['isolation', 'copy', 'cleanup', 'browser:launch', 'pg:server'];
 
 const runQualifier = (args) =>
   new Promise((done) => {
@@ -55,7 +54,7 @@ const plant = async (folder, mutation) => {
 
 export const verdictFor = (mutation, exitCode, verdict) => {
   if (verdict?.outcome === 'invalid')
-    return { qualifier: 'invalid', why: 'the container engine gave way' };
+    return { qualifier: 'invalid', why: 'the evaluation had trouble' };
   if (verdict === null || exitCode === 2) return { qualifier: 'invalid', why: 'no verdict' };
   const failed = verdict.receipts.filter(({ status }) => status === 'failed').map(({ id }) => id);
   const own = verdict.receipts.find(({ id }) => id === 'unit')?.status ?? 'not-run';
@@ -64,7 +63,7 @@ export const verdictFor = (mutation, exitCode, verdict) => {
   const base = { generated, failed, unproved: unproved.map(({ id }) => id) };
   if (failed.includes('types') || failed.includes('install') || failed.includes('build'))
     return { ...base, qualifier: 'invalid', why: 'the defect does not compile' };
-  const trouble = failed.find((id) => ENVIRONMENT_STEPS.includes(id));
+  const trouble = verdict.receipts.find(isTrouble)?.id;
   if (trouble !== undefined)
     return { ...base, qualifier: 'invalid', why: `the evaluation had trouble at ${trouble}` };
   if (verdict.passed) return { ...base, qualifier: 'survived' };
@@ -91,10 +90,14 @@ const main = async () => {
   const vague = defects.filter(({ breaks }) => typeof breaks !== 'string');
   if (vague.length > 0)
     throw new Error(`these defects do not say what they break: ${vague.map(({ name }) => name)}`);
+  const [, part, parts] = /^(\d+)[/](\d+)$/u.exec(option('--shard') ?? '1/1') ?? [];
+  if (!(Number(part) >= 1 && Number(part) <= Number(parts)))
+    throw new Error('--shard takes a part and the number of parts, such as 3/8');
+  const mine = defects.filter((_, index) => index % Number(parts) === Number(part) - 1);
   const work = await mkdtemp(join(tmpdir(), 'vpp-mutants-'));
   const rows = [];
   try {
-    for (const mutation of [null, ...defects]) {
+    for (const mutation of [null, ...mine]) {
       const name = mutation?.name ?? 'baseline';
       if (only && !only.includes(name)) continue;
       const folder = join(work, name);
@@ -121,6 +124,7 @@ const main = async () => {
       console.log(
         `${name.padEnd(36)} qualifier=${row.qualifier} generated=${row.generated ?? '-'} ${row.why ?? (row.failed ?? []).slice(0, 4).join(' ')}`,
       );
+      if (row.output) console.log(quoted(row.output));
       await rm(folder, { recursive: true, force: true });
       if (option('--json'))
         await writeFile(resolve(option('--json')), JSON.stringify({ rows }, null, 2));

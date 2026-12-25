@@ -23,6 +23,7 @@ import {
   RUNTIME_IMAGE_TAG,
   SANDBOX_BASE_IMAGE,
 } from '../../packages/infrastructure/src/container-assets.ts';
+import { Trouble } from './outcome.mjs';
 import { sleep } from './process.mjs';
 
 export const POSTGRES_IMAGE = 'postgres:18.7-alpine';
@@ -39,9 +40,7 @@ const OUTPUT_LIMIT = 256 * 1024;
 
 export class IsolationUnavailable extends Error {}
 /** The container engine did not do what it was asked. The judged app has no part in that. */
-class EngineTrouble extends Error {
-  trouble = true;
-}
+class EngineTrouble extends Trouble {}
 
 /** Only what the Docker client itself needs. Nothing here is ever passed to a container. */
 const clientEnv = () =>
@@ -101,6 +100,23 @@ const must = async (args, options) => {
   return result.stdout.trim();
 };
 
+/**
+ * What the engine itself says about a container. An app can print any text and exit with any
+ * code, so neither tells whether the engine gave way; only this does.
+ */
+const stateOf = async (name) => {
+  const text = await must(['inspect', '--type', 'container', '--format', '{{json .State}}', name], {
+    timeoutMs: 30_000,
+  });
+  try {
+    const state = JSON.parse(text);
+    if (typeof state.Running === 'boolean' && Number.isInteger(state.ExitCode)) return state;
+  } catch {
+    // Reported below.
+  }
+  throw new EngineTrouble(`docker inspect gave no state: ${text.slice(-200)}`);
+};
+
 /* A tar archive owned by the container's user, so no host folder is ever mounted. */
 const tarHeader = (name, size, directory) => {
   const header = Buffer.alloc(512);
@@ -127,6 +143,14 @@ const tarHeader = (name, size, directory) => {
   const sum = header.reduce((total, byte) => total + byte, 0);
   header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
   return header;
+};
+/** Whether the archive format has room for this path. */
+export const canArchive = (path) => {
+  try {
+    return tarHeader(path, 0, false) !== null;
+  } catch {
+    return false;
+  }
 };
 export const tarOf = (files) => {
   const blocks = [];
@@ -178,17 +202,56 @@ const writable = (path) => { try { fs.writeFileSync(path, 'x'); return true; } c
   }));
 })();`;
 
-/** Hashes the files the evaluator put in the workspace, read-only and outside the app's reach. */
+/**
+ * Hashes the files the evaluator put in the workspace, read-only and outside the app's reach. A
+ * script of the app may have left files here that cannot be read, or very many: that is a change
+ * to report, so nothing it left may stop the report.
+ */
 const HASHES = `
 const fs = require('node:fs'), crypto = require('node:crypto'), path = require('node:path');
 const out = {};
-const visit = (dir) => { for (const entry of fs.readdirSync(path.join('/workspace', dir), { withFileTypes: true })) {
-  const name = dir === '' ? entry.name : dir + '/' + entry.name;
-  if (dir === '' && ['node_modules', 'dist', 'data'].includes(name)) continue;
-  if (entry.isDirectory()) visit(name);
-  else out[name] = entry.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(path.join('/workspace', name))).digest('hex') : 'not a file';
-} };
+let room = 200000;
+const note = (name, value) => { room -= name.length * 3 + 80; if (room > 0) out[name] = value; else out['(more files)'] = 'not listed'; };
+const visit = (dir) => {
+  let entries;
+  try { entries = fs.readdirSync(path.join('/workspace', dir), { withFileTypes: true }); }
+  catch { return note(dir + '/', 'unreadable'); }
+  for (const entry of entries) {
+    if (room <= 0) return;
+    const name = dir === '' ? entry.name : dir + '/' + entry.name;
+    const full = path.join('/workspace', name);
+    if (dir === '' && ['node_modules', 'dist', 'data'].includes(name)) continue;
+    if (entry.isDirectory()) { visit(name); continue; }
+    let value = 'not a file';
+    try {
+      if (entry.isFile()) value = fs.statSync(full).size > 33554432 ? 'too large'
+        : crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+    } catch { value = 'unreadable'; }
+    note(name, value);
+  }
+};
 visit(''); process.stdout.write(JSON.stringify(out));`;
+
+/** Asks the registry for a sign of life, through the same gate the install uses. */
+const REGISTRY_PROBE = `
+const net = require('node:net'), tls = require('node:tls');
+const gate = new URL(process.env.HTTPS_PROXY), host = 'registry.npmjs.org';
+const ask = () => new Promise((done) => {
+  const socket = net.connect(Number(gate.port), gate.hostname);
+  const end = (ok) => { socket.destroy(); done(ok); };
+  socket.setTimeout(15000, () => end(false));
+  socket.on('error', () => end(false));
+  socket.on('close', () => done(false));
+  socket.once('connect', () => socket.write('CONNECT ' + host + ':443 HTTP/1.1\\r\\nHost: ' + host + ':443\\r\\n\\r\\n'));
+  socket.once('data', (answer) => {
+    if (!/^HTTP\\/1\\.[01] 200/.test(answer.toString('latin1'))) return end(false);
+    const secure = tls.connect({ socket, servername: host });
+    secure.on('error', () => end(false));
+    secure.once('secureConnect', () => secure.write('GET /pnpm/latest HTTP/1.1\\r\\nHost: ' + host + '\\r\\nConnection: close\\r\\n\\r\\n'));
+    secure.once('data', (reply) => end(/^HTTP\\/1\\.[01] 200/.test(reply.toString('latin1'))));
+  });
+});
+ask().then((ok) => process.exit(ok ? 0 : 1));`;
 
 /** Fails a script when the kernel killed any of its processes for memory, even if it exits 0. */
 const SCRIPT = [
@@ -206,6 +269,7 @@ export class QualifierSandbox {
     this.prefix = `vpp-qualify-${this.id}`;
     this.network = `${this.prefix}-net`;
     this.server = null;
+    this.postgres = null;
     this.serial = 0;
     this.interrupted = () => {
       void this.close().finally(() => process.exit(130));
@@ -249,7 +313,7 @@ export class QualifierSandbox {
       ]);
       sandbox.image = await must(['image', 'inspect', '--format', '{{.Id}}', RUNTIME_IMAGE_TAG]);
     } catch (error) {
-      await sandbox.close();
+      await sandbox.close().catch(() => {});
       throw error;
     }
     return sandbox;
@@ -332,17 +396,43 @@ export class QualifierSandbox {
     return `${this.prefix}-${role}-${this.serial}`;
   }
 
-  /** Runs one container to its end. A timeout removes the container, not only its client. */
+  /**
+   * Runs one container to its end. The result counts only when the engine confirms that the
+   * container ran and ended as its client says; anything else is trouble, not the command's failure.
+   */
   async run(role, spec, command, timeoutMs) {
     const name = this.name(role);
     const result = await docker(
-      ['run', '--rm', ...this.flags({ ...spec, name }), RUNTIME_IMAGE_TAG, ...command],
+      ['run', ...this.flags({ ...spec, name }), RUNTIME_IMAGE_TAG, ...command],
       { timeoutMs },
     );
-    if (result.timedOut) {
-      await docker(['rm', '-f', name]);
-      return { ...result, exitCode: -1, output: `${result.output}\nstopped after ${timeoutMs} ms` };
+    try {
+      const state = await stateOf(name).catch((error) => {
+        throw new EngineTrouble(`${error.message}; docker run said: ${result.output.slice(-300)}`);
+      });
+      if (result.timedOut && state.Running)
+        return {
+          ...result,
+          exitCode: -1,
+          output: `${result.output}\nstopped after ${timeoutMs} ms`,
+        };
+      if (result.timedOut || state.Status !== 'exited' || state.ExitCode !== result.exitCode)
+        throw new EngineTrouble(
+          `docker run ended with ${result.exitCode}, but the container is ${state.Status} with ${state.ExitCode}: ${result.output.slice(-300)}`,
+        );
+      return result;
+    } finally {
+      await docker(['rm', '-f', '-v', name]);
     }
+  }
+
+  /** Runs a command of the evaluator's own. The app has no part in it, so it has to work. */
+  async runOwn(role, spec, command, timeoutMs) {
+    const result = await this.run(role, spec, command, timeoutMs);
+    if (result.exitCode !== 0)
+      throw new EngineTrouble(
+        `the ${role} container ended with ${result.exitCode}: ${result.output.slice(-300)}`,
+      );
     return result;
   }
 
@@ -398,7 +488,7 @@ export class QualifierSandbox {
       try {
         return JSON.parse(stdout.trim().split('\n').at(-1));
       } catch {
-        throw new Error(`the isolation probe gave no report: ${output.slice(-300)}`);
+        throw new EngineTrouble(`the isolation probe gave no report: ${output.slice(-300)}`);
       }
     };
     try {
@@ -424,7 +514,7 @@ export class QualifierSandbox {
       if (!open.internet || !open.names || !open.rootWritable || !open.canary)
         problems.push('the probe did not see an open container as open, so it proves nothing');
       const spec = this.appSpec({});
-      const report = parse(await this.run('probe', spec, probe, 60_000));
+      const report = parse(await this.runOwn('probe', spec, probe, 60_000));
       const allowed = new Set([...Object.keys(spec.env), ...IMAGE_ENV]);
       const mounts = new Set(['/', '/tmp', '/workspace', '/data', ...ENGINE_MOUNTS]);
       if (report.uid === 0) problems.push('it runs as root');
@@ -463,21 +553,23 @@ export class QualifierSandbox {
         EGRESS_GATE_SCRIPT,
       ]);
       await must(['network', 'connect', '--alias', EGRESS_GATE_ALIAS, network, gate]);
-      let last;
-      for (const target of ['work', 'claims']) {
-        last = await this.run(
+      const spec = {
+        network,
+        pids: 512,
+        env: {
+          ...APP_ENV,
+          HOME: '/cache/home',
+          HTTPS_PROXY: `http://${EGRESS_GATE_ALIAS}:${EGRESS_GATE_PORT}`,
+          npm_config_store_dir: '/cache/store',
+          npm_config_update_notifier: 'false',
+        },
+      };
+      const installIn = (target) =>
+        this.run(
           'install',
           {
-            network,
-            pids: 512,
+            ...spec,
             volumes: [`${this.volume(target)}:/workspace`, `${this.volume('cache')}:/cache`],
-            env: {
-              ...APP_ENV,
-              HOME: '/cache/home',
-              HTTPS_PROXY: `http://${EGRESS_GATE_ALIAS}:${EGRESS_GATE_PORT}`,
-              npm_config_store_dir: '/cache/store',
-              npm_config_update_notifier: 'false',
-            },
           },
           [
             'pnpm',
@@ -489,6 +581,16 @@ export class QualifierSandbox {
           ],
           600_000,
         );
+      let last;
+      for (const target of ['work', 'claims']) {
+        last = await installIn(target);
+        if (last.exitCode === 0) continue;
+        // The repository can make an install look like an outage, for example with an .npmrc.
+        // So the evaluator asks the registry itself, and an outage that ended gets a second try.
+        const alive = await this.run('registry', spec, ['node', '-e', REGISTRY_PROBE], 60_000);
+        if (alive.exitCode !== 0)
+          throw new EngineTrouble(`the npm registry cannot be reached: ${last.output.slice(-300)}`);
+        last = await installIn(target);
         if (last.exitCode !== 0) return last;
       }
       return last;
@@ -588,7 +690,8 @@ export class QualifierSandbox {
     await must(['network', 'connect', this.network, forwarder]);
     const mapping = await must(['port', forwarder, `${PREVIEW_FORWARDER_PORT}/tcp`]);
     const port = Number(/127\.0\.0\.1:(\d+)/.exec(mapping)?.[1]);
-    if (!Number.isInteger(port)) throw new Error('the app port was not published on loopback');
+    if (!Number.isInteger(port))
+      throw new EngineTrouble('the app port was not published on loopback');
     this.server = { app, forwarder, port, base: `http://127.0.0.1:${port}` };
     return this.server;
   }
@@ -598,8 +701,19 @@ export class QualifierSandbox {
   }
 
   async isRunning(name) {
-    const state = await docker(['inspect', '--format', '{{.State.Running}}', name]);
-    return state.exitCode === 0 && state.stdout.trim() === 'true';
+    return (await stateOf(name)).Running;
+  }
+
+  /**
+   * Throws when what stands between the evaluator and the app is gone: the engine, the forwarder
+   * or the database. The app reaches none of these, so its own failures are left as they are.
+   */
+  async checkEngine() {
+    if (this.server === null) return;
+    await stateOf(this.server.app);
+    for (const name of [this.server.forwarder, this.postgres])
+      if (name !== null && !(await stateOf(name)).Running)
+        throw new EngineTrouble(`the evaluator's own container ${name} ended`);
   }
 
   /** Asks the server to stop, as a person or a platform would, and proves that it did. */
@@ -607,23 +721,22 @@ export class QualifierSandbox {
     const { app, forwarder } = this.server;
     this.server = null;
     const started = Date.now();
-    await docker(['stop', '--time', '15', app], { timeoutMs: 40_000 });
-    const state = await docker([
-      'inspect',
-      '--format',
-      '{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}',
-      app,
-    ]);
-    const [running, exitCode, oom] = state.stdout.trim().split(' ');
-    await docker(['rm', '-f', forwarder, app]);
+    await must(['stop', '--time', '15', app], { timeoutMs: 40_000 });
+    const state = await stateOf(app);
+    if (state.Running) throw new EngineTrouble('docker stop left the app running');
     // The loopback port belongs to the forwarder, and another container may take it at once, so
     // it says nothing about the app. A server that had to be killed did not stop when asked.
-    return {
-      stopped: running === 'false' && exitCode !== '137',
-      exitCode: Number(exitCode),
-      outOfMemory: oom === 'true',
+    const result = {
+      stopped: state.ExitCode !== 137,
+      exitCode: state.ExitCode,
+      outOfMemory: state.OOMKilled === true,
       durationMs: Date.now() - started,
     };
+    const removed = await docker(['rm', '-f', forwarder, app]);
+    // A leftover would answer to the name of the next app.
+    if (removed.exitCode !== 0 && result.stopped && !result.outOfMemory)
+      throw new EngineTrouble(`docker rm failed: ${removed.output.slice(-300)}`);
+    return result;
   }
 
   /** A PostgreSQL server only the app's own network can reach, with a throwaway password. */
@@ -657,22 +770,29 @@ export class QualifierSandbox {
     // The image starts a temporary server first; only the final one listens for other hosts.
     while (Date.now() < deadline) {
       const ready = await docker(['exec', name, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']);
-      if (ready.exitCode === 0)
+      if (ready.exitCode === 0) {
+        this.postgres = name;
         return { name, password, url: `postgres://postgres:${password}@db:5432/postgres` };
+      }
       await sleep(1000);
     }
-    throw new Error(`PostgreSQL did not become ready: ${await this.logs(name)}`);
+    throw new EngineTrouble(`PostgreSQL did not become ready: ${await this.logs(name)}`);
   }
 
   /** Whether the judged workspace still holds exactly the files that were put there. */
   async changedSource() {
-    const result = await this.run(
+    const result = await this.runOwn(
       'hashes',
       { network: 'none', volumes: [`${this.volume('work')}:/workspace:ro`], memory: '512m' },
       ['node', '-e', HASHES],
       120_000,
     );
-    const now = new Map(Object.entries(JSON.parse(result.stdout)));
+    let now;
+    try {
+      now = new Map(Object.entries(JSON.parse(result.stdout)));
+    } catch {
+      throw new EngineTrouble(`the source could not be read back: ${result.output.slice(-300)}`);
+    }
     return [
       ...[...this.expected].filter(([path, hash]) => now.get(path) !== hash).map(([path]) => path),
       ...[...now.keys()].filter((path) => !this.expected.has(path)),
@@ -701,8 +821,7 @@ export class QualifierSandbox {
     ];
     const left = [];
     for (const [list, remove] of kinds) {
-      const found = async () =>
-        (await docker([...list, ...filter])).stdout.split(/\s+/).filter(Boolean);
+      const found = async () => (await must([...list, ...filter])).split(/\s+/).filter(Boolean);
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const items = await found();
         if (items.length === 0) break;

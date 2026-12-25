@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  sha256FileContent,
   workspaceFingerprintFor,
   type CanonicalSourceFile,
   type ExecutionSandboxPort,
@@ -29,11 +30,22 @@ class FakeEngine implements ContainerRuntime {
   public silent = false;
   /** Containers `docker rm` cannot remove. */
   public stuck = false;
+  /** A step that goes on until its container is removed. */
+  public endless: string | null = null;
+  private readonly ending = new Map<string, () => void>();
+  /** What the working tree holds, as the walk script would print it. */
+  public tree: readonly CanonicalSourceFile[] = [];
   public constructor(private readonly port: () => number) {}
 
   public async invoke(args: readonly string[]): Promise<ContainerRuntimeResult> {
     this.calls.push([...args]);
     await new Promise((resolve) => setImmediate(resolve));
+    if (args[0] === 'rm' && !this.stuck) this.ending.get(args.at(-1) ?? '')?.();
+    if (args[0] === 'run' && this.endless !== null && args.includes(this.endless)) {
+      const name = args[args.indexOf('--name') + 1] ?? '';
+      await new Promise<void>((resolve) => this.ending.set(name, resolve));
+      return { exitCode: 137, stdout: '', stderr: '', timedOut: false };
+    }
     return { exitCode: 0, stdout: '', stderr: '', timedOut: false, ...this.answer(args) };
   }
 
@@ -65,8 +77,11 @@ class FakeEngine implements ContainerRuntime {
       case 'ps':
         return args[1] === '-aq' ? { stdout: owned(this.containers) } : { stdout: '' };
       case 'run':
-        if (name.includes('-containment-'))
-          return { stdout: '{"uid":1000,"rootReadonly":true,"egressBlocked":true}\n' };
+        if (name.includes('-containment-') || name.includes('-network-'))
+          return {
+            stdout: '{"uid":1000,"rootReadonly":true,"egressBlocked":true,"hostBlocked":true}\n',
+          };
+        if (name.includes('-walk-')) return { stdout: JSON.stringify({ files: this.tree }) };
         if (args.includes('-d')) this.containers.set(name, handle);
         return undefined;
       case 'create':
@@ -190,6 +205,141 @@ describe('the apps a project is running', () => {
     }
     // Asking a host that never ran an app does not even look for Docker.
     expect(engine.calls).toEqual([]);
+  });
+});
+
+describe('ending a local app for certain', () => {
+  const running = async () => {
+    const engine = await engineWithApp();
+    const port = new ContainerExecutionSandboxPort(engine);
+    const started = await start(port, 'mine', 'person');
+    return { engine, port, ...started };
+  };
+
+  it('gives every container a time after which it ends by itself', async () => {
+    const { engine } = await running();
+    const runs = engine.calls.filter(([command]) => command === 'run');
+    expect(runs.length).toBeGreaterThan(3);
+    for (const args of runs) {
+      const image = args.findIndex((arg) => arg.startsWith('vpp-sandbox-runtime:'));
+      expect(args.slice(image + 1, image + 3)).toEqual(['timeout', '--kill-after=10']);
+      expect(Number(args[image + 3])).toBeGreaterThan(30);
+      expect(Number(args[image + 3])).toBeLessThanOrEqual(31 * 60);
+    }
+  });
+
+  it('goes on trying when Docker does not end an app whose time is up', async () => {
+    const { engine, port } = await running();
+    // The timers the app already has are real, so a restart sets one that can be moved.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sandbox = await port.ensurePrototypeSession({ projectId: 'mine', sessionId: 'person' });
+      await port.preview({
+        sandbox,
+        canonicalRevision: 1,
+        workspaceFingerprint: workspaceFingerprintFor(files),
+        action: 'restart',
+      });
+      const settle = async () => {
+        for (let turn = 0; turn < 50; turn += 1)
+          await new Promise((resolve) => setImmediate(resolve));
+      };
+      engine.stuck = true;
+      vi.advanceTimersByTime(30 * 60_000);
+      await settle();
+      expect(await port.runningApps('mine')).toHaveLength(1);
+      engine.stuck = false;
+      vi.advanceTimersByTime(60_000);
+      await settle();
+      expect(await port.runningApps('mine')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['install', 'vite-app'])('stops a start in the middle of %s', async (step) => {
+    const engine = await engineWithApp();
+    const port = new ContainerExecutionSandboxPort(engine);
+    const sandbox = await port.ensurePrototypeSession({ projectId: 'mine', sessionId: 'person' });
+    const source = [
+      {
+        path: 'package.json',
+        content: JSON.stringify({
+          vpp: { profile: 'fullstack-hono-pglite.v1' },
+          scripts: { build: 'x' },
+        }),
+      },
+      { path: 'server/index.ts', content: '' },
+    ];
+    const revision = {
+      canonicalRevision: 1,
+      workspaceFingerprint: workspaceFingerprintFor(source),
+    };
+    await port.syncCanonicalWorkspace({ sandbox, projectId: 'mine', ...revision, files: source });
+    engine.endless = step === 'install' ? 'install' : 'build';
+    const starting = port.preview({ sandbox, ...revision, action: 'start' });
+    starting.catch(() => undefined);
+    const reached = () => engine.calls.some((args) => args.includes(engine.endless!));
+    while (!reached()) await new Promise((resolve) => setImmediate(resolve));
+    expect(await port.stopApps('mine')).toBe(0);
+    await expect(starting).rejects.toThrow(/stopped while it was starting/u);
+    expect(engine.containers.size).toBe(0);
+    engine.endless = null;
+  });
+
+  it('keeps a sandbox it could not remove, and says so', async () => {
+    const { engine, port } = await running();
+    engine.stuck = true;
+    await expect(port.stopPrototypeSession('mine')).rejects.toThrow(/did not remove/u);
+    expect(await port.runningApps('mine')).toHaveLength(1);
+    engine.stuck = false;
+    await port.stopPrototypeSession('mine');
+    expect(engine.leftovers()).toBe(0);
+  });
+
+  it('ends everything when the program closes, and opens nothing after', async () => {
+    const engine = await engineWithApp();
+    const port = new SelectedLocalExecutionSandboxPort({}, () => engine);
+    await start(port, 'mine', 'person');
+    await start(port, 'theirs', 'person');
+    await port.close();
+    expect(engine.leftovers()).toBe(0);
+    await expect(
+      port.ensurePrototypeSession({ projectId: 'mine', sessionId: 'person' }),
+    ).rejects.toThrow(/closing/u);
+    // A program that never ran an app does not look for Docker to close.
+    const unused = await engineWithApp();
+    await new SelectedLocalExecutionSandboxPort({}, () => unused).close();
+    expect(unused.calls).toEqual([]);
+  });
+
+  it('follows the edits a development server shows, and no edit half made', async () => {
+    const { engine, port, sandbox, revision } = await running();
+    const content = JSON.stringify({ scripts: { dev: 'vite --force' } });
+    engine.tree = files;
+    const shown: string[] = [];
+    const invoke = engine.invoke.bind(engine);
+    engine.invoke = async (args) => {
+      if (args[0] === 'cp')
+        for (const _look of [1, 2])
+          shown.push((await port.runningApps('mine'))[0]!.sourceFingerprint);
+      return invoke(args);
+    };
+    await port.editWorkingTree({
+      sandbox,
+      ...revision,
+      edits: [
+        {
+          path: 'package.json',
+          expectedSha256: sha256FileContent(files[0]!.content),
+          content,
+        },
+      ],
+    });
+    expect(new Set([...shown, revision.workspaceFingerprint]).size).toBe(3);
+    expect((await port.runningApps('mine'))[0]!.sourceFingerprint).toBe(
+      workspaceFingerprintFor([{ path: 'package.json', content }]),
+    );
   });
 });
 

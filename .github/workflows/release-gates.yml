@@ -1,7 +1,9 @@
 name: Release gates
 
-# The gates that cannot run on an ordinary CI runner: they need a packaged
-# Windows desktop application, and in one case real provider credentials.
+# The gates that do not belong in every CI run. Some need a packaged Windows
+# desktop application, and one needs real provider credentials. The controls
+# need hours of containers: every planted defect of the sample applications and
+# every control of VPPBench, dealt out over several runners.
 #
 # They never run automatically on a pull request, and the provider gate is
 # skipped rather than failed when its secret is absent — a fork with no secrets
@@ -14,6 +16,14 @@ on:
         description: 'Also run the real-provider gate (needs OPENCODE_API_KEY)'
         type: boolean
         default: false
+      desktop:
+        description: 'Package and prove the Windows application'
+        type: boolean
+        default: true
+      controls:
+        description: 'Qualify the sample applications, plant every defect, run the VPPBench controls'
+        type: boolean
+        default: true
 
 concurrency:
   group: release-gates-${{ github.ref }}
@@ -23,8 +33,157 @@ env:
   NEXT_TELEMETRY_DISABLED: '1'
 
 jobs:
+  sample-apps:
+    name: qualify ${{ matrix.app }} on PostgreSQL too
+    if: inputs.controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [roomly, lendwell, moveplan, claimwell]
+    steps: &with_apps
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Export the lifecycle applications
+        run: VPP_WRITE_LIFECYCLE_APPS="$RUNNER_TEMP/apps" pnpm -C packages/application exec vitest run tests/lifecycle-exports.test.ts
+
+      - name: Qualify, or plant the defects and see that each is found
+        env:
+          APP: ${{ matrix.app }}
+          LIST: ${{ matrix.list }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p verdicts
+          if [ -z "$LIST" ]; then
+            node scripts/qualify-generated-repository.mjs "$RUNNER_TEMP/apps/$APP" \
+              --spec "$RUNNER_TEMP/apps/$APP-spec.json" --postgres --json "verdicts/$APP.json"
+          else
+            node scripts/qualify/mutation-controls.mjs --repo "$RUNNER_TEMP/apps/$APP" \
+              --spec "$RUNNER_TEMP/apps/$APP-spec.json" --mutations "scripts/qualify/mutations/$LIST.json" \
+              --shard "$SHARD" --json "verdicts/$LIST-${SHARD%/*}.json"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict-${{ matrix.app }}-${{ matrix.list && format('part{0}', strategy.job-index) || 'app' }}
+          path: verdicts/
+          retention-days: 30
+
+  planted-defects:
+    name: ${{ matrix.list }} ${{ matrix.shard }}
+    if: inputs.controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - { app: roomly, list: roomly-generated, shard: 1/3 }
+          - { app: roomly, list: roomly-generated, shard: 2/3 }
+          - { app: roomly, list: roomly-generated, shard: 3/3 }
+          - { app: lendwell, list: lendwell-rules, shard: 1/1 }
+          - { app: moveplan, list: moveplan-generated, shard: 1/1 }
+          - { app: claimwell, list: claimwell-auth, shard: 1/5 }
+          - { app: claimwell, list: claimwell-auth, shard: 2/5 }
+          - { app: claimwell, list: claimwell-auth, shard: 3/5 }
+          - { app: claimwell, list: claimwell-auth, shard: 4/5 }
+          - { app: claimwell, list: claimwell-auth, shard: 5/5 }
+    steps: *with_apps
+
+  # Every part has to use the very same images, so they are built once.
+  bench-images:
+    name: VPPBench images
+    if: inputs.controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node tools/vpp-bench/runner/cli.ts images
+      - run: docker save vppbench-box:1 vppbench-probe:1 | zstd -T0 -o images.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-images
+          path: images.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  bench-controls:
+    name: VPPBench controls ${{ matrix.shard }}/8
+    needs: bench-images
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-images
+      - run: zstd -dc images.tar.zst | docker load
+      - run: >-
+          node tools/vpp-bench/runner/cli.ts matrix --containers 4
+          --shard ${{ matrix.shard }}/8 --out "$RUNNER_TEMP/part-${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-part-${{ matrix.shard }}
+          path: ${{ runner.temp }}/part-${{ matrix.shard }}.json
+          retention-days: 7
+
+  # The result is committed by hand as tools/vpp-bench/registry/control-matrix.json. CI then
+  # refuses it as soon as a task or a judge changes.
+  bench-matrix:
+    name: VPPBench control matrix
+    needs: bench-controls
+    if: ${{ !cancelled() && inputs.controls }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-part-*
+          path: parts
+      - run: node tools/vpp-bench/runner/cli.ts matrix-merge parts
+      # The log can be read where the artifact store cannot be reached.
+      - name: The matrix, as gzip in base64
+        if: always()
+        run: gzip -9c tools/vpp-bench/registry/control-matrix.json | base64 -w 180
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-matrix
+          path: tools/vpp-bench/registry/control-matrix.json
+          retention-days: 30
+
   packaged-desktop:
     name: package and prove the desktop application
+    if: inputs.desktop
     runs-on: windows-latest
     timeout-minutes: 90
 
@@ -51,6 +210,22 @@ jobs:
 
       - name: Twin parity
         run: pnpm test:parity
+
+      # These need the package and the fixture model only: no secret and no container engine.
+      - name: Desktop lifecycle
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: pnpm test:desktop-lifecycle
+
+      - name: Packaged journey
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: pnpm test:packaged-journey
+
+      - name: Messages that carry a screenshot
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: node scripts/check-screenshot-turn.mjs
+
+      # scripts/check-desktop-visual-loop.mjs is not here: it needs Linux containers, which this
+      # runner cannot run. docs/RELEASING.md lists it as a step by hand.
 
       - name: Responsive and accessibility
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}

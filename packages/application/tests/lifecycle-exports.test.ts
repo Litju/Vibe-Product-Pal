@@ -11,6 +11,7 @@ import {
   deriveImplementationSpec,
   type JsonValue,
   type SystemArchitectureDraft,
+  validateWorkspaceTree,
 } from '@vibeproductpal/domain';
 import { ExportService } from '../src';
 
@@ -119,4 +120,45 @@ describe('the lifecycle applications', () => {
       writeFileSync(join(target, `${name}-spec.json`), JSON.stringify(spec), 'utf8');
     },
   );
+
+  it.each(['roomly', 'claimwell'])(
+    'exports %s with a plan fingerprint the qualifier works out by itself',
+    async (name) => {
+      const { spec, files } = exported(name);
+      const { specFingerprintOf } = (await import(
+        new URL('../../../scripts/qualify/spec.mjs', import.meta.url).href
+      )) as { specFingerprintOf: (plan: unknown, design: unknown) => string };
+      const design = files.find(({ path }) => path === '.vpp/design.json')!.content;
+      expect(specFingerprintOf(spec, JSON.parse(design))).toBe(spec.specFingerprint);
+    },
+  );
+
+  it('is held to the same rules for credentials by the product and by the qualifier', async () => {
+    const { secretsIn } = (await import(
+      new URL('../../../scripts/qualify/scan.mjs', import.meta.url).href
+    )) as { secretsIn: (text: string) => string[] };
+    const word = 'a1B2c3D4e5F6g7H8i9J0k1';
+    const samples = [
+      ...['sk-', 'sk-proj-', 'sk-ant-api03-', 'ghp_', 'github_pat_', 'xoxb-', 'glpat-'].map(
+        (prefix) => prefix + word,
+      ),
+      'sk-short',
+      'AKIAABCDEFGHIJKLMNOP',
+      '-----BEGIN EC PRIVATE KEY-----',
+      '-----begin rsa private key-----',
+      ...[
+        'localhost:5432',
+        '127.0.0.1',
+        '[::1]:5432',
+        'db.example.com',
+        'x@localhost.evil.com',
+      ].map((host) => `postgres://postgres:postgres@${host}/app`),
+      'postgres://USER:PASSWORD@HOST:5432/app',
+      'postgresql://localhost/app',
+    ];
+    for (const content of samples) {
+      const accepted = validateWorkspaceTree([{ path: 'README.md', content }]).ok;
+      expect(secretsIn(content).length === 0, content).toBe(accepted);
+    }
+  });
 });

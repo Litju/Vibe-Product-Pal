@@ -1,0 +1,35 @@
+[
+  {
+    "name": "patch-empties-the-instructions",
+    "file": "server/routes/exercises.ts",
+    "from": "    const changes = toInput(c.req.valid(\"json\"));",
+    "replacement": "    const changes = { instructions: null, ...toInput(c.req.valid(\"json\")) };",
+    "note": "renaming an exercise loses its instructions",
+    "breaks": "api-update:exercise.update"
+  },
+  {
+    "name": "once-ignores-the-day",
+    "file": "drizzle/0000_init.sql",
+    "from": "UNIQUE (\"patient_id\", \"exercise_id\", \"starts_on\")",
+    "replacement": "UNIQUE (\"patient_id\", \"exercise_id\")",
+    "note": "a patient cannot get an exercise again later",
+    "breaks": "db-unique:assignment.once"
+  },
+  {
+    "name": "order-kept-only-on-create",
+    "note": "an assignment can be changed to end before it starts",
+    "breaks": "invariant:assignment.period",
+    "edits": [
+      {
+        "file": "drizzle/0000_init.sql",
+        "from": "  CONSTRAINT \"assignments_period_ck\" CHECK (\"starts_on\" < \"ends_on\"),\n",
+        "replacement": ""
+      },
+      {
+        "file": "server/routes/assignments.ts",
+        "from": "!before(merged.starts_on, merged.ends_on)",
+        "replacement": "selfId === null && !before(merged.starts_on, merged.ends_on)"
+      }
+    ]
+  }
+]

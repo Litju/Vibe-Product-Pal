@@ -224,10 +224,10 @@ export interface BrainstormAuthorityTransfer {
 
 /** One System part whose accepted requirement changed after the part was designed. */
 export interface StaleSystemPart {
-  /** An element id, or the name of a data model entity. */
+  /** An element id, the name of a data model entity, or `access-rules` for who may do what. */
   readonly partId: string;
   readonly partName: string;
-  readonly partKind: SystemCollection | 'entities';
+  readonly partKind: SystemCollection | 'entities' | 'access';
   readonly requirementId: string;
   readonly change: 'revised' | 'removed';
 }
@@ -635,7 +635,9 @@ const isStalePart = (value: unknown): value is StaleSystemPart =>
   exact(value, ['partId', 'partName', 'partKind', 'requirementId', 'change']) &&
   text(value.partId) &&
   text(value.partName) &&
-  (value.partKind === 'entities' || isSystemCollection(value.partKind)) &&
+  (value.partKind === 'entities' ||
+    value.partKind === 'access' ||
+    isSystemCollection(value.partKind)) &&
   isSystemIdentifier(value.requirementId) &&
   (value.change === 'revised' || value.change === 'removed');
 
@@ -1107,6 +1109,15 @@ const followPlanChanges = (
           entities: existing.dataModel.entities.map((entity) =>
             follow(entity, { partId: entity.name, partName: entity.label, partKind: 'entities' }),
           ),
+          ...(existing.dataModel.access === undefined
+            ? {}
+            : {
+                access: follow(existing.dataModel.access, {
+                  partId: 'access-rules',
+                  partName: 'Who may do what',
+                  partKind: 'access',
+                }),
+              }),
         };
   // The latest change to the same requirement replaces an earlier note about it.
   const earlier = (existing.staleParts ?? []).filter(

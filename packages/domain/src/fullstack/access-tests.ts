@@ -546,11 +546,19 @@ expect((await send({ origin: home, 'sec-fetch-site': 'cross-site' })).status).to
 expect((await send({ origin: home, 'sec-fetch-site': 'same-site' })).status).toBe(403);
 expect((await send({ origin: home, 'content-type': 'text/plain' })).status).toBe(415);
 expect((await send({ origin: home, 'content-type': 'application/json;text/plain' })).status).toBe(415);
+// Without APP_ORIGIN, plain http counts only on this computer.
+const at = (address: string) =>
+  ctx.app.request(address + '/api/auth/sign-in', { method: 'POST', headers: { origin: address, 'content-type': 'application/json' }, body: JSON.stringify({ email: 'first@example.com', password: PASSWORD }) });
+expect((await at('http://app.example')).status).toBe(403);
+expect((await at('http://192.168.1.5:3000')).status).toBe(403);
+expect((await at('http://localhost.evil.example')).status).toBe(403);
+expect((await at('http://127.0.0.1:3000')).status).toBe(200);
+expect((await at('https://app.example')).status).toBe(200);
 expect((await call(ctx, 'GET', '/api/auth/members')).status).toBe(200);
 expect((await send({ origin: home, 'sec-fetch-site': 'same-origin' })).status).toBe(204);`,
   'auth-rate-limit:sign-in': String.raw`const anyone = visitor(ctx);
 const attempt = (email: string, password: string) => call(anyone, 'POST', '/api/auth/sign-in', { email, password });
-for (const email of ['first@example.com', 'nobody@example.com']) {
+for (const [others, email] of ['first@example.com', 'nobody@example.com'].entries()) {
   // The first two are real. The next seven are counted without the time that hashing takes.
   for (let count = 0; count < 2; count += 1) expect((await attempt(email, 'not the password')).status).toBe(401);
   await ctx.db.execute(sql.raw('update auth_attempts set count = 9 where count = 2'));
@@ -558,6 +566,9 @@ for (const email of ['first@example.com', 'nobody@example.com']) {
   const refused = await attempt(email, 'not the password');
   expect(refused.status).toBe(429);
   expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+  // What this address is refused does not count for the account, which other addresses share.
+  const spared = await ctx.db.execute(sql.raw('select count(*)::int as total from auth_attempts where count = 10'));
+  expect((spared as any).rows[0].total).toBe(others + 1);
 }
 expect((await attempt('first@example.com', PASSWORD)).status).toBe(429);
 // The count is in the database: a new process still knows it.

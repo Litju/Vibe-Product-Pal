@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyDiscoveryChanges,
+  BRIEF_LINE_IDS,
+  discoveryAuthorityOf,
+  planReadiness,
+  type ProductDiscovery,
+} from '@vibeproductpal/domain';
+import { planDiscoveryChanges, type DiscoveryRequest, type PersonWords } from '../src';
+
+/** What the person wrote, oldest first, with what Product Pal said before the last message. */
+const talk = (messages: readonly string[], answered?: string): PersonWords => {
+  const list = messages.map((text, index) => ({ id: `m${index + 1}`, text }));
+  return {
+    messages: list,
+    current: list.at(-1)!,
+    ...(answered === undefined ? {} : { answered }),
+  };
+};
+const plan = (discovery?: ProductDiscovery) => ({
+  decisions: [],
+  ...(discovery === undefined ? {} : { discovery }),
+});
+/** One call of Product Pal, taken all the way into the plan. */
+const act = (person: PersonWords, request: DiscoveryRequest, before?: ProductDiscovery) => {
+  const planned = planDiscoveryChanges(plan(before), request, {
+    actor: 'product-pal',
+    person,
+    at: '2026-12-24T00:00:00.000Z',
+    revision: (before?.items.length ?? 0) + 1,
+    instructionReference: person.current!.id,
+  });
+  if (!planned.ok) return { refused: planned.message };
+  const applied = applyDiscoveryChanges(before, planned.changes, { lineIds: BRIEF_LINE_IDS });
+  return applied.ok
+    ? { discovery: applied.value.discovery, notes: planned.notes }
+    : { refused: applied.error.message };
+};
+const planOf = (result: ReturnType<typeof act>): ProductDiscovery => {
+  if (result.discovery === undefined) throw new Error(result.refused);
+  return result.discovery;
+};
+const requirement = (text: string, more: object = {}): DiscoveryRequest => ({
+  add: [{ kind: 'requirement', text, ...more }],
+});
+const authorityOf = (result: ReturnType<typeof act>) =>
+  discoveryAuthorityOf(planOf(result).items.at(-1)!);
+
+describe('whose words a new item is', () => {
+  it.each([
+    [
+      'No online payments please. We take cash at the desk.',
+      'Take online payments',
+      'online payments',
+    ],
+    ['A member can have at most 2 loans', 'A member can have at most 5 loans', 'at most 2 loans'],
+    ['A member can have at most two loans', 'A member can have at most 5 loans', 'two loans'],
+    ["We don't want late fees or deposits", 'Charge deposits', 'deposits'],
+    ['Admins can delete loans', 'Members can delete loans', 'delete loans'],
+    ['Nobody may see the notes of others', 'See the notes of others', 'see the notes'],
+    [
+      'Borrowers pay cash',
+      'Borrowers pay cash, and guests get a monthly invoice',
+      'Borrowers pay cash',
+    ],
+  ])('"%s" does not say "%s"', (message, text, said) => {
+    expect(authorityOf(act(talk([message]), requirement(text, { said })))).toBe('product-pal');
+  });
+
+  it.each([
+    [
+      'No online payments please. We take cash at the desk.',
+      'No online payments',
+      'No online payments',
+    ],
+    ['No online payments please. We take cash at the desk.', 'Take cash at the desk', 'take cash'],
+    ['A member can have at most two loans', 'A member can have at most 2 loans', 'two loans'],
+    ['No, borrowers pay a deposit', 'Borrowers pay a deposit', 'borrowers pay a deposit'],
+    ['We take cash but not cards', 'Take cash', 'We take cash'],
+    ['The limit is 1,000 euros', 'A limit of 1000 euros', 'The limit is 1,000 euros'],
+  ])('"%s" says "%s"', (message, text, said) => {
+    expect(authorityOf(act(talk([message]), requirement(text, { said })))).toBe('user');
+  });
+
+  it.each([
+    ['Should members pay a deposit, or should lending be free?', 'Good question, let me think'],
+    ['Should members pay a deposit, or should lending be free?', 'Yes'],
+    ['Shall members pay a deposit?', 'Ok, drop the deposit'],
+    ['Shall members pay a deposit?', 'Sure, later maybe'],
+    ['Members pay a deposit of 5 euros. Right?', 'Yes, 10 euros'],
+  ])('after "%s", "%s" is not a yes to it', (answered, reply) => {
+    const text = answered.includes('5')
+      ? 'Members pay a deposit of 5 euros'
+      : 'Members pay a deposit';
+    expect(authorityOf(act(talk([reply], answered), requirement(text)))).toBe('product-pal');
+  });
+
+  it('takes a plain yes for what was shown, and for no other number', () => {
+    const person = talk(['Great, thanks'], 'Members keep a tool for 7 days.');
+    expect(authorityOf(act(person, requirement('Members keep a tool for 7 days')))).toBe('user');
+    expect(authorityOf(act(person, requirement('Members keep a tool for 60 days')))).toBe(
+      'product-pal',
+    );
+  });
+
+  it('leaves out what the model added to their words, and says so', () => {
+    const { discovery, notes } = act(
+      talk(['We must have email reminders before loans are due']),
+      requirement('Email reminders before loans are due', {
+        said: 'We must have email reminders',
+        scope: 'out',
+        priority: 'could',
+        detail: 'Sent through a paid SMS vendor',
+      }),
+    );
+    expect(discovery!.items[0]!.content).toEqual({
+      text: 'Email reminders before loans are due',
+      type: 'functional',
+      priority: 'should',
+      scope: 'mvp',
+    });
+    expect(notes!.join(' ')).toMatch(/left out scope, priority, detail/u);
+  });
+});
+
+describe('what the person asked for', () => {
+  const first = 'We must have email reminders before loans are due';
+  const owned = planOf(
+    act(
+      talk([first]),
+      requirement('Email reminders before loans are due', { said: first, priority: 'must' }),
+    ),
+  );
+  const change = (message: string, revision: object, answered?: string) =>
+    act(
+      talk([first, message], answered),
+      { change: [{ id: 'req-001', action: 'revise', said: message, ...revision }] },
+      owned,
+    );
+
+  it.each([
+    ['I love the email reminders, they matter most to me', { scope: 'out' }],
+    ['I love the email reminders, they matter most to me', { scope: 'later' }],
+    ['I love the email reminders, they matter most to me', { priority: 'could' }],
+    ['I love the email reminders, they matter most to me', { action: 'remove' }],
+    ["Please don't drop the email reminders", { action: 'remove' }],
+    ['The email reminders must not arrive late', { action: 'remove' }],
+    ['Send the email reminders two days later', { scope: 'later' }],
+    ['Drop the logo, and make the email reminders blue', { detail: 'Sent by a paid vendor' }],
+  ])('is not weakened by "%s"', (message, revision) => {
+    expect(change(message, revision).refused).toMatch(/req-001/u);
+  });
+
+  it.each([
+    ['Drop the email reminders', { scope: 'out' }],
+    ["We don't need email reminders", { action: 'remove' }],
+    ['The email reminders are not part of it', { scope: 'out' }],
+    ['No email reminders after all', { action: 'remove' }],
+    ['Email reminders can come later', { scope: 'later' }],
+    ['The email reminders are only nice to have', { priority: 'could' }],
+  ])('is changed by "%s", and the plan says that it was', (message, revision) => {
+    const discovery = planOf(change(message, revision));
+    const findings = planReadiness(plan(discovery)).findings;
+    if (!('priority' in revision))
+      expect(findings.find(({ code }) => code === 'REQUEST_LEFT_OUT')).toMatchObject({
+        severity: 'warning',
+        ids: ['req-001'],
+        message: expect.stringContaining(message),
+      });
+  });
+
+  it('is changed by a yes to exactly that proposal', () => {
+    const revision = { scope: 'later' };
+    expect(
+      change('Yes', revision, 'Shall the email reminders come later?').discovery,
+    ).toBeDefined();
+    expect(change('Yes', revision, 'Shall the email reminders be blue?').refused).toBeDefined();
+  });
+
+  it('is not confirmed or answered with something they denied', () => {
+    const proposed = planOf(
+      act(talk([first]), {
+        add: [
+          { kind: 'requirement', text: 'Borrowers pay a deposit' },
+          { kind: 'question', text: 'How long do loans last?' },
+        ],
+      }),
+    );
+    for (const message of ['No, borrowers should never pay a deposit', 'Ok, drop the deposit'])
+      expect(
+        act(
+          talk([first, message], 'Borrowers pay a deposit?'),
+          { change: [{ id: 'req-001', action: 'confirm', said: message }] },
+          proposed,
+        ).refused,
+      ).toMatch(/req-001/u);
+    const resolve = (resolution: string) =>
+      act(
+        talk([first, 'loans last 7 days'], 'How long do loans last?'),
+        {
+          change: [
+            { id: 'question-001', action: 'resolve', resolution, said: 'loans last 7 days' },
+          ],
+        },
+        proposed,
+      );
+    expect(resolve('Loans last 30 days').refused).toMatch(/question-001/u);
+    expect(resolve('Loans last 7 days').discovery).toBeDefined();
+  });
+});
+
+describe('what is not settled', () => {
+  const both = planOf(
+    act(talk(['Anyone can borrow. Only members can borrow.']), {
+      add: [
+        { kind: 'requirement', key: 'a', text: 'Anyone can borrow', said: 'Anyone can borrow' },
+        { kind: 'requirement', key: 'b', text: 'Guests get a weekly letter' },
+        { kind: 'contradiction', text: 'Who can borrow?', links: ['a', 'b'] },
+        { kind: 'question', text: 'Who pays?', links: ['a'] },
+        { kind: 'assumption', text: 'The desk is open daily', links: ['a'] },
+      ],
+    }),
+  );
+  const person = talk(['Hello', 'What a nice day']);
+
+  it('cannot be removed by Product Pal alone', () => {
+    for (const id of ['conflict-001', 'question-001', 'assumption-001'])
+      expect(
+        act(person, { change: [{ id, action: 'remove', why: 'resolved' }] }, both).refused,
+        id,
+      ).toContain(id);
+  });
+
+  it('keeps what it is about, so that it cannot be emptied first', () => {
+    const dummy = planOf(act(person, requirement('Dummy'), both));
+    expect(
+      act(
+        person,
+        { change: [{ id: 'conflict-001', action: 'revise', links: ['req-003', 'problem'] }] },
+        dummy,
+      ).refused,
+    ).toContain('keeps its links');
+    // One side of three is not enough: the other two still contradict each other.
+    const three = planOf(
+      act(
+        person,
+        {
+          change: [
+            { id: 'conflict-001', action: 'revise', links: ['req-001', 'req-002', 'req-003'] },
+          ],
+        },
+        dummy,
+      ),
+    );
+    expect(
+      act(
+        person,
+        {
+          change: [
+            { id: 'req-003', action: 'remove', why: 'Not needed' },
+            { id: 'conflict-001', action: 'remove', why: 'One side is gone' },
+          ],
+        },
+        three,
+      ).refused,
+    ).toContain('conflict-001');
+  });
+
+  it('goes away when a side of it that was only a proposal is withdrawn', () => {
+    const discovery = planOf(
+      act(
+        person,
+        {
+          change: [
+            { id: 'req-002', action: 'remove', why: 'Nobody asked for it' },
+            { id: 'conflict-001', action: 'remove', why: 'One side is gone' },
+          ],
+        },
+        both,
+      ),
+    );
+    expect(discovery.items.find(({ id }) => id === 'conflict-001')?.retired).toBeDefined();
+  });
+});

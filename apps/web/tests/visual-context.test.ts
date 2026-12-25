@@ -64,6 +64,15 @@ afterEach(() => {
 });
 
 describe('the picture that goes with a message', () => {
+  it('does not say a picture is attached when none is', async () => {
+    const result = await new BrowserVisualContextAdapter(revisions, async () =>
+      seen({}, null),
+    ).capture(request);
+    expect(result.context).toBeUndefined();
+    expect(result.note).toMatch(/^No picture is attached/u);
+    expect(result.note).not.toMatch(/The picture is/u);
+  });
+
   it('shows the real running app, not a drawing of its frame', async () => {
     const result = await new BrowserVisualContextAdapter(revisions, async () => seen()).capture(
       request,
