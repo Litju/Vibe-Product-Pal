@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, get } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -583,4 +584,37 @@ test('the workspace archive holds each file once, owned by the unprivileged user
     at += 512 + Math.ceil(size / 512) * 512;
   }
   assert.equal(names.filter((name) => !name.endsWith('/')).join(), `a.txt,${long}`);
+});
+
+test('a browser that drops its connection does not end the evaluator', async () => {
+  const app = createServer((_request, response) => response.write('a')).listen(0, '127.0.0.1');
+  await new Promise((done) => app.once('listening', done));
+  const proxy = await startAppOnlyProxy(`http://127.0.0.1:${app.address().port}`);
+  const { port } = new URL(proxy.url);
+  const lost = [];
+  const note = (error) => lost.push(error.code);
+  process.on('uncaughtException', note);
+  try {
+    // Chrome calls home by itself, and may be gone before the refusal reaches it.
+    for (const line of [
+      'CONNECT update.example:443 HTTP/1.1',
+      `GET http://127.0.0.1:${app.address().port}/ HTTP/1.1`,
+    ])
+      for (let turn = 0; turn < 20; turn += 1)
+        await new Promise((done) => {
+          const socket = connect(Number(port), '127.0.0.1', () => {
+            socket.write(`${line}\r\nHost: x\r\n\r\n`, () => {
+              socket.resetAndDestroy();
+              setTimeout(done, 5);
+            });
+          });
+        });
+    await new Promise((done) => setTimeout(done, 100));
+  } finally {
+    process.off('uncaughtException', note);
+    await proxy.close();
+    app.closeAllConnections();
+    app.close();
+  }
+  assert.deepEqual(lost, []);
 });

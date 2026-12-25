@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream';
 import { Sampler } from '../../packages/application/src/acceptance/api-checks.mjs';
 import { Browser } from '../../packages/application/src/acceptance/auth-checks.mjs';
 import {
@@ -61,14 +62,19 @@ export const startAppOnlyProxy = async (base) => {
       },
       (answer) => {
         outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
-        answer.pipe(outgoing);
+        // An answer the app breaks off is broken off here too, or the browser would wait for it.
+        pipeline(answer, outgoing, () => undefined);
       },
     );
     forwarded.on('error', () => outgoing.destroy());
     outgoing.on('close', () => forwarded.destroy());
+    incoming.on('error', () => forwarded.destroy());
+    outgoing.on('error', () => forwarded.destroy());
     incoming.pipe(forwarded);
   });
   server.on('connect', (incoming, socket) => {
+    // Chrome may be gone before it hears the answer. That must not end the evaluator.
+    socket.on('error', () => socket.destroy());
     refused.push(incoming.url ?? 'an unreadable address');
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });

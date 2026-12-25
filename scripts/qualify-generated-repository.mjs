@@ -569,6 +569,13 @@ const main = async () => {
   process.exitCode = { passed: 0, failed: 1, invalid: 3 }[outcome];
 };
 
+/** An error nobody waited for ends the run. Node's own exit code for it would read as FAILED. */
+const brokeDown = (error) => {
+  console.error('the evaluation itself broke down');
+  console.error(quoted(error?.stack ?? error, 20));
+  process.exit(2);
+};
+process.once('uncaughtException', brokeDown);
 main().catch((error) => {
   console.error(quoted(error?.stack ?? error, 20));
   process.exitCode = 2;
