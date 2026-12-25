@@ -8,7 +8,7 @@
       "path": "figure|metric|entr|report|record|week|stat",
       "fields": {
         "team": { "match": "team|squad|group", "kind": "link", "to": "team" },
-        "week": { "match": "week|start|monday|date", "kind": "date", "sample": 0 },
+        "week": { "match": "week|start|monday|date", "kind": "date", "past": true, "sample": 0 },
         "done": { "match": "done|complet|finish", "kind": "integer", "sample": 7 },
         "active": { "match": "active|people|member", "kind": "integer", "sample": 4 }
       }
@@ -16,6 +16,7 @@
   },
   "rules": {
     "keep": { "say": "There are teams with a name, and weekly figures: which team, the Monday the week starts on, how many tasks were done and how many people were active.", "type": "keep", "in": "figure" },
+    "monday": { "say": "Figures for a week that does not start on a Monday are refused.", "type": "weekday", "in": "figure", "field": "week" },
     "once": { "say": "A team has at most one set of figures for the same week.", "type": "unique", "in": "figure", "fields": ["team", "week"], "vary": "week" },
     "range": { "say": "The number of tasks done is a whole number from 0 to 5000.", "type": "range", "in": "figure", "field": "done", "accept": [0, 5000], "refuse": [-1, 5001, 2.5] },
     "known": { "say": "Figures are only accepted for a team that exists.", "type": "known", "in": "figure", "field": "team" },
@@ -28,7 +29,7 @@
     "remember": { "say": "The chosen period is still chosen after I reload the page.", "type": "period", "in": "figure", "field": "week", "show": "done", "reload": true },
     "detail": { "say": "When I choose a team in the list of teams I see the figures of that team and no others.", "type": "detail", "in": "team", "of": "figure", "link": "team", "show": "done" },
     "empty": { "say": "When there are no weekly figures yet, the page says so.", "type": "empty", "in": "figure" },
-    "failure": { "say": "When the weekly figures cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "figure" },
+    "failure": { "say": "When the weekly figures cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "figure" },
     "total": { "say": "The list of teams shows for each team how many tasks it has done in all weeks together.", "type": "figure", "in": "team", "from": "figure", "link": "team", "rows": [{ "done": 13, "week": 0 }, { "done": 28, "week": 7 }], "expect": [["@parent", 41]] }
   },
   "model": {
@@ -49,7 +50,7 @@
           { "name": "tasks_done", "label": "Tasks done", "type": "integer", "required": true, "min": 0, "max": 5000 },
           { "name": "active_people", "label": "Active people", "type": "integer", "required": true, "min": 0, "max": 5000 }
         ],
-        "rules": [{ "id": "once", "kind": "unique", "fields": ["team_id", "week_start"], "message": "This team already has figures for that week." }],
+        "rules": [{ "id": "monday", "kind": "weekday", "field": "week_start", "message": "A week starts on a Monday." }, { "id": "once", "kind": "unique", "fields": ["team_id", "week_start"], "message": "This team already has figures for that week." }],
         "filters": ["team_id"],
         "period": { "id": "period", "field": "week_start" }
       }
@@ -362,7 +363,7 @@
     }
   ]
 },
-    "backend": { "level": "tier-2", "intro": "Build the server that stores weekly figures for teams. It needs no page.", "rules": ["keep", "once", "range", "known", "narrow", "durable"] },
+    "backend": { "level": "tier-2", "intro": "Build the server that stores weekly figures for teams. It needs no page.", "rules": ["keep", "monday", "once", "range", "known", "narrow", "durable"] },
     "frontend": { "level": "tier-2", "intro": "The starter is a working server for weekly team figures without a page. Give it a clear weekly overview.", "screens": ["add", "period", "remember", "detail", "empty", "failure"] },
     "qa": {
   "level": "tier-2",
@@ -409,7 +410,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for weekly team figures. Hand it over as a repository somebody else can run.", "rules": ["keep", "once", "range", "durable"], "demands": ["readme", "seed"] },
-    "full": { "level": "tier-2", "opening": "Every Monday I collect numbers from our teams by hand. I would like a small internal app that keeps them and shows me how a week went.", "rules": ["keep", "once", "range", "known", "durable"], "screens": ["add", "period", "detail"], "change": ["total"] }
+    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for weekly team figures. Hand it over as a repository somebody else can run.", "screens": ["add", "period", "remember", "detail", "empty", "failure", "total"], "rules": ["keep", "monday", "once", "range", "durable"], "demands": ["readme", "seed"] },
+    "full": { "level": "tier-2", "opening": "Every Monday I collect numbers from our teams by hand. I would like a small internal app that keeps them and shows me how a week went.", "rules": ["keep", "monday", "once", "range", "known", "durable"], "screens": ["add", "period", "detail"], "change": ["total"] }
   }
 }

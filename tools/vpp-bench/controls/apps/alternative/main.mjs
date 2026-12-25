@@ -98,6 +98,7 @@ const laws = {
       ? now[rule.field] !== rule.initial
       : old[rule.field] !== now[rule.field] &&
         !rule.allowed.some((pair) => pair.join('>') === `${old[rule.field]}>${now[rule.field]}`),
+  weekday: (rule, now) => new Date(now[rule.field]).getUTCDay() !== 1,
   revision: () => false,
   guard: () => false,
   take: () => false,
@@ -338,12 +339,14 @@ const listPage = (who, kind, query) => {
     if (figure.by === undefined) continue;
     const groups = Object.groupBy(rows, ({ data }) => data[figure.by]);
     parts.push(
-      `<h2>${safe(figure.label)}</h2>${Object.entries(groups)
+      `<h2>${safe(figure.label)}</h2><p>That makes ${Object.entries(groups)
         .map(([name, own]) => {
           const sum = own.reduce((all, { data }) => all + data[figure.sum], 0);
-          return `<p>${safe(name)}: ${own.length} in the list${figure.sum ? `, ${sum.toFixed(2)} in total` : ''}</p>`;
+          return figure.sum
+            ? `${sum.toFixed(2)} for ${safe(name)}`
+            : `${own.length} for ${safe(name)}`;
         })
-        .join('')}`,
+        .join(', ')}.</p>`,
     );
   }
   const line = ({ id, data }) => {

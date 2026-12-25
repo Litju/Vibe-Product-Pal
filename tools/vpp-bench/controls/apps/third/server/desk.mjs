@@ -115,6 +115,9 @@ export class Desk {
         case 'order':
           if (!(new Date(now[rule.right]) > new Date(now[rule.left]))) refuse(rule.message);
           break;
+        case 'weekday':
+          if (new Date(now[rule.field]).getUTCDay() !== 1) refuse(rule.message);
+          break;
         case 'lasting': {
           const length = minutes(now[rule.left], now[rule.right]);
           if (length < rule.min || length > rule.max) refuse(rule.message);

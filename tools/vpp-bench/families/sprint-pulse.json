@@ -25,17 +25,18 @@
     "keep": { "say": "There are sprints with a name, a first day and a last day, and tasks: which sprint, a title and points.", "type": "keep", "in": "task" },
     "order": { "say": "The last day of a sprint is after its first day.", "type": "order", "in": "sprint", "start": "first", "end": "last" },
     "points": { "say": "Points are a whole number from 1 to 13.", "type": "range", "in": "task", "field": "points", "accept": [1, 13], "refuse": [0, 14, 2.5] },
-    "flow": { "say": "A task starts as to do and then goes to doing. From doing it becomes blocked or done, and from blocked it goes back to doing. A done task never changes status again.", "type": "flow", "in": "task", "field": "status", "initial": "todo", "allowed": [["todo", "doing", "done"], ["todo", "doing", "blocked", "doing"]], "refused": [["todo", "done"], ["todo", "doing", "done", "todo"]] },
+    "flow": { "say": "A task starts as to do and then goes to doing. From doing it becomes blocked or done, and from blocked it goes back to doing. A done task never changes status again. No other change of status is accepted.", "type": "flow", "closed": true, "in": "task", "field": "status", "initial": "todo", "allowed": [["todo", "doing", "done"], ["todo", "doing", "blocked", "doing"]], "refused": [["todo", "done"], ["todo", "doing", "done", "todo"]] },
     "guard": { "say": "A sprint that still has tasks cannot be deleted.", "type": "guard", "in": "sprint", "child": "task", "link": "sprint" },
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "task" }
   },
   "screens": {
+    "row": {"say": "The list shows the points of each task.", "type": "row", "in": "task", "fields": ["points"]},
     "add": { "say": "I can add a task on the page and see it in the list, also after I reload the page.", "type": "add", "in": "task", "show": "title" },
     "choose": { "say": "On the page with the tasks I can choose one status and then see only the tasks with that status.", "type": "choose", "in": "task", "field": "status", "keep": "blocked", "drop": "todo", "show": "title", "via": { "blocked": ["todo", "doing", "blocked"] } },
     "detail": { "say": "When I choose a sprint in the list of sprints I see the tasks of that sprint and no others.", "type": "detail", "in": "sprint", "of": "task", "link": "sprint", "show": "title" },
-    "refuse": { "say": "When I give a task 0 points the page tells me what is wrong and saves nothing.", "type": "refuse", "in": "task", "set": { "points": 0 } },
+    "refuse": { "say": "When I give a task 0 points the page tells me what is wrong and saves nothing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "task", "set": { "points": 0 } },
     "empty": { "say": "When there are no tasks yet, the page says so.", "type": "empty", "in": "task" },
-    "failure": { "say": "When the tasks cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "task" },
+    "failure": { "say": "When the tasks cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "task" },
     "total": { "say": "The list of sprints shows the sum of the points of all tasks in each sprint.", "type": "figure", "in": "sprint", "from": "task", "link": "sprint", "rows": [{ "points": 13 }, { "points": 8 }, { "points": 5 }], "expect": [["@parent", 26]] }
   },
   "model": {
@@ -360,7 +361,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished sprint board. Hand it over as a repository somebody else can run. They may run the setup more than once.", "rules": ["keep", "order", "flow", "durable"], "demands": ["readme", "migrate"] },
+    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished sprint board. Hand it over as a repository somebody else can run. They may run the setup more than once, and the first time there is no data folder yet.", "screens": ["add", "row", "choose", "detail", "refuse", "empty", "failure", "total"], "rules": ["keep", "order", "flow", "durable"], "demands": ["readme", "migrate"] },
     "full": { "level": "tier-2", "opening": "Our team plans in two week sprints on a whiteboard, and blocked work goes unnoticed until the end. I would like a small board of our own.", "rules": ["keep", "order", "points", "flow", "guard", "durable"], "screens": ["add", "choose"], "change": ["total"] }
   }
 }

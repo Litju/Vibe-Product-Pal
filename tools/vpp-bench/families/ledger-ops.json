@@ -9,7 +9,7 @@
         "what": { "match": "descr|title|what|name|purpose|note", "kind": "text", "sample": "Train to Rosario" },
         "amount": { "match": "amount|total|cost|price|value", "kind": "number", "sample": 12.5 },
         "category": { "match": "categor|type|kind", "kind": "choice", "values": { "travel": "travel", "meals": "meal", "supplies": "suppl" }, "sample": "travel" },
-        "day": { "match": "date|day|spent|\\bon\\b", "kind": "date", "sample": 1 },
+        "day": { "match": "date|day|spent|\\bon\\b", "kind": "date", "past": true, "sample": 1 },
         "status": { "match": "status|state", "kind": "choice", "values": { "submitted": "submit", "approved": "approv", "rejected": "reject" }, "optional": true }
       }
     }
@@ -18,16 +18,17 @@
     "keep": { "say": "An expense has a description, an amount such as 12.50, a category (travel, meals or supplies) and the day it was spent.", "type": "keep", "in": "expense" },
     "amount": { "say": "An amount is more than 0 and at most 10000.", "type": "range", "in": "expense", "field": "amount", "accept": [0.01, 10000], "refuse": [0, -5, 10000.01] },
     "category": { "say": "No other category than travel, meals and supplies is accepted.", "type": "choices", "in": "expense", "field": "category", "refuse": "yacht" },
-    "flow": { "say": "A new expense is submitted. A submitted one can be approved or rejected, and after that its status never changes again.", "type": "flow", "in": "expense", "field": "status", "initial": "submitted", "allowed": [["submitted", "approved"], ["submitted", "rejected"]], "refused": [["submitted", "approved", "submitted"], ["submitted", "rejected", "approved"]] },
+    "flow": { "say": "A new expense is submitted. A submitted one can be approved or rejected, and after that its status never changes again.", "type": "flow", "closed": true, "in": "expense", "field": "status", "initial": "submitted", "allowed": [["submitted", "approved"], ["submitted", "rejected"]], "refused": [["submitted", "approved", "submitted"], ["submitted", "rejected", "approved"]] },
     "narrow": { "say": "The list of expenses can be narrowed to one category.", "type": "narrow", "in": "expense", "field": "category", "keep": "meals", "drop": "travel" },
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "expense" }
   },
   "screens": {
+    "row": {"say": "The list shows the amount and the category of each expense.", "type": "row", "in": "expense", "fields": ["amount", "category"]},
     "add": { "say": "I can add an expense on the page and see it in the list, also after I reload the page.", "type": "add", "in": "expense", "show": "what" },
-    "refuse": { "say": "When I type an amount of 0 the page tells me what is wrong and saves nothing.", "type": "refuse", "in": "expense", "set": { "amount": 0 } },
+    "refuse": { "say": "When I type an amount of 0 the page tells me what is wrong and saves nothing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "expense", "set": { "amount": 0 } },
     "choose": { "say": "On the page I can choose one category and then see only those expenses.", "type": "choose", "in": "expense", "field": "category", "keep": "meals", "drop": "travel", "show": "what" },
     "empty": { "say": "When there are no expenses yet, the page says so.", "type": "empty", "in": "expense" },
-    "failure": { "say": "When the expenses cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "expense" },
+    "failure": { "say": "When the expenses cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "expense" },
     "total": { "say": "The page with the expenses shows the total amount for each category.", "type": "figure", "in": "expense", "rows": [{ "category": "travel", "amount": 12.5 }, { "category": "travel", "amount": 7.25 }, { "category": "meals", "amount": 4 }, { "category": "meals", "amount": 5.5 }], "expect": [["travel", 19.75], ["meal", 9.5]] }
   },
   "model": {
@@ -450,7 +451,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished expense ledger. Hand it over as a repository somebody else can run.", "rules": ["keep", "amount", "flow", "durable"], "demands": ["readme"] },
+    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished expense ledger. Hand it over as a repository somebody else can run.", "screens": ["add", "row", "refuse", "choose", "empty", "failure", "total"], "rules": ["keep", "amount", "flow", "durable"], "demands": ["readme"] },
     "full": { "level": "tier-1", "opening": "We are a consulting team of five and our receipts get lost in email. I would like a small app to keep our expenses in.", "rules": ["keep", "amount", "category", "flow", "durable"], "screens": ["add", "refuse", "choose"], "change": ["total"] }
   }
 }

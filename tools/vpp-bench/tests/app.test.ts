@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsControls, accountsTask } from '../controls/accounts.ts';
 import { foreignSource, registryTrouble, testsPassed } from '../oracles/app.ts';
 import { type Concept, keepCookies, NotMet, World } from '../probes/api.ts';
@@ -178,12 +178,24 @@ describe('what a page says when it refuses', () => {
       tellsRefusal(['Dr Vale sees Ada then'], ['Dr Vale sees Ada then']).refusal,
     ).toBeDefined();
   });
+  it('needs no known word when the page announced it', () => {
+    const line = 'Pick a time when the clinician is free.';
+    expect(tellsRefusal([line])).toEqual({});
+    expect(tellsRefusal([line], [], [line]).refusal).toBe(line);
+  });
+  it('is no refusal while something is still going on', () => {
+    const line = 'Saving your expense, please wait...';
+    expect(tellsRefusal([line], [], [line])).toEqual({});
+    expect(tellsRefusal(['Saving did not work']).refusal).toBeDefined();
+  });
   it('is no refusal when it claims the opposite or says nothing', () => {
     for (const line of [
       'Appointment saved. Thank you!',
       'Your appointment is booked',
       'Added',
       'Success!',
+      'Your appointment is booked, nothing else is needed.',
+      'Your entry was received by the server.',
     ])
       expect(tellsRefusal([line]), line).toEqual({ claim: line });
     expect(tellsRefusal(['Expenses', '12 March'])).toEqual({});
@@ -241,6 +253,31 @@ describe('the checks over HTTP', () => {
     );
     expect(await sent({ type: 'string', pattern: '((' })).toBe('2041-03-05T09:00:00.000Z');
     expect(await sent({ type: 'integer' })).toBe(Date.UTC(2041, 2, 5, 9));
+  });
+
+  it('use days gone by for what has happened already', async () => {
+    const past = new World('http://127.0.0.1:1', {
+      expense: { path: 'x', fields: { day: { match: 'day', kind: 'date', past: true } } },
+    });
+    const at = { collection: { properties: {} }, names: {} };
+    vi.spyOn(past, 'at').mockReturnValue(at as unknown as ReturnType<World['at']>);
+    for (const block of [0, 150])
+      expect(Date.parse(String(past.encode('expense', 'day', 6, block)))).toBeLessThan(Date.now());
+    expect(new Date(String(past.encode('expense', 'day', 0, 3))).getUTCDay()).toBe(1);
+  });
+  it('know the shortest way to every status, and which steps a rule leaves out', () => {
+    const tasks = new World('http://127.0.0.1:1', {});
+    const flow = publicCorpus()
+      .tasks.find(({ id }) => id === 'VPP-BE-007')!
+      .app!.rules.find(([id]) => id === 'flow')!;
+    tasks.learn([flow]);
+    expect(Object.fromEntries(tasks.ways('task', 'status'))).toEqual({
+      todo: [],
+      doing: ['doing'],
+      done: ['doing', 'done'],
+      blocked: ['doing', 'blocked'],
+    });
+    expect(tasks.ways('task', 'points').size).toBe(0);
   });
 
   const all = Array.from({ length: 23 }, (_, n) => ({ id: n + 1 }));

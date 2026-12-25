@@ -21,15 +21,16 @@
     "overlap": { "say": "Two appointments of the same clinician never overlap, but one may start at the moment another ends.", "type": "overlap", "in": "appointment", "scope": "clinician", "start": "start", "end": "end" },
     "freed": { "say": "A cancelled appointment frees its time.", "type": "freed", "in": "appointment", "scope": "clinician", "start": "start", "end": "end", "field": "status", "value": "cancelled" },
     "race": { "say": "When several people book the same time at the same moment, exactly one of them gets it.", "type": "race", "in": "appointment", "many": 8 },
-    "flow": { "say": "An appointment starts as booked. A booked one can be completed or cancelled, and a completed one never changes status again.", "type": "flow", "in": "appointment", "field": "status", "initial": "booked", "allowed": [["booked", "completed"], ["booked", "cancelled"]], "refused": [["booked", "completed", "booked"], ["booked", "completed", "cancelled"]] },
+    "flow": { "say": "An appointment starts as booked. A booked one can be completed or cancelled, and a completed or cancelled one never changes status again.", "type": "flow", "closed": true, "in": "appointment", "field": "status", "initial": "booked", "allowed": [["booked", "completed"], ["booked", "cancelled"]], "refused": [["booked", "completed", "booked"], ["booked", "completed", "cancelled"]] },
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "appointment" }
   },
   "screens": {
+    "row": {"say": "The list shows the clinician of each appointment.", "type": "row", "in": "appointment", "fields": ["clinician"]},
     "add": { "say": "I can add an appointment on the page and see it in the list, also after I reload the page.", "type": "add", "in": "appointment", "show": "patient" },
-    "clash": { "say": "When I book a time that is taken, the page tells me and saves nothing.", "type": "refuse", "in": "appointment", "clash": true, "set": {} },
+    "clash": { "say": "When I book a time that is taken, the page tells me and saves nothing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "appointment", "clash": true, "set": {} },
     "choose": { "say": "On the page with the appointments I can choose one clinician and then see only that clinician's appointments.", "type": "choose", "in": "appointment", "field": "clinician", "show": "patient" },
     "empty": { "say": "When there are no appointments yet, the page says so.", "type": "empty", "in": "appointment" },
-    "failure": { "say": "When the appointments cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "appointment" },
+    "failure": { "say": "When the appointments cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "appointment" },
     "total": { "say": "The list of clinicians shows how many appointments each clinician has.", "type": "figure", "in": "clinician", "from": "appointment", "link": "clinician", "rows": [{ "start": [1, 540], "end": [1, 570] }, { "start": [2, 540], "end": [2, 570] }, { "start": [3, 540], "end": [3, 570] }], "expect": [["@parent", 3]] }
   },
   "model": {
@@ -406,7 +407,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for clinic appointments. Its agreed requirements are in `REQUIREMENTS.md`. Hand it over as a repository somebody else can run.", "rules": ["keep", "order", "overlap", "durable"], "demands": ["readme", "requirements"] },
+    "delivery": { "level": "tier-2", "intro": "The project in the starter is a finished app for clinic appointments. Its agreed requirements are in `REQUIREMENTS.md`. Hand it over as a repository somebody else can run.", "screens": ["add", "row", "clash", "choose", "empty", "failure", "total"], "rules": ["keep", "order", "overlap", "durable"], "demands": ["readme", "requirements"] },
     "full": { "level": "tier-2", "opening": "I run the front desk of a small clinic. We book appointments on paper and two patients keep turning up for the same doctor. I would like an app for that.", "rules": ["keep", "order", "overlap", "freed", "flow", "durable"], "screens": ["add", "clash"], "change": ["total"] }
   }
 }

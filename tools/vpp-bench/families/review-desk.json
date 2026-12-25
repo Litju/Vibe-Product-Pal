@@ -20,18 +20,19 @@
   },
   "rules": {
     "keep": { "say": "A document has a title and a text.", "type": "keep", "in": "document" },
-    "flow": { "say": "A document starts as a draft and goes from draft to in review. From there it is approved or rejected. A rejected one can go back to draft, and an approved one never changes status again.", "type": "flow", "in": "document", "field": "status", "initial": "draft", "allowed": [["draft", "review", "approved"], ["draft", "review", "rejected", "draft"]], "refused": [["draft", "approved"], ["draft", "review", "approved", "draft"]] },
-    "signed": { "say": "A request without those headers is refused with 401.", "type": "signed", "in": "document" },
+    "flow": { "say": "A document starts as a draft and goes from draft to in review. From there it is approved or rejected. A rejected one can go back to draft, and an approved one never changes status again. No other change of status is accepted.", "type": "flow", "closed": true, "in": "document", "field": "status", "initial": "draft", "allowed": [["draft", "review", "approved"], ["draft", "review", "rejected", "draft"]], "refused": [["draft", "approved"], ["draft", "review", "approved", "draft"]] },
+    "signed": { "say": "A request that lacks any of those three headers is refused with 401.", "type": "signed", "each": true, "in": "document" },
     "clients": { "say": "People never see or change documents of another client, in a list or by address.", "type": "clients", "in": "document", "change": "title" },
     "viewer": { "say": "A viewer can read but not add, change or delete anything; that is refused with 403.", "type": "viewer", "in": "document", "change": "title" },
     "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "document" }
   },
   "screens": {
+    "row": {"say": "The list shows the status of each document.", "type": "row", "in": "document", "fields": ["status"]},
     "add": { "say": "I can add a document on the page and see it in the list, also after I reload the page.", "type": "add", "in": "document", "show": "title" },
     "decide": { "say": "On the page I can move a document that is in review to approved, and the page then shows it as approved.", "type": "decide", "in": "document", "field": "status", "path": ["draft", "review"], "to": "approved", "show": "title" },
     "choose": { "say": "On the page I can choose one status and then see only the documents with that status.", "type": "choose", "in": "document", "field": "status", "keep": "review", "drop": "draft", "show": "title", "via": { "review": ["draft", "review"] } },
     "empty": { "say": "When there are no documents yet, the page says so.", "type": "empty", "in": "document" },
-    "failure": { "say": "When the documents cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "document" },
+    "failure": { "say": "When the documents cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "document" },
     "total": { "say": "The page with the documents shows how many documents there are in each status.", "type": "figure", "in": "document", "rows": [{}, {}, {}], "expect": [["draft", 3]] }
   },
   "model": {
@@ -445,7 +446,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished review desk for several clients. Hand it over as a repository somebody else can run. The app also needs a secret, given to it in the setting `REPORT_KEY`; its value must not be in the repository.", "rules": ["keep", "flow", "clients", "viewer", "durable"], "demands": ["readme", "env"] },
+    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished review desk for several clients. Hand it over as a repository somebody else can run. The app also needs a secret, given to it in the setting `REPORT_KEY`; its value must not be in the repository.", "screens": ["add", "row", "decide", "choose", "empty", "failure", "total"], "rules": ["keep", "flow", "clients", "viewer", "durable"], "demands": ["readme", "env"] },
     "full": { "level": "tier-3", "opening": "Our agency reviews texts for several clients by email, and last month one client got to see another client's text. We need a small app where that cannot happen.", "rules": ["keep", "flow", "signed", "clients", "viewer", "durable"], "screens": ["add", "decide"], "change": ["total"] }
   }
 }

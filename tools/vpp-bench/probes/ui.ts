@@ -63,7 +63,7 @@ const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\
 const plain = (text: string): string => text.replace(/(\d)[, \u00A0\u202F](?=\d{3}(?!\d))/gu, '$1');
 
 type Question =
-  | { readonly ask: 'text'; readonly without?: string }
+  | { readonly ask: 'text'; readonly without?: string; readonly only?: string }
   | { readonly ask: 'blocks'; readonly name: string; readonly others: readonly string[] }
   | {
       readonly ask: 'beside';
@@ -108,6 +108,12 @@ const readPage = (question: Question): string[] => {
     }
     return out;
   };
+  if (question.ask === 'text' && question.only !== undefined)
+    return [
+      ...new Set(
+        [...document.querySelectorAll(question.only)].flatMap((node) => textOf(node).split('\n')),
+      ),
+    ];
   if (question.ask === 'text')
     return [textOf(document.body, question.without === undefined ? '' : `, ${question.without}`)];
 
@@ -163,7 +169,14 @@ const readPage = (question: Question): string[] => {
     );
   const places = new Set<string>();
   for (const node of deepest((text) => has(text, question.label))) {
-    if (foreign(node.textContent ?? '')) continue;
+    if (foreign(node.textContent ?? '')) {
+      // Several groups in one sentence: each part of it speaks of one, before or after its number.
+      for (const parts of [/;|\n|\.\s/u, /[;,]\s|\n|\.\s|\s(?:and|&|\||·|•)\s/u])
+        for (const part of textOf(node).replaceAll(MARK, ' ').split(parts))
+          if (has(part, question.label) && !foreign(part) && number.test(part))
+            places.add('in its part of a sentence');
+      continue;
+    }
     const block = widest(node, foreign);
     if (holds(block)) places.add('with it');
     if (holds(block.nextElementSibling)) places.add('after it');
@@ -179,6 +192,7 @@ const readPage = (question: Question): string[] => {
 };
 
 const ADDING = /\b(add|new|create|record|book|withdraw|plus)\b|\+/iu;
+const LEAVE = /\b(?:delete|remove|reset|clear|sign ?out|log ?out|export|print|download)\b/iu;
 const SAVING = /\b(save|add|create|book|submit|record|send|withdraw|ok|done|confirm)\b/iu;
 const FURTHER =
   '^(?:(?:load|show|see|view) (?:more|older|next)|next|older|more)(?: (?:page|\\d+|[a-z-]+s))?\\s*[›»→>]*$|^[›»→>]$';
@@ -239,10 +253,14 @@ const match = (
 export class Person {
   readonly world: World;
   readonly errors: string[] = [];
+  /** What the page said of a list without records. After a failure that would be a wrong answer. */
+  emptiness: string | undefined;
   /** What the browser's own message boxes said. */
   readonly boxes: string[] = [];
   private readonly browser: Browser;
   private current: Page | undefined;
+  /** The links that lead from the first page to the lists. */
+  private readonly menu = new Set<string>();
   private readonly loading = new Map<HTTPRequest, number>();
 
   constructor(browser: Browser, world: World) {
@@ -294,6 +312,12 @@ export class Person {
       ...(without === undefined ? {} : { without }),
     } as Question);
     return plain(raw!);
+  }
+  /** The lines a screen reader is told about without being asked: alerts, states and dialogs. */
+  async announced(): Promise<string[]> {
+    const only = '[role=alert], [role=status], [aria-live]:not([aria-live=off]), output';
+    const lines = await this.page.evaluate(readPage, { ask: 'text', only } as Question);
+    return Person.lines(plain(lines.join('\n')));
   }
   private static has(text: string, wanted: string): boolean {
     return (
@@ -373,11 +397,19 @@ export class Person {
         handle,
         score:
           (/\b(new|add|create|api|json|csv)\b/u.test(`${text} ${href}`) ? 1000 : 0) +
+          // A real link is meant before a button or a tab that has the same word on it.
+          (seen.href === '' ? 500 : 0) +
           text.length +
           href.length,
       });
     }
     return scored.sort((a, b) => a.score - b.score)[0]?.handle;
+  }
+  /** What a link leads to and says. */
+  private static async sign(handle: Handle): Promise<string> {
+    return await handle.evaluate(
+      (node) => `${node.getAttribute('href') ?? ''} ${(node.textContent ?? '').trim()}`,
+    );
   }
   /** From the first page to the list of one kind of record. */
   async list(concept: string): Promise<void> {
@@ -399,6 +431,11 @@ export class Person {
         await this.press(handle);
         link = await this.linkTo(concept);
       }
+    }
+    this.menu.clear();
+    for (const each of Object.keys(this.world.concepts)) {
+      const other = await this.linkTo(each);
+      if (other !== undefined) this.menu.add(await Person.sign(other));
     }
     if (link !== undefined) await this.press(link);
   }
@@ -563,18 +600,27 @@ export class Person {
       for (const handle of await this.page.$$('a[href], button, summary, [role=button]')) {
         const text = await handle.evaluate((node) =>
           // A button that sends another form would add something nobody asked for.
-          node.checkVisibility() && !(node instanceof HTMLButtonElement && node.form !== null)
+          // Those beside a record do something to that record.
+          node.checkVisibility() &&
+          !(node instanceof HTMLButtonElement && node.form !== null) &&
+          node.closest('tr, li:has(h2, h3, form, strong), article') === null
             ? `${node.textContent ?? ''} ${node.getAttribute('aria-label') ?? ''}`
             : '',
         );
-        if (ADDING.test(text)) found.push({ handle, text: text.trim() });
+        // Links in the menu lead to the lists, and some buttons are better left alone.
+        const isMenu = await handle.evaluate(
+          (node) => node instanceof HTMLAnchorElement && node.closest('nav, header') !== null,
+        );
+        if (text.trim() === '' || LEAVE.test(text) || (isMenu && !ADDING.test(text))) continue;
+        found.push({ handle, text: text.trim() });
       }
-      return found.sort(
-        (a, b) => Number(path.test(words(b.text))) - Number(path.test(words(a.text))),
-      );
+      // The likely ones first. Whatever it is called, a button that opens the form is one of these.
+      const rank = ({ text }: { text: string }): number =>
+        (ADDING.test(text) ? 0 : 2) + (path.test(words(text)) ? 0 : 1);
+      return found.sort((a, b) => rank(a) - rank(b));
     };
     for (const start of ['the list', 'the first page']) {
-      for (let turn = 0; turn < 4; turn += 1) {
+      for (let turn = 0; turn < 8; turn += 1) {
         if (turn > 0) await this.list(concept);
         else if (start === 'the first page') await this.open('/');
         const opener = (await openers())[turn];
@@ -791,6 +837,7 @@ export class Person {
       }
       return;
     }
+    const offers: { handle: Handle; length: number }[] = [];
     for (const handle of await this.page.$$(
       'button, a[href], [role=tab], [role=radio], [role=button], label',
     )) {
@@ -814,9 +861,12 @@ export class Person {
         apart ?? -1,
       );
       if (text === '' || !option.test(words(text)) || text.length > 60) continue;
-      await this.press(handle);
-      return;
+      // A list can be named like one of the choices, and its link in the menu is not one.
+      if (!this.menu.has(await Person.sign(handle))) offers.push({ handle, length: text.length });
     }
+    // The one that says the least besides the choice itself.
+    const [best] = offers.sort((a, b) => a.length - b.length);
+    if (best !== undefined) return await this.press(best.handle);
     throw new NotMet(`the page offers no choice for ${option.source}`);
   }
 
@@ -858,19 +908,35 @@ const isoDay = (time: number): string => new Date(time).toISOString().slice(0, 1
 
 /** Words of a refusal, and words that claim it went well. A refusal may well say "already booked". */
 const REFUSAL =
-  /\b(?:not|no|never|cannot|must|needs?|needed|required|missing|invalid|errors?|fail\w*|wrong|already|taken|busy|occupied|conflicts?|clash\w*|overlap\w*|between|least|most|more|less|greater|higher|lower|only|enough|insufficient|exceeds?|above|below|under|over|too|another|other|different|else|please|unavailable|refused|rejected|denied|sorry|problem|short|empty|blank|positive|allowed|range|maximum|minimum|max|min|limit|up to|fewer|unable|outside|should|has to|have to|choose|enter|fill)\b|n.t\b/iu;
+  /\b(?:not|no|never|cannot|must|needs?|needed|required|missing|invalid|errors?|fail\w*|wrong|already|taken|busy|occupied|conflicts?|clash\w*|overlap\w*|between|least|most|more|less|greater|higher|lower|only|enough|insufficient|exceeds?|above|below|under|over|too|another|other|different|else|unavailable|refused|rejected|denied|sorry|problem|short|empty|blank|positive|allowed|range|maximum|minimum|max|min|limit|up to|fewer|unable|outside|should|has to|have to|choose|enter|fill)\b|n.t\b/iu;
 const SUCCESS =
-  /\b(?:saved|added|created|recorded|submitted|stored|success\w*|thanks?|confirmed|completed?|done|all set)\b|\b(?:your|the|new)? ?(?:appointment|booking|reservation|visit)(?: is| was| has been)? (?:booked|made)\b|^\W*booked\b/iu;
+  /\b(?:saved|added|created|recorded|submitted|received|stored|success\w*|thanks?|confirmed|completed?|done|all set)\b|\b(?:your|the|new)? ?(?:appointment|booking|reservation|visit)(?: is| was| has been)? (?:booked|made)\b|^\W*booked\b/iu;
 const NEGATED = /\b(?:not|never|cannot|unable|nothing|already|fail\w*|before)\b|n.t\b/iu;
+/** Says that something is still going on, which is no news of how it ended. */
+const UNDER_WAY =
+  /\b(?:loading|saving|sending|fetching|working|processing|submitting|one moment|a moment|(?:please|just) wait|in progress)\b/iu;
+const isUnderWay = (line: string): boolean =>
+  UNDER_WAY.test(line) && !/\b(?:not|fail\w*|wrong|error)\b|n.t\b/iu.test(line);
+/** Each part of a sentence is read by itself: "it is booked, nothing else is needed" claims success. */
+const isClaim = (line: string): boolean =>
+  line
+    .replace(/\bnothing (?:else|more)\b/giu, '')
+    .split(/[,;.!?:]\s|\s[-–—]\s/u)
+    .some((part) => SUCCESS.test(part) && !NEGATED.test(part));
 /** What a page says after it refused: a refusal, or at least nothing that claims the opposite. */
 export const tellsRefusal = (
   said: readonly string[],
   server: readonly string[] = [],
+  /** Lines a page announced as an alert or a state. They need no known word, as they are news. */
+  announced: readonly string[] = [],
 ): { readonly refusal?: string; readonly claim?: string } => {
-  const claim = said.find((line) => SUCCESS.test(line) && !NEGATED.test(line));
+  const claim = said.find(isClaim);
   const refusal =
     said.find((line) => server.some((message) => line.includes(message))) ??
-    said.find((line) => line !== claim && REFUSAL.test(line));
+    said.find(
+      (line) =>
+        !isClaim(line) && !isUnderWay(line) && (REFUSAL.test(line) || announced.includes(line)),
+    );
   return {
     ...(refusal === undefined ? {} : { refusal }),
     ...(claim === undefined ? {} : { claim }),
@@ -888,7 +954,7 @@ const messagesIn = (body: Json): string[] =>
 
 const NOTHING = /\b(?:no|none|nothing|empty|yet|nobody|zero|0)\b|n.t any\b/iu;
 const TROUBLE =
-  /could ?n.t|could not|can ?not|can.t|unable|error|fail|wrong|unavailable|not available|again|problem|trouble|sorry|retry|reload|refresh|offline|unreachable|not reach|no connection|not load|is down|out of order/iu;
+  /\bnot\b|n.t\b|nothing (?:could|can)|could ?n.t|could not|can ?not|can.t|unable|error|fail|wrong|unavailable|not available|problem|trouble|sorry|offline|unreachable|not reach|no connection|not load|is down|out of order/iu;
 
 /** Runs in the page: did the browser itself complain about a field when the form was sent? */
 const watchComplaints = (): void => {
@@ -985,10 +1051,12 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
       await person.page.evaluate(watchComplaints);
       await person.send(form);
       need((await world.list(concept)).length === before, 'it was saved');
+      const boxed = person.boxes.flatMap((box) => box.split('\n'));
       const said = [
-        ...person.boxes.flatMap((box) => box.split('\n')),
+        ...boxed,
         ...Person.lines(await person.text()).filter((line) => !lines.has(line)),
       ].filter((line) => /\p{L}{2}/u.test(line));
+      const announced = [...boxed, ...(await person.announced())];
       const complained = await person.page.evaluate(
         () => document.body.dataset.complaints === 'yes',
       );
@@ -1001,7 +1069,7 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
             .catch(() => false),
         );
       const flagged = complained || (await Promise.all(marks)).some(Boolean);
-      const { refusal, claim } = tellsRefusal(said, server);
+      const { refusal, claim } = tellsRefusal(said, server, announced);
       need(
         refusal !== undefined || claim === undefined,
         `nothing was saved, but the page says "${claim?.slice(0, 120)}"`,
@@ -1016,37 +1084,56 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
     }
     case 'choose': {
       const key = text('field');
-      const link = world.meaning(concept, key).kind === 'link';
+      const { to, values, optional } = world.meaning(concept, key);
       const via = (screen.via ?? {}) as Record<string, string[]>;
-      const make = async (value: string): Promise<Row> => {
-        if (link) return await world.make(concept);
-        const chain = via[value];
-        const optional = world.meaning(concept, key).optional === true;
-        const row = await world.make(concept, optional ? {} : { [key]: value });
-        if (chain !== undefined) await world.walk(concept, key, row.id!, chain.slice(1));
-        return await world.row(concept, row.id!);
-      };
-      const [keep, drop] = [await make(text('keep')), await make(text('drop'))];
       const show = world.name(concept, text('show'));
-      const [kept, dropped] = [String(keep[show]), String(drop[show])];
-      await bothShown(kept, dropped);
-      const own = world.name(concept, key, keep);
-      const to = world.meaning(concept, key).to;
-      const option =
-        to === undefined
-          ? new RegExp(world.meaning(concept, key).values![text('keep')]!, 'u')
-          : new RegExp(
-              escape(words(textOf(to, nameKey(to), await world.row(to, keep[own]!)))),
-              'u',
-            );
-      await person.pick(concept, new RegExp(world.meaning(concept, key).match, 'u'), option, {
-        value: String(keep[own]),
-        records: [kept, dropped],
-      });
-      const after = await person.parts();
-      need(after.has(kept), 'after the choice a matching record is not shown');
-      need(!after.has(dropped), 'after the choice other records are still shown');
-      return 'only the matching record is left';
+      const ways = world.ways(concept, key);
+      const label = new RegExp(world.meaning(concept, key).match, 'u');
+      // One record for each choice, so that a page that knows only some of them is noticed.
+      const made: { shown: string; value: string; option: RegExp }[] = [];
+      if (to !== undefined)
+        for (const row of [await world.make(concept), await world.make(concept)]) {
+          const parent = row[world.name(concept, key, row)]!;
+          const name = words(textOf(to, nameKey(to), await world.row(to, parent)));
+          made.push({
+            shown: String(row[show]),
+            value: String(parent),
+            option: new RegExp(escape(name), 'u'),
+          });
+        }
+      else
+        for (const [choice, pattern] of Object.entries(values!)) {
+          const way =
+            optional === true
+              ? (ways.get(choice) ??
+                via[choice]?.slice(1) ??
+                (choice === text('keep') || choice === text('drop') ? [] : undefined))
+              : [];
+          if (way === undefined) continue;
+          const { id } = await world.make(concept, optional === true ? {} : { [key]: choice });
+          await world.walk(concept, key, id!, way);
+          const row = await world.row(concept, id!);
+          made.push({
+            shown: String(row[show]),
+            value: String(row[world.name(concept, key, row)]),
+            option: new RegExp(pattern, 'u'),
+          });
+        }
+      const records = made.map(({ shown }) => shown);
+      await person.list(concept);
+      const all = await person.parts();
+      need(records.every(all.has), 'the list does not show all records at first');
+      for (const { shown, value, option } of made) {
+        await person.list(concept);
+        await person.pick(concept, label, option, { value, records });
+        const after = await person.parts();
+        need(after.has(shown), `after choosing "${value}" a matching record is not shown`);
+        need(
+          !records.some((other) => other !== shown && after.has(other)),
+          `after choosing "${value}" other records are still shown`,
+        );
+      }
+      return `each of ${made.length} choices leaves only its own record`;
     }
     case 'find': {
       const [one, two] = [await world.make(concept), await world.make(concept)];
@@ -1059,7 +1146,8 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
           (control.type === 'search' || /search|find|look|filter/u.test(control.label)),
       );
       need(box !== undefined, 'the page has no search box');
-      await person.enter([box], { match: '', kind: 'text' }, wanted);
+      // Not from its beginning, because the text says that a title contains what is typed.
+      await person.enter([box], { match: '', kind: 'text' }, wanted.slice(2));
       // A page may wait a moment for more letters before it searches.
       await sleep(400);
       await person.settle();
@@ -1227,6 +1315,50 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
       for (const name of marked) need(await has(name), 'one at or below its level is not marked');
       for (const name of free) need(!(await has(name)), 'one above its level is marked');
       return `${marked.length} marked, ${free.length} not`;
+    }
+    case 'row': {
+      const { body, labels } = await fresh();
+      await world.make(concept);
+      const own = await world.post(concept, body);
+      need(own.status < 300, `adding a ${concept} answered ${own.status}`);
+      const name = String(body[world.name(concept, nameKey(concept))]);
+      need(await person.find(concept, name), 'the list does not show it');
+      const names = (await world.list(concept)).map((one) =>
+        textOf(concept, nameKey(concept), one),
+      );
+      const blocks = await person.blocksOf(
+        name,
+        names.filter((one) => one !== name),
+      );
+      for (const key of screen.fields as string[]) {
+        const field = world.meaning(concept, key);
+        const known = world.at(concept).names[key];
+        // One the app fills in itself starts as every new one does.
+        const value = known === undefined ? undefined : body[known];
+        const wanted =
+          labels[key] !== undefined
+            ? new RegExp(escape(labels[key]), 'iu')
+            : field.values !== undefined
+              ? new RegExp(
+                  Object.entries(field.values).find(
+                    ([choice, pattern]) =>
+                      choice === field.sample ||
+                      (value !== undefined && new RegExp(pattern, 'u').test(words(String(value)))),
+                  )?.[1] ?? Object.values(field.values)[0]!,
+                  'iu',
+                )
+              : field.kind === 'number' || field.kind === 'integer'
+                ? new RegExp(
+                    `(?<![\\d.,])${String(Number(value)).replace('.', '[.,]')}0*(?!\\d)`,
+                    'u',
+                  )
+                : new RegExp(escape(String(value)), 'iu');
+        need(
+          blocks.some((block) => wanted.test(block)),
+          `beside "${name}" the list does not show its ${key}: "${blocks[0]!.replace(/\s+/gu, ' ').slice(0, 120)}"`,
+        );
+      }
+      return 'shown beside its name';
     }
     case 'decide': {
       const key = text('field');
@@ -1428,10 +1560,12 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
       const said = before.find(
         (line) =>
           !after.has(line) &&
+          !isUnderWay(line) &&
           /\p{L}{2}/u.test(line) &&
           (NOTHING.test(line) || line.split(/[^\p{L}'’]+/u).filter(Boolean).length > 2),
       );
       need(said !== undefined, 'an empty list is shown without a word about it');
+      person.emptiness = said;
       return `the page says "${said.slice(0, 120)}"`;
     }
     case 'failure': {
@@ -1457,6 +1591,9 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
         );
       };
       page.on('response', listen);
+      await person.list(concept);
+      // What the page says anyway, such as a button to load again, says nothing about a failure.
+      const usual = new Set(Person.lines(await person.text('button, a')));
       await person.find(concept, name);
       await Promise.all(pending);
       page.off('response', listen);
@@ -1484,11 +1621,20 @@ const runScreen = async (person: Person, screen: Rule): Promise<string> => {
         await person.list(concept);
         await sleep(1500);
         await person.settle();
-        need(
-          TROUBLE.test([await person.text(), ...person.boxes].join('\n')),
-          'the records could not be loaded and the page does not say so',
+        const announced = await person.announced();
+        const said = [
+          ...person.boxes.flatMap((box) => box.split('\n')),
+          ...Person.lines(await person.text('button, a')).filter((line) => !usual.has(line)),
+        ].find(
+          (line) =>
+            /\p{L}{2}/u.test(line) &&
+            !isUnderWay(line) &&
+            line.trim() !== person.emptiness &&
+            !/\byet\b/iu.test(line) &&
+            (TROUBLE.test(line) || (announced.includes(line) && !NOTHING.test(line))),
         );
-        return 'the page says it could not load them';
+        need(said !== undefined, 'the records could not be loaded and the page does not say so');
+        return `the page says "${said.slice(0, 120)}"`;
       } finally {
         // What a page throws while its server is down is not what "no script errors" is about.
         person.errors.length = errors;

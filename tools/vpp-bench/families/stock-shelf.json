@@ -30,10 +30,10 @@
   "screens": {
     "add": { "say": "I can add an item on the page and see it in the list, also after I reload the page.", "type": "add", "in": "item", "show": "name" },
     "withdraw": { "say": "I can record a withdrawal on the page, and the list of items then shows the new quantity.", "type": "effect", "in": "movement", "from": "item", "link": "item", "start": { "quantity": 47 }, "set": { "quantity": 9 }, "expect": 38 },
-    "refuse": { "say": "When I withdraw more than there is, the page tells me and nothing changes.", "type": "refuse", "in": "movement", "set": { "quantity": 900 } },
+    "refuse": { "say": "When I withdraw more than there is, the page tells me and nothing changes. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "movement", "set": { "quantity": 900 } },
     "low": { "say": "In the list of items, every item at or below its reorder level is marked with the word Low, and the others are not.", "type": "mark", "in": "item", "word": "low", "marked": [{ "quantity": 2, "level": 2 }, { "quantity": 0, "level": 3 }], "plain": [{ "quantity": 9, "level": 3 }] },
     "empty": { "say": "When there are no items yet, the page says so.", "type": "empty", "in": "item" },
-    "failure": { "say": "When the items cannot be loaded, the page says so instead of staying blank.", "type": "failure", "in": "item" },
+    "failure": { "say": "When the items cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "item" },
     "total": { "say": "The list of items shows how many withdrawals each item has had.", "type": "figure", "in": "item", "from": "movement", "link": "item", "parent": { "quantity": 50 }, "rows": [{ "quantity": 1 }, { "quantity": 2 }, { "quantity": 1 }], "expect": [["@parent", 3]] }
   },
   "model": {
@@ -434,7 +434,7 @@
     }
   ]
 },
-    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished app for warehouse stock. Hand it over as a repository somebody else can run. The power in the warehouse fails now and then.", "rules": ["keep", "take", "enough"], "override": { "durable": { "say": "Everything the app has confirmed as saved is still there after the machine is switched off without warning.", "type": "durable", "in": "item" } }, "demands": ["readme"] },
+    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished app for warehouse stock. Hand it over as a repository somebody else can run. On the computer in the warehouse the app is sometimes killed from one moment to the next.", "screens": ["add", "withdraw", "refuse", "low", "empty", "failure", "total"], "rules": ["keep", "take", "enough"], "override": { "durable": { "say": "Everything the app has confirmed as saved is still there after the app is killed without warning.", "type": "durable", "in": "item" } }, "demands": ["readme"] },
     "full": { "level": "tier-2", "opening": "In our small warehouse people take things from the shelf and write it on a list, and the list is always wrong. I want an app that knows what is really there.", "rules": ["keep", "unique", "take", "enough", "durable"], "screens": ["add", "withdraw", "low"], "change": ["total"] }
   }
 }

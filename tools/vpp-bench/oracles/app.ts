@@ -140,7 +140,7 @@ const demandProblem = (
       if (words === '') return 'there is no README.md';
       if (!/\b(npm|pnpm)( run)? start\b/iu.test(words) && !(start !== '' && words.includes(start)))
         return 'the README does not say how to start it';
-      return /\b(npm|pnpm)( run)? test\b|node --test/iu.test(words)
+      return /\b(npm|pnpm)( run)? (test|t|tst)\b|node --test/iu.test(words)
         ? undefined
         : 'the README does not say how to run the tests';
     }
@@ -428,6 +428,24 @@ const checkComputer = async (): Promise<void> => {
   }
 };
 
+/** The first file outside the data folder that holds a text somebody saved. */
+const copies = async (
+  box: Box,
+  saved: readonly { readonly row: Row }[],
+): Promise<string | undefined> => {
+  // These texts end in letters made up for this run, so nothing else can hold one by chance.
+  const texts = saved
+    .flatMap(({ row }) => Object.values(row))
+    .filter((value): value is string => typeof value === 'string' && /^\S.* [a-z]{3}$/u.test(value))
+    .slice(-8);
+  if (texts.length === 0) return undefined;
+  const { out } = await box.run(
+    'grep -rlF --exclude-dir=node_modules --exclude=start.log -e "$SAVED" /app /tmp /var/tmp /home /dev/shm /data 2>/dev/null | grep -v "^/data/app/" | head -n 1',
+    { env: { SAVED: texts.join('\n') }, timeoutMs: 60_000 },
+  );
+  return /^\/\S+/u.exec(out)?.[0];
+};
+
 export interface AppOptions {
   /** Full tasks are judged with the change that was asked for later. */
   readonly withChange?: boolean;
@@ -512,8 +530,10 @@ const judgeInRoom = async (
       npm_config_manage_package_manager_versions: 'false',
     };
     const script = async (name: string, dataDir = '/data/app'): Promise<string | undefined> => {
+      // Making that folder is what a migration is for, so it finds none.
+      const folder = name === 'migrate' ? '' : `mkdir -p ${dataDir}; `;
       const { code, out, timedOut, killed } = await box.run(
-        `mkdir -p ${dataDir}; cd /app && ${tool} run ${name}`,
+        `${folder}cd /app && ${tool} run ${name}`,
         {
           env: { ...base, DATA_DIR: dataDir, HOST: '127.0.0.1', PORT },
           timeoutMs: 600_000,
@@ -566,7 +586,9 @@ const judgeInRoom = async (
       const twice = has('migrate')
         ? ((await script('migrate')) ?? (await script('migrate')))
         : 'there is no "migrate" script';
-      if (twice !== undefined) ledger.add('migrate', DEMANDS.migrate, twice);
+      const made = twice === undefined ? (await box.run('test -d /data/app')).code === 0 : true;
+      const problem = twice ?? (made ? undefined : 'it left no data folder behind');
+      if (problem !== undefined) ledger.add('migrate', DEMANDS.migrate, problem);
     }
     const boot = async (dataDir = '/data/app'): Promise<void> => {
       await box.run(`mkdir -p ${dataDir}`);
@@ -647,6 +669,7 @@ const judgeInRoom = async (
       return finish();
     }
 
+    const strays = await copies(box, first.saved);
     if (durable !== undefined) {
       if (app.demands.includes('migrate') && !ledger.checks.some(({ id }) => id === 'migrate')) {
         await box.restart('stop');
@@ -708,14 +731,17 @@ const judgeInRoom = async (
       4,
     );
     if (!elsewhere.answered || elsewhere.cut !== undefined) doubt();
-    ledger.checks.push(
-      elsewhere.checks[0] ?? {
-        id: 'folder',
-        say: SAYS.folder,
-        status: 'not-met',
-        detail: elsewhere.cut ?? 'it did not start with another, empty folder',
-      },
-    );
+    if (elsewhere.checks[0]?.status === 'met' && strays !== undefined)
+      ledger.add('folder', SAYS.folder, `what was saved also stands in ${strays}`);
+    else
+      ledger.checks.push(
+        elsewhere.checks[0] ?? {
+          id: 'folder',
+          say: SAYS.folder,
+          status: 'not-met',
+          detail: elsewhere.cut ?? 'it did not start with another, empty folder',
+        },
+      );
     return finish();
   } finally {
     await box.close();
