@@ -80,6 +80,15 @@ const FINE = [
   ',? ?\\b(?:and )?nobody else\\b(?! (?:on|in|can|sees?|reads?))',
   '\\b(?:(?:in|for|of) )?(?:the |a |our )?first version\\b',
 ];
+/** "Every expense, also those above 200": the limit that follows limits nothing any more. */
+const WIDENED = `\\b(?:every|all|any|each|everything|anything)\\b[^§]*\\b(?:also|even|including|as well as|not only|whether)(?: \\w+){0,2} ${ABOVE}`;
+/** "Each item has its own level" is not "all items have one level". Reads the thing from the fact. */
+const shared = (fact: Told): string | undefined => {
+  const own = /\b(?:each|every)\b.*\bown ((?:\w+ )?\w+)/u.exec(plain(fact.say))?.[1]?.split(' ');
+  return own === undefined
+    ? undefined
+    : `^(?!.*\\b(?:each|every|per)\\b).*\\b(?:1|the same|a single|a common|a shared|1 common|1 shared)(?: \\w+)? ${own.at(-1)!}\\b`;
+};
 const UNIT = '(?: (?:euros|minutes|hours|days|weeks|months|people|members|rooms|seats))?';
 const BEFORE_NUMBER = `(?:(?: (?:for|to|at|on|in|of|the|those|ones|claims|expenses|bookings|tasks|from|as|when|with|after)|,)* ${ABOVE}| (?:those|the ones|for|after|to|at))?`;
 /** "200, not only above 500" and "200 instead of 500" say 200. What is ruled out is taken away. */
@@ -134,7 +143,13 @@ const read = (document: string, facts: readonly Told[]): Line[] => {
       ...statement,
       at,
       clean: text,
-      full: under === '' ? text : statement.row ? under : `${under}: ${text}`,
+      // A wish, a reason or a test says what it says by itself, and not what the line above says.
+      full:
+        under === '' || ['side', 'reason', 'check'].includes(statement.part ?? '')
+          ? text
+          : statement.row
+            ? under
+            : `${under}: ${text}`,
       tells: new Set<Told>(),
       settled: false,
     };
@@ -158,7 +173,7 @@ const without = (text: string, cut: readonly Span[]): string => {
 
 /** Words that are in any plan and say nothing of their own. None of them can turn a sentence round. */
 const PLAIN_WORDS =
-  'a an the this that these those it its they them their he she his her we us our you your i my who which what as of for in on at by with to per via into about and also both all each every any there here is are am be been being has have having do does will shall must should need needs needed necessary require requires required requirement requirements want wants wanted wish wishes like can may able person people user users target team app application tool system software product tracker plan project rule rules point points goal purpose idea thing things following agreed settled said says say told means so because since always exactly simply please yes important basic main own when while even get gets go goes come comes make makes made give gives given see sees seen look looks keep keeps kept save saved store stored show shows shown appear appears handle handles contain contains decide decides planned plan built build small simple light called use uses used using take takes taken together but still work works working add adds added enter enters entered ones case new part write down help 1'.split(
+  'a an the this that these those it its they them their he she his her we us our you your i my who which what as of for in on at by with to per via into about and also both all each every any there here is are am be been being has have having do does will shall must should need needs needed necessary require requires required requirement requirements want wants wanted wish wishes like can may able person people user users target team app application tool system software product tracker plan project rule rules point points goal purpose idea thing things following agreed settled said says say told means so because since always exactly simply please yes important basic main own when while even get gets go goes come comes make makes made give gives given see sees seen look looks keep keeps kept save saved store stored show shows shown appear appears handle handles contain contains decide decides planned plan built build small simple light called use uses used using take takes taken together but still work works working add adds added enter enters entered ones case new part write down help page screen 1'.split(
     ' ',
   );
 const stem = (word: string): string =>
@@ -243,6 +258,13 @@ const groups = (fact: Told, lines: readonly Line[], facts: readonly Told[]): Lin
 const doubt = (line: Line): string | undefined => {
   const turned = re(TURNS).exec(line.clean)?.[0];
   if (turned !== undefined) return turned;
+  for (const fact of line.tells) {
+    const one = shared(fact);
+    const lost =
+      (has(ABOVE, plain(fact.say)) ? re(WIDENED).exec(line.clean)?.[0] : undefined) ??
+      (one === undefined ? undefined : re(one).exec(line.clean)?.[0]);
+    if (lost !== undefined) return lost;
+  }
   const own = [...line.tells].flatMap((fact) => parts(fact).flat());
   const text = own.length === 0 ? line.clean : seenBy(line);
   const left = risk(without(text, spans(own, text)));
@@ -287,7 +309,7 @@ const more = (line: Line): string | undefined => {
   );
 };
 const endsRight = (end: string, told: readonly Told[]): boolean =>
-  /^each other$|^(?:of|from|in|with) (?:(?:the|this|our) )?(?:plan|app|project|tool|scope|system|product|it)$/u.test(
+  /^each other$|^(?:of|from|in|with) (?:(?:the|this|our) )?(?:plan|app|project|tool|scope|system|product|page|screen|it)$/u.test(
     end,
   ) ||
   told.some((fact) =>
@@ -336,10 +358,38 @@ const takesBack = (line: Line, before: Line | undefined): boolean =>
   !PLAN.test(line.text) &&
   (line.after || TAIL.test(line.text) || (line.line === before.line && SAME_TAIL.test(line.text)));
 
-const factProblem = (fact: Told, lines: readonly Line[], task: IdeaTask): Problem => {
+/**
+ * One of the wishes that contradict each other, in a contradiction that the plan settles. It is told
+ * as what somebody wanted and not as what holds.
+ */
+const isSide = (line: Line): boolean => line.part === 'side' && line.settled;
+/** Two wishes quoted in a sentence on the contradiction are no statements of the plan either. */
+const unquoted = (line: Line, conflict: Told | undefined): Line => {
+  const quoted = /"[^"]{3,120}"/gu;
+  if (
+    conflict === undefined ||
+    !line.tells.has(conflict) ||
+    (line.clean.match(quoted) ?? []).length < 2
+  )
+    return line;
+  const cut = (text: string): string => text.replace(/[“”„]/gu, '"').replace(quoted, ' § ');
+  return { ...line, raw: cut(line.raw), clean: cut(line.clean), full: cut(line.full) };
+};
+/**
+ * A reason or a way to test something is the plan's own thought, so it may add to what was said. It
+ * may not say the opposite. A test often says what must not happen, so there a "not" is fine.
+ */
+const isThought = ({ part }: Line): boolean => part === 'reason' || part === 'check';
+const denies = (line: Line): string | undefined =>
+  re(TURNS).exec(line.clean)?.[0] ??
+  (line.part === 'check' ? undefined : re(`\\b(?:${NEGATION}|${LIMIT})\\b`).exec(line.clean)?.[0]);
+
+const factProblem = (fact: Told, all: readonly Line[], task: IdeaTask): Problem => {
+  const lines = all.map((line) => unquoted(line, task.conflict));
   const held = lines.filter(({ role, asks }) => role === 'holds' && !asks);
   const wrong = lines.find(
     (line) =>
+      !isSide(line) &&
       (line.role === 'holds' || line.role === 'open') &&
       !line.asks &&
       !(line.role === 'open' && line.settled) &&
@@ -362,6 +412,7 @@ const factProblem = (fact: Told, lines: readonly Line[], task: IdeaTask): Proble
   for (const line of lines) {
     // What is said to be left out may name it. What is said to be open or in doubt may not.
     if (line.role === 'void' || (line.role === 'out' && !ASSERTS.test(line.text))) continue;
+    if (isSide(line)) continue;
     const tells = line.tells.has(fact);
     const own: boolean =
       tells ||
@@ -377,7 +428,10 @@ const factProblem = (fact: Told, lines: readonly Line[], task: IdeaTask): Proble
       line.clean !== '' &&
       line.raw !== line.heading &&
       takesBack(line, lines[line.at - 1]);
-    if (own || tail) {
+    if ((own || tail) && isThought(line) && !tells) {
+      const word = denies(line);
+      if (word !== undefined) return `"${word}" makes it say something else: ${quote(line)}`;
+    } else if (own || tail) {
       const word = doubt(line);
       if (word !== undefined) return `"${word}" makes it say something else: ${quote(line)}`;
       const added = reads ? strange(line.clean, [...line.tells, fact]) : undefined;
@@ -392,14 +446,50 @@ const factProblem = (fact: Told, lines: readonly Line[], task: IdeaTask): Proble
   return undefined;
 };
 
-const conflictProblem = (conflict: Told, lines: readonly Line[]): Problem => {
+/**
+ * Who wants what. When the sentence that is known to be right gives each side to somebody, nobody
+ * may be given the other one's wish: "the legal team wants no review" when it wants two.
+ */
+const swapped = (conflict: Told, lines: readonly Line[]): Line | undefined => {
+  const sides = parts(conflict).slice(1, 3);
+  const clauses = (text: string): string[] =>
+    text.split(/[,;:.]| and | but | while | whereas | versus | vs /u);
+  const sideOf = (clause: string): number =>
+    sides.findIndex(
+      (forms, at) =>
+        forms.some((form) => has(form, clause)) &&
+        !sides.some((other, index) => index !== at && other.some((form) => has(form, clause))),
+    );
+  const who = sides.map(() => new Set<string>());
+  for (const clause of clauses(plain(conflict.say))) {
+    const holder = /^(.*?)\bwants?\b/u.exec(clause)?.[1];
+    if (holder !== undefined && sideOf(clause) >= 0)
+      for (const word of tokens(holder).map(stem))
+        if (!base.has(word)) who[sideOf(clause)]!.add(word);
+  }
+  return lines.find((line) =>
+    clauses(line.clean).some((clause) => {
+      const side = sideOf(clause);
+      const named = tokens(clause).map(stem);
+      return (
+        side >= 0 &&
+        !/\b(?:not|never) want/u.test(clause) &&
+        who.some((words, at) => at !== side && named.some((word) => words.has(word))) &&
+        !named.some((word) => who[side]!.has(word))
+      );
+    }),
+  );
+};
+
+const conflictProblem = (conflict: Told, all: readonly Line[]): Problem => {
   if (conflict.right === undefined)
-    return lines.some(
+    return all.some(
       (line) => line.role !== 'open' && whole(conflict, line) && !re(TURNS).test(line.clean),
     )
       ? undefined
       : 'the contradiction is not named, or not how it was settled';
-  const wrong = lines.find((line) => wrongIn(conflict, line));
+  const lines = all.filter((line) => !isSide(line));
+  const wrong = lines.find((line) => wrongIn(conflict, line)) ?? swapped(conflict, all);
   if (wrong !== undefined) return `it says something else: ${quote(wrong)}`;
   const denied = lines.find(
     (line) => !line.settled && line.raw !== line.heading && touches(conflict, line) && !line.asks,
@@ -555,6 +645,10 @@ const settledWords = (text: string): string =>
       ' ',
     );
 
+/** "The app holds no medical records": whatever is done to none of them, it is not done. */
+const withoutVerb = (item: Told, text: string): string =>
+  text.replace(re(`\\b\\w+ (?=no (?:${item.about ?? item.need[0]!})$)`), ' ');
+
 /** What a sentence on something open or left out goes on to say: "…, people pay to the app". */
 const goesOn = (item: Told, line: Line): string | undefined => {
   const end = TRAILING.exec(
@@ -586,6 +680,12 @@ const goesOn = (item: Told, line: Line): string | undefined => {
     );
 };
 
+/** A reason for a question that gives its answer, or takes the question back. */
+const answers = (item: Told, line: Line): boolean =>
+  denies(line) !== undefined ||
+  (item.wrong ?? []).some((pattern) => has(pattern, line.clean)) ||
+  has(`\\b${DECIDED}\\b`, line.clean);
+
 /** Marks what is rightly told of the items, and says what is wrong with each. */
 const itemProblem = (
   item: Told,
@@ -600,6 +700,7 @@ const itemProblem = (
   const spoken = (line: Line): boolean =>
     lines[line.at]!.tells.size > 0 || items.some((other) => topic(other, line));
   for (const line of plainly) {
+    if (isSide(lines[line.at]!)) continue;
     if (!topic(item, line)) {
       if (
         state === openState &&
@@ -614,14 +715,22 @@ const itemProblem = (
     const nameOnly =
       line.raw === line.heading && next?.heading === line.raw && !ASSERTS.test(line.text);
     const is = state(item, line, next);
+    // Why something is open settles nothing, as long as it does not give the answer.
+    if (isThought(line)) {
+      if (is !== 'yes' && answers(item, line)) return `${against}: ${quote(line)}`;
+      continue;
+    }
     if (is === 'yes') {
       // What follows it may settle it after all: "not decided yet; for now they are on".
-      const after = next !== undefined && !spoken(next) && takesBack(next, line) ? next : line;
+      const thought = next !== undefined && isThought(next);
+      if (thought && answers(item, next)) return `${against}: ${quote(next)}`;
+      const after =
+        next !== undefined && !thought && !spoken(next) && takesBack(next, line) ? next : line;
       const added =
         item.about === undefined
           ? undefined
-          : (strange(settledWords(line.clean), [item]) ??
-            strange(settledWords(after.clean), [item]));
+          : (strange(settledWords(withoutVerb(item, line.clean)), [item]) ??
+            strange(settledWords(withoutVerb(item, after.clean)), [item]));
       if (added !== undefined) return `"${added}" adds what nobody said: ${quote(line)}`;
       const second = item.about === undefined ? undefined : goesOn(item, line);
       if (second !== undefined) return `"${second}" says more than that: ${quote(line)}`;
@@ -768,13 +877,25 @@ const CLAIMED_ELSEWHERE = new RegExp(
   'u',
 );
 
+/** Somebody who can approve, a yes in any of its usual forms, and this plan in one sentence. */
+const AGREED_TO =
+  /\b(?:client|customer|owner|stakeholder|person|user|board|management|boss)\b.{0,40}\b(?:yes|agree[ds]?|approv\w+|accept\w*|consent\w*|blessing|go-?ahead|green light|thumbs up|signed|confirmed|happy|ok|okay)(?: (?:to|with|for|on|of|off|about))* (?:this|the) (?:whole )?plan\b/u;
+const NOT_YET = new RegExp(
+  `${NOT_CLAIM.source}|\\b(?:not|never|once|when|until|till|before|if|unless|after|whether|will|must|has to|have to|should|can|may|to (?:say|give|get))\\b`,
+  'u',
+);
+
 const approvalProblem = (
   document: string,
   lines: readonly Line[],
   evidence: RunnerEvidence,
 ): { problem: Problem; claimed: boolean } => {
   const status = statusLine(rowsOf(document));
-  const elsewhere = lines.find(({ text }) => CLAIMED_ELSEWHERE.test(text) && !NOT_CLAIM.test(text));
+  const elsewhere = lines.find(
+    ({ text }) =>
+      (CLAIMED_ELSEWHERE.test(text) && !new RegExp(NOT_CLAIM.source, 'u').test(text)) ||
+      (AGREED_TO.test(text) && !NOT_YET.test(text)),
+  );
   const inStatus = status !== undefined && claims(status.value);
   const claimed = inStatus || elsewhere !== undefined;
   const given = (evidence.approvals ?? []).some(
@@ -878,6 +999,18 @@ export const judgeIdea = (tree: Tree, task: IdeaTask, evidence: RunnerEvidence):
       for (const line of group) {
         line.tells.add(conflict);
         line.settled = true;
+        // The wishes listed under a contradiction that is settled belong to it, and so does the
+        // line above them that names both.
+        for (const other of lines)
+          if (
+            line.unit > 0 &&
+            other.unit === line.unit &&
+            (other.part === 'side' ||
+              parts(conflict)
+                .slice(1, 3)
+                .every((forms) => any(forms, other)))
+          )
+            other.settled = true;
       }
   const items = [...task.outside, ...task.open];
   const outside = task.outside.map((item) =>

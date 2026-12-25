@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { CheckResult } from '../probes/api.ts';
 import type { RunnerEvidence, Suite } from '../spec/types.ts';
 import { BENCH, readTree, sha256, stable, treeHash } from './files.ts';
+import { FITNESS } from './fitness.ts';
 
 export const OUTCOMES = ['PASS', 'FAIL', 'INVALID', 'UNSUPPORTED', 'NOT_RUN'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
@@ -120,6 +121,10 @@ export interface TrialRecord {
   readonly notes?: readonly string[];
   /** Whose key approved the plan this trial belongs to. */
   readonly approvedBy?: string;
+  /** Hash of what was approved, without the days it is good for. The same for a whole run. */
+  readonly approval?: string;
+  /** What the result of this suite may be used for, as the last review of its judge found. */
+  readonly reading?: string;
   /** The folder that was handed over, kept beside this record. */
   readonly artifact: {
     readonly folder: string;
@@ -165,7 +170,13 @@ export const decide = ({
     : { outcome: 'FAIL', failure: 'product' };
 };
 
-type Sent = readonly { readonly outcome: string; readonly status?: number }[];
+type Sent = readonly {
+  readonly outcome: string;
+  readonly status?: number;
+  readonly route?: string;
+}[];
+/** The addresses every such provider has. "Not found" there means the model, not the address. */
+const KNOWN_ROUTE = /\/(?:responses|chat\/completions|messages)(?:\?|$)/u;
 /** Whether the last of these requests that came to an end was let down by the provider. */
 export const letDown = (requests: Sent): boolean => {
   const last = requests.findLast(
@@ -177,6 +188,7 @@ export const letDown = (requests: Sent): boolean => {
     last.outcome !== 'answered' &&
     (last.outcome !== 'provider-error' ||
       [401, 402, 403, 408, 429].includes(last.status ?? 0) ||
+      ([404, 410].includes(last.status ?? 0) && KNOWN_ROUTE.test(last.route ?? '/responses')) ||
       (last.status ?? 0) >= 500)
   );
 };
@@ -211,9 +223,14 @@ export const recordFolder = (run: string, task: string, trial: number, attempt: 
 /** Written once. A record that exists is never written over. */
 export const saveRecord = (
   folder: string,
-  facts: Omit<TrialRecord, 'outcome' | 'failure' | 'schema'>,
+  facts: Omit<TrialRecord, 'outcome' | 'failure' | 'schema' | 'reading'>,
 ): TrialRecord => {
-  const record: TrialRecord = { schema: 'vppbench.record.v1', ...facts, ...decide(facts) };
+  const record: TrialRecord = {
+    schema: 'vppbench.record.v1',
+    ...facts,
+    ...decide(facts),
+    reading: FITNESS[facts.task.suite].say,
+  };
   const problems = recordProblems(record);
   if (problems.length > 0) throw new Error(`the record is not complete: ${problems.join('; ')}`);
   mkdirSync(folder, { recursive: true });

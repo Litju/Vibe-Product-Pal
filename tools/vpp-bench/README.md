@@ -20,6 +20,9 @@ for approval.
 | Delivery | Hand a finished app over as a repository somebody else can run | The app                  |
 | Full     | All of it, from an idea, with a change asked for at the end    | An idea                  |
 
+- **Not every result may be added up.** An independent review found the judges of Idea, Frontend and Full
+  wrong too often for a rate or a comparison. The Idea suite is a screening aid whose results a person has
+  to read. See [what each suite may be used for](docs/METHOD.md#what-each-suite-may-be-used-for).
 - 60 pilot tasks: 10 in each suite, of which 6 are for development, 2 for validation and 2 protected.
 - 4 more follow the method of published benchmarks. They are counted apart. See [NOTICE.md](NOTICE.md).
 - Idea to Delivery are _isolated_: each starts from a sound input. Full is _joint_: it starts from
@@ -80,7 +83,7 @@ pnpm -C tools/vpp-bench run bench record VPP-IDEA-002 ../somewhere/result --run 
 | `controls/` | Two known-good apps built in different ways, and one defect for each rule                                                                                     |
 | `runner/`   | Containers, request limits, records, scoring, the live driver, commands                                                                                       |
 | `registry/` | Task list, results of the controls, sources, protected ids, earlier results                                                                                   |
-| `spec/`     | Types and the frozen scoring protocol                                                                                                                         |
+| `spec/`     | Types and the frozen scoring protocols                                                                                                                        |
 | `live/`     | The proposed live run, and the public half of the owner's key once there is one                                                                               |
 | `docs/`     | [Audit](docs/AUDIT_V1.md), [method](docs/METHOD.md), [protected tasks](docs/HOLDOUT.md), [live proposal](docs/LIVE_PROPOSAL.md), [accounts](docs/ACCOUNTS.md) |
 

@@ -1,12 +1,67 @@
-/** Holds a whole run to its plan. It reads the request ledgers, so a crashed trial still counts. */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+/**
+ * Holds a whole run to its plan. It reads the request ledgers, so a crashed trial still counts, and
+ * a list of what was started, so a trial whose folder is gone counts with all it was allowed.
+ *
+ * The folder of a run is its ledger. An approval names it, by a number that is drawn when the ledger
+ * is opened, by where it lies and on which computer. Copied, moved or begun anew it is another one.
+ */
+import { randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { BENCH } from './files.ts';
+import type { Statement } from './approval.ts';
+import { BENCH, sha256, stable } from './files.ts';
 import { readLedger } from './gateway.mjs';
-import type { TrialRecord } from './record.ts';
-import type { Plan } from './trial.ts';
+import type { Limits, TrialRecord } from './record.ts';
 
 const RUNS = join(BENCH, 'runs');
+
+const computer = (): string => {
+  const at = '/etc/machine-id';
+  return stable([hostname(), existsSync(at) ? readFileSync(at, 'utf8').trim() : '']);
+};
+/** The name of the ledger of a run, as an approval has it. */
+export const ledgerId = (run: string, root = RUNS): string => {
+  const folder = join(root, run);
+  const at = join(folder, 'ledger.json');
+  if (!existsSync(at))
+    throw new Error(
+      `NO_LEDGER: ${at} is not there, so nothing says what this run has used already. Nothing was sent.`,
+    );
+  const { number } = JSON.parse(readFileSync(at, 'utf8')) as { number: string };
+  return sha256(stable([run, number, realpathSync(folder), computer()]));
+};
+/** Opens the ledger of a run once. Later calls give the name of the same one. */
+export const openLedger = (run: string, root = RUNS): string => {
+  const folder = join(root, run);
+  const at = join(folder, 'ledger.json');
+  if (!existsSync(at)) {
+    if (existsSync(folder) && readdirSync(folder).length > 0)
+      throw new Error(`${folder} holds trials and no ledger. Give the plan another run name.`);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(at, `${JSON.stringify({ run, number: randomBytes(16).toString('hex') })}\n`, {
+      flag: 'wx',
+    });
+  }
+  return ledgerId(run, root);
+};
+interface Started {
+  readonly name: string;
+  readonly limits: Limits;
+}
+const startedAt = (run: string, root: string): string => join(root, run, 'started.jsonl');
+/** Written before a trial begins, so that taking its folder away gives nothing back. */
+export const noteStart = (run: string, name: string, limits: Limits, root = RUNS): void =>
+  appendFileSync(startedAt(run, root), `${JSON.stringify({ name, limits })}\n`, { flush: true });
 
 export const spent = (
   run: string,
@@ -37,6 +92,16 @@ export const spent = (
         )
       : allowed;
   }
+  const list = startedAt(run, root);
+  if (existsSync(list))
+    for (const line of readFileSync(list, 'utf8').split('\n').filter(Boolean)) {
+      const { name, limits } = JSON.parse(line) as Started;
+      if (existsSync(join(folder, name, 'requests', 'run.json'))) continue;
+      total.requests += limits.requests;
+      total.tokens += limits.tokens;
+      total.minutes += limits.minutes;
+      if (!name.endsWith('.1') && !existsSync(join(folder, name))) total.repeats += 1;
+    }
   return total;
 };
 
@@ -62,7 +127,7 @@ export const checkAttempt = (attempt: number): void => {
 
 /** Refuses to start what the rest of the plan's allowance could not cover. */
 export const checkTotals = (
-  plan: Plan,
+  plan: Pick<Statement, 'run' | 'limits' | 'total' | 'repeats'>,
   task: string,
   trial: number,
   attempt: number,

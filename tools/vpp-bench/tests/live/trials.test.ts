@@ -6,13 +6,17 @@
  * apart. They say nothing about the product, because the stand-in knows the solutions.
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Page } from 'puppeteer-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { controlsOf } from '../../controls/index.ts';
 import { REPOSITORY } from '../../runner/files.ts';
-import { type LiveOptions, runLive } from '../../runner/live.ts';
+import { computerProblem } from '../../runner/computer.ts';
+import { runLive, type StandInOptions } from '../../runner/live.ts';
 import { replay, type TrialRecord } from '../../runner/record.ts';
 import { ownAppScript, scriptFor } from '../../runner/scripts.ts';
 import { joinStage, type Stage, STAND_IN_MODEL, startStage } from '../../runner/stage.ts';
@@ -44,7 +48,7 @@ afterAll(async () => {
 const run = async (
   id: string,
   standIn: Script,
-  change: Partial<LiveOptions> = {},
+  change: Partial<StandInOptions> = {},
 ): Promise<TrialRecord> => {
   count += 1;
   const at = join(folder, `${count}-${id}`);
@@ -77,6 +81,51 @@ const verdict = ({ outcome, failure, ending, endingDetail, judged }: TrialRecord
     ? {}
     : { why: [endingDetail, judged?.checks.filter(({ status }) => status !== 'met')] }),
 });
+
+/** The same product behind a door that can be shut in the middle of a trial, as if it had crashed. */
+const behindDoor = async () => {
+  const target = new URL(stage.host.origin);
+  const door = createServer((incoming, outgoing) => {
+    const passed = request(
+      {
+        host: target.hostname,
+        port: target.port,
+        method: incoming.method,
+        path: incoming.url,
+        headers: {
+          ...incoming.headers,
+          host: target.host,
+          ...(incoming.headers.origin === undefined ? {} : { origin: target.origin }),
+        },
+      },
+      (reply) => {
+        outgoing.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(outgoing);
+      },
+    );
+    passed.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => passed.destroy());
+    incoming.pipe(passed);
+  });
+  await new Promise<void>((done) => door.listen(0, '127.0.0.1', done));
+  return {
+    origin: `http://127.0.0.1:${(door.address() as AddressInfo).port}`,
+    shut: () => {
+      door.close();
+      door.closeAllConnections();
+    },
+  };
+};
+/** A page that is busy with itself for ever, some time after it was opened. */
+const hangs = async (page: Page): Promise<void> => {
+  await page.evaluateOnNewDocument(() => {
+    if (window.top === window)
+      setInterval(() => {
+        if (document.querySelector('.message-user') === null) return;
+        for (;;);
+      }, 500);
+  });
+};
 
 const REVIEW_DESK = {
   entities: [
@@ -205,6 +254,7 @@ describe('the other ways in', () => {
     'VPP-FULL-004',
     // The tasks of the proposed live run that are not among those above.
     'VPP-IDEA-002',
+    'VPP-IDEA-004',
     'VPP-BE-003',
     'VPP-QA-004',
     'VPP-DEL-006',
@@ -275,7 +325,57 @@ describe('the other ways in', () => {
     });
     expect(record.use.requests).toBe(3);
   });
-  it('is no result when the product itself is gone', async () => {
+  it('is a failure of the product that it crashed, when the computer is sound', async () => {
+    const door = await behindDoor();
+    const record = await run(
+      'VPP-IDEA-001',
+      () => {
+        door.shut();
+        return { say: 'I see.' };
+      },
+      {
+        start: async (baseUrl) => {
+          await stage.point(baseUrl);
+          return { ...stage.host, origin: door.origin };
+        },
+      },
+    );
+    expect(verdict(record)).toMatchObject({
+      outcome: 'FAIL',
+      failure: 'product',
+      ending: 'nothing-handed-over',
+    });
+    expect(record.endingDetail).toContain(
+      'the product no longer answers, and the computer is sound',
+    );
+  });
+  it('is a failure of the product that its own page hangs, when the computer is sound', async () => {
+    const record = await run('VPP-IDEA-001', ONLY_TALK, { onPage: hangs, hungMs: 20_000 });
+    expect(verdict(record)).toMatchObject({
+      outcome: 'FAIL',
+      failure: 'product',
+      ending: 'nothing-handed-over',
+    });
+    expect(record.endingDetail).toContain('page no longer answers, and the computer is sound');
+  });
+  it('is no result when the page hangs and the computer is not sound either', async () => {
+    const record = await run('VPP-IDEA-001', ONLY_TALK, {
+      onPage: hangs,
+      hungMs: 20_000,
+      computer: async () => 'starting a process took more than 20 s',
+    });
+    expect(verdict(record)).toMatchObject({ outcome: 'INVALID', failure: 'harness' });
+    expect(record.endingDetail).toContain('The computer is not sound');
+  });
+  it('asks a process and a browser of its own whether the computer is sound', async () => {
+    const { chromeExecutable } = (await import(
+      pathToFileURL(join(REPOSITORY, 'scripts', 'twin-parity.mjs')).href
+    )) as { chromeExecutable(): string };
+    expect(await computerProblem(chromeExecutable())).toBeNull();
+    expect(await computerProblem(chromeExecutable(), 1)).toContain('took more than');
+    expect(await computerProblem('/nothing/here')).not.toBeNull();
+  });
+  it('is no result when the product never came up', async () => {
     const record = await run('VPP-IDEA-001', ONLY_TALK, {
       start: async () => ({
         ...stage.host,

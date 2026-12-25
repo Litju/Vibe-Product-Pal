@@ -1,4 +1,5 @@
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,14 +21,23 @@ import {
   checkApproval,
   keyPrint,
   makeOwnerKey,
+  requireVerified,
   signStatement,
   type Statement,
 } from '../runner/approval.ts';
 import { boxSettings, unframe } from '../runner/box.ts';
 import { BENCH, readTree, sha256, stable, tar, treeHash, writeTree } from '../runner/files.ts';
+import { FITNESS } from '../runner/fitness.ts';
 import { startProviderGateway, tokensOf } from '../runner/gateway.mjs';
 import { isInside, loadHoldout, publicHoldout, sealHoldout } from '../runner/holdout.ts';
-import { canDrive, isSeeded, productVersion } from '../runner/live.ts';
+import {
+  canDrive,
+  isSeeded,
+  type LiveOptions,
+  productVersion,
+  runLive,
+  termsOf,
+} from '../runner/live.ts';
 import { answerAgent, evidenceFor } from '../runner/outside.ts';
 import { Person, questionsIn } from '../runner/person.ts';
 import {
@@ -53,7 +63,7 @@ import {
   wilson,
 } from '../runner/score.ts';
 import { publicCorpus } from '../runner/tasks.ts';
-import { checkTotals, holdRun, spent } from '../runner/totals.ts';
+import { checkTotals, holdRun, noteStart, openLedger, spent } from '../runner/totals.ts';
 import { liveTrial, planTotals, readPlan, statementOf, type Plan } from '../runner/trial.ts';
 
 let folder: string;
@@ -69,9 +79,11 @@ const facts = (change: Partial<Facts> = {}): Facts => ({
   trial: 1,
   attempt: 1,
   provenance: 'live',
+  approvedBy: 'the key',
+  approval: 'the approval',
   task: {
-    id: 'VPP-FULL-001',
-    suite: 'full',
+    id: 'VPP-BE-001',
+    suite: 'backend',
     family: 'f',
     split: 'dev',
     track: 'original',
@@ -186,6 +198,16 @@ describe('the outcome', () => {
     expect([letDown(outage), letDown(answered), letDown([])]).toEqual([true, false, false]);
     expect(letDown([{ outcome: 'answered' }, { outcome: 'client-closed' }])).toBe(false);
   });
+  it('blames the provider for a model that is gone, and the product for a wrong address', () => {
+    const missing = (status: number, route?: string) =>
+      letDown([{ outcome: 'provider-error', status, ...(route === undefined ? {} : { route }) }]);
+    expect([missing(404, '/responses'), missing(410, '/chat/completions'), missing(404)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect([missing(404, '/nonsense'), missing(400, '/responses')]).toEqual([false, false]);
+  });
 });
 
 describe('a record', () => {
@@ -255,19 +277,26 @@ describe('the scoring', () => {
   const plan = Array.from({ length: 12 }, (_, index) => ({
     task: `T${index}`,
     trial: 1,
-    suite: 'full',
+    suite: 'backend',
     mode: 'joint',
     split: 'dev',
     track: 'original',
   }));
   it('is frozen', () => {
     expect(requireFrozen()).toBe(pinnedProtocol());
-    const changed = JSON.parse(readFileSync(join(BENCH, 'spec', 'protocol-v1.json'), 'utf8')) as {
+    const changed = JSON.parse(readFileSync(join(BENCH, 'spec', 'protocol-v2.json'), 'utf8')) as {
       uncertainty: { smallestForRate: number };
     };
     changed.uncertainty.smallestForRate = 2;
     writeFileSync(join(folder, 'p.json'), JSON.stringify(changed));
     expect(() => requireFrozen(protocolHash(join(folder, 'p.json')))).toThrow('PROTOCOL_CHANGED');
+    // The first version stays as it was frozen, beside the one that took its place.
+    expect(protocolHash(join(BENCH, 'spec', 'protocol-v1.json'))).toBe(
+      '71f8bae792dd560bb020bbb11bcb71989dab32bf78ca8b200e5d1225a14c6ce7',
+    );
+    expect(pinnedProtocol('protocol-v1')).toBe(
+      '71f8bae792dd560bb020bbb11bcb71989dab32bf78ca8b200e5d1225a14c6ce7',
+    );
   });
   it('gives known intervals and probabilities', () => {
     expect(wilson(5, 10).map((value) => value.toFixed(3))).toEqual(['0.237', '0.763']);
@@ -315,6 +344,8 @@ describe('the scoring', () => {
   it('allows one repeat, and only of an invalid trial', () => {
     const spoiled = record({ ending: 'provider-fault' });
     const again = passed({ attempt: 2 });
+    expect(() => counted([again])).toThrow('attempt 2 without the one before it');
+    expect(() => counted([again, again])).toThrow('without the one before it');
     expect(counted([again, spoiled])).toEqual({ chosen: [again], setAside: [spoiled] });
     expect(() => counted([record(), again])).toThrow('first try was valid');
     expect(() => report(plan, [passed({ task: task('X') })])).toThrow('not in the plan');
@@ -327,6 +358,9 @@ describe('the scoring', () => {
       { model: { provider: 'p', name: 'other' } },
       { versions: { ...versions, evaluator: 'c'.repeat(64) } },
       { versions: { ...versions, runner: 'c'.repeat(64) } },
+      { versions: { ...versions, images: { box: 'other' } } },
+      { run: 'another' },
+      { approval: 'another' },
       { versions: { ...versions, protocol: 'c'.repeat(64) } },
       { provenance: 'external' as const },
     ])
@@ -334,6 +368,15 @@ describe('the scoring', () => {
         () => report(plan, [one, passed({ task: task('T1'), ...change })]),
         JSON.stringify(change),
       ).toThrow('REPORT_REFUSED');
+    for (const [change, why] of [
+      [{ product: { commit: 'b'.repeat(40), trees: [], changed: true } }, 'had changes beside'],
+      [{ approvedBy: undefined }, 'without the approval'],
+      [{ approval: undefined }, 'without the approval'],
+    ] as const) {
+      const alone = passed({ task: task('T0'), ...change } as Partial<Facts>);
+      expect(() => report(plan, [alone]), why).toThrow(why);
+      expect(() => compare([alone], [alone]), why).toThrow(why);
+    }
     const twice = [plan[0]!, { ...plan[0]!, trial: 2 }];
     for (const change of [
       { limits: { requests: 9, tokens: 10, minutes: 45 } },
@@ -366,22 +409,72 @@ describe('the scoring', () => {
         const own = {
           task: {
             ...task(`T${index}`),
-            suite: joint ? ('full' as const) : ('idea' as const),
+            suite: joint ? ('backend' as const) : ('delivery' as const),
             mode: joint ? 'joint' : 'isolated',
           },
         };
         return pass ? passed(own) : record(own);
       });
-    const result = compare(side(true), side(false));
-    expect(result.map(({ name, pairs, p }) => [name, pairs, p])).toEqual([
-      ['joint / original / dev / full', 3, null],
-      ['isolated / original / dev / idea', 3, null],
+    const { groups, notCompared } = compare(side(true), side(false));
+    expect(groups.map(({ name, pairs, p }) => [name, pairs, p])).toEqual([
+      ['joint / original / dev / backend', 3, null],
+      ['isolated / original / dev / delivery', 3, null],
     ]);
+    expect(notCompared).toEqual([]);
+  });
+  it.each(['idea', 'frontend', 'full'] as const)(
+    'gives no rate and no comparison for %s, and says why beside the results',
+    (suite) => {
+      const all = (make: typeof passed) =>
+        plan.map((entry) => make({ task: { ...task(entry.task), suite } }));
+      const [group] = report(
+        plan.map((entry) => ({ ...entry, suite })),
+        all(passed),
+      ).groups;
+      expect(group!.tally).toMatchObject({
+        counts: { PASS: 12 },
+        tasks: 12,
+        rate: null,
+        range: null,
+        consistent: null,
+      });
+      expect(group!.reading).toBe(FITNESS[suite].say);
+      expect(compare(all(passed), all(record))).toEqual({
+        groups: [],
+        notCompared: [
+          { name: `joint / original / dev / ${suite}`, trials: 12, why: FITNESS[suite].say },
+        ],
+      });
+      // The same records of a suite that is fit for it do give a rate.
+      expect(
+        report(
+          plan,
+          plan.map(({ task: id }) => passed({ task: task(id) })),
+        ).groups[0]!.tally.rate,
+      ).not.toBeNull();
+    },
+  );
+  it('says beside every result of a plan that a person has to read it, with the measured errors', () => {
+    const { say } = FITNESS.idea;
+    expect(say).toContain('a person has to read');
+    for (const [wrong, of, text] of [
+      [3, 20, '3 of 20 wrong plans (95% interval 5 to 36%)'],
+      [7, 20, '7 of 20 sound ones (18 to 57%)'],
+    ] as const) {
+      expect(say).toContain(text);
+      const [low, high] = wilson(wrong, of).map((value) => Math.round(value * 100));
+      expect(text).toContain(`${low} to ${high}%`);
+    }
+    const kept = saveRecord(join(folder, 't'), facts({ task: { ...task('I'), suite: 'idea' } }));
+    expect(kept.reading).toBe(say);
+    expect(readFileSync(join(folder, 't', 'record.json'), 'utf8')).toContain(
+      'a person has to read',
+    );
   });
   it('draws nothing from six trials of one task', () => {
     const six = (make: typeof passed) =>
       Array.from({ length: 6 }, (_, index) => make({ trial: index + 1 }));
-    expect(compare(six(passed), six(record))).toMatchObject([
+    expect(compare(six(passed), six(record)).groups).toMatchObject([
       { pairs: 6, tasks: 1, onlyFirst: 1, p: null },
     ]);
   });
@@ -389,7 +482,7 @@ describe('the scoring', () => {
     const ids = Array.from({ length: 7 }, (_, index) => `T${index}`);
     const a = ids.map((id) => passed({ task: task(id) }));
     const b = ids.map((id) => record({ task: task(id) }));
-    expect(compare(a, b)).toMatchObject([
+    expect(compare(a, b).groups).toMatchObject([
       {
         pairs: 7,
         onlyFirst: 7,
@@ -401,9 +494,9 @@ describe('the scoring', () => {
       compare(
         a,
         ids.map((id) => record({ task: task(id), ...another })),
-      )[0]!.p,
+      ).groups[0]!.p,
     ).toBeCloseTo(0.015625);
-    expect(compare(a.slice(0, 5), b.slice(0, 5))).toMatchObject([{ p: null }]);
+    expect(compare(a.slice(0, 5), b.slice(0, 5)).groups).toMatchObject([{ p: null }]);
     const other = (change: Partial<Facts>) =>
       ids.map((id) => record({ task: task(id), ...change }));
     const { versions } = facts();
@@ -422,8 +515,31 @@ describe('the scoring', () => {
       ),
     ).toThrow('is not the same task');
   });
-  it('leaves pairs out when one side is not a result', () => {
-    expect(compare([passed()], [record({ ending: 'provider-fault' })])[0]!.pairs).toBe(0);
+  it('lists what has no partner, and draws nothing that it could turn round', () => {
+    const [alone] = compare([passed()], [record({ ending: 'provider-fault' })]).groups;
+    expect(alone).toMatchObject({
+      pairs: 0,
+      unpaired: [{ trial: 'VPP-BE-001#1', why: 'the second side has INVALID' }],
+    });
+    const ids = Array.from({ length: 12 }, (_, index) => `T${index}`);
+    const first = ids.map((id) => passed({ task: task(id) }));
+    const second = (without: number) =>
+      ids.slice(0, 12 - without + 1).map((id, index) =>
+        record({
+          task: task(id),
+          ...(index === 12 - without ? { ending: 'provider-fault' as const } : {}),
+        }),
+      );
+    const [half] = compare(first, second(6)).groups;
+    expect(half).toMatchObject({ pairs: 6, onlyFirst: 6 });
+    expect(half!.p).toBeLessThan(0.05);
+    expect(half!.unpaired.map(({ trial }) => trial)).toEqual(ids.slice(6).map((id) => `${id}#1`));
+    expect(half!.unpaired[1]!.why).toBe('the second side did not run it');
+    expect(half!.conclusion).toContain('could turn that round');
+    const [most] = compare(first, second(1)).groups;
+    expect(most!.conclusion).toBe(
+      'The first side passed more of these tasks. 1 more had no result on both sides and are listed.',
+    );
   });
 });
 
@@ -547,6 +663,40 @@ describe('the gateway', () => {
     expect(tokensOf(300, 'x'.repeat(30))).toEqual({ reported: null, counted: 110 });
     // A model that writes about tokens does not change the count.
     expect(tokensOf(3, JSON.stringify({ text: '"prompt_tokens": 9999999' })).reported).toBeNull();
+    // Nought is no report either, and neither is a number no such text could have.
+    const none = '{"usage":{"input_tokens":0,"output_tokens":0}}';
+    expect(tokensOf(3000, none).counted).toBeGreaterThan(1000);
+    const few = '{"usage":{"input_tokens":1,"output_tokens":5}}';
+    expect(tokensOf(16_000, few, { text: 16_000 }).counted).toBe(1005);
+    const honest = '{"usage":{"input_tokens":4000,"output_tokens":5}}';
+    expect(tokensOf(9_000_000, honest, { text: 16_000 }).counted).toBe(4005);
+  });
+  it('counts what came in before an answer broke off', async () => {
+    const chunk = 'x'.repeat(3000);
+    provider.removeAllListeners('request');
+    provider.on('request', (request, response) => {
+      request.resume();
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(`data: {"usage":{"input_tokens":259000,"output_tokens":7}}\n\n${chunk}`);
+      setTimeout(() => response.destroy(), 100);
+    });
+    const gateway = await open({ tokenLimit: 260_000 });
+    const reply = await fetch(`${gateway.baseUrl}/responses`, {
+      method: 'POST',
+      body: JSON.stringify({ model: 'm', text: 'a' }),
+    });
+    await expect(reply.text()).rejects.toThrow();
+    await vi.waitFor(() =>
+      expect(gateway.ledger().slots[0]).toMatchObject({
+        outcome: 'connection-lost',
+        route: '/responses',
+        tokens: { reported: { input: 259_000, output: 7 } },
+      }),
+    );
+    expect(gateway.tokens()).toBeGreaterThan(260_000);
+    expect(gateway.ledger().tokens).toBe(gateway.tokens());
+    expect(await ask(gateway.baseUrl, 'b')).toBe('RUN_TOKEN_LIMIT');
+    await gateway.stop();
   });
 });
 
@@ -578,7 +728,7 @@ describe('a live run', () => {
     return path;
   };
   const statement = (change: Partial<Statement> = {}): Statement => ({
-    schema: 'vppbench.approval.v1',
+    schema: 'vppbench.approval.v2',
     run: 'x',
     plan: HASH,
     tasks: { 'VPP-FULL-001': HASH },
@@ -588,7 +738,11 @@ describe('a live run', () => {
     product: 'b'.repeat(40),
     upstream: 'https://a',
     model: 'm',
+    limits: plan.limits,
+    trials: 1,
+    repeats: 1,
     total: plan.total,
+    ledger: HASH,
     ...change,
   });
   it('sends nothing without an approved plan', async () => {
@@ -607,10 +761,12 @@ describe('a live run', () => {
     const own = join(folder, 'approval.json');
     writeFileSync(
       own,
-      JSON.stringify(signStatement(statementOf(path, product), join(folder, 'mine.pem'), secret)),
+      JSON.stringify(
+        signStatement(statementOf(path, product, HASH), join(folder, 'mine.pem'), secret),
+      ),
     );
     await expect(start({ plan: path, approval: own })).rejects.toThrow(
-      /NO_OWNER_KEY|NOT_APPROVED/u,
+      /NO_LEDGER|NO_OWNER_KEY|NOT_APPROVED/u,
     );
     for (const attempt of [0, 3, 1.5])
       await expect(start({ attempt }), String(attempt)).rejects.toThrow('at most attempt 2');
@@ -622,10 +778,14 @@ describe('a live run', () => {
       return { file, key: createPublicKey(makeOwnerKey(file, secret)) };
     }) as [{ file: string; key: KeyObject }, { file: string; key: KeyObject }];
     const approval = signStatement(statement(), mine.file, secret);
-    expect(checkApproval(approval, statement(), mine.key)).toBe(keyPrint(mine.key));
+    expect(checkApproval(approval, statement(), mine.key).key).toBe(keyPrint(mine.key));
     expect(() => checkApproval(approval, statement(), other.key)).toThrow("not the owner's");
     expect(() =>
-      checkApproval({ ...approval, statement: statement({ run: 'y' }) }, statement(), mine.key),
+      checkApproval(
+        { ...approval, statement: { ...approval.statement, run: 'y' } },
+        statement(),
+        mine.key,
+      ),
     ).toThrow("not the owner's");
     const another = 'c'.repeat(64);
     for (const change of [
@@ -638,6 +798,8 @@ describe('a live run', () => {
       { upstream: 'https://b' },
       { model: 'n' },
       { total: { ...plan.total, requests: 9999 } },
+      { limits: {} },
+      { ledger: another },
     ])
       expect(
         () => checkApproval(approval, statement(change), mine.key),
@@ -647,6 +809,82 @@ describe('a live run', () => {
     expect(readFileSync(mine.file, 'utf8')).toContain('ENCRYPTED');
     expect(() => signStatement(statement(), mine.file, 'something else')).toThrow();
     expect(() => makeOwnerKey(join(BENCH, 'k.pem'), secret)).toThrow('outside the repository');
+  });
+  it('is good for a few days, and long enough for the trial that begins', () => {
+    const file = join(folder, 'mine.pem');
+    const key = createPublicKey(makeOwnerKey(file, secret));
+    const at = new Date('2026-12-25T12:00:00Z');
+    const later = (hours: number) => new Date(at.getTime() + hours * 3_600_000);
+    const approval = signStatement(statement(), file, secret, { days: 1, at });
+    const check = (now: Date) => checkApproval(approval, statement(), key, now);
+    expect(check(later(23)).statement.expires).toBe('2026-12-26T12:00:00.000Z');
+    expect(() => check(later(25))).toThrow('it was good until 2026-12-26');
+    expect(() => check(later(-1))).toThrow('only good from');
+    const verified = check(at);
+    expect(requireVerified(verified, 45, key, later(23))).toBe(verified);
+    expect(() => requireVerified(verified, 90, key, later(23))).toThrow('may take 90 minutes');
+    // Nobody can make it last by writing another day into it, or sign one without an end.
+    const longer = { ...approval.statement, expires: '2027-12-26T12:00:00.000Z' };
+    expect(() => checkApproval({ ...approval, statement: longer }, statement(), key, at)).toThrow(
+      "not the owner's",
+    );
+    for (const days of [0, 15, Number.NaN])
+      expect(() => signStatement(statement(), file, secret, { days })).toThrow('at most 14 days');
+    // Signed again after it ran out it is still the same approval, so its records belong together.
+    const again = signStatement(statement(), file, secret, { days: 1, at: later(30) });
+    expect(checkApproval(again, statement(), key, later(31)).approval).toBe(verified.approval);
+  });
+  it('is asked for by the one function that can send, whoever calls it', async () => {
+    const product = productAt(join(folder, 'product'));
+    const base = { trial: 1, attempt: 1, productRoot: product };
+    const file = join(folder, 'mine.pem');
+    const key = createPublicKey(makeOwnerKey(file, secret));
+    const own = checkApproval(signStatement(statement(), file, secret), statement(), key);
+    for (const options of [
+      base,
+      { ...base, standIn: undefined, run: 'x', limits: plan.total, model: 'm' },
+      { ...base, upstream: 'http://127.0.0.1:9', approvedBy: 'me' },
+      { ...base, approved: { ...own } },
+      // Signed, but with a key that is not the committed one.
+      { ...base, approved: own },
+    ])
+      await expect(runLive(fullTask, options as unknown as LiveOptions)).rejects.toThrow(
+        /NOT_APPROVED|NO_OWNER_KEY/u,
+      );
+    // And no address is written down that a trial could fall back to.
+    for (const name of readdirSync(join(BENCH, 'runner')))
+      expect(readFileSync(join(BENCH, 'runner', name), 'utf8'), name).not.toContain('opencode.ai');
+  });
+  it('takes everything from what was signed, and only on the ledger it names', () => {
+    const product = productAt(join(folder, 'product'));
+    const root = join(folder, 'runs');
+    const path = join(folder, 'plan.json');
+    writeFileSync(path, JSON.stringify(plan));
+    const file = join(folder, 'mine.pem');
+    const key = createPublicKey(makeOwnerKey(file, secret));
+    const ledger = openLedger(plan.run, root);
+    expect(openLedger(plan.run, root)).toBe(ledger);
+    const now = statementOf(path, product, ledger);
+    const approved = checkApproval(signStatement(now, file, secret), now, key);
+    const base = { trial: 1, attempt: 1, productRoot: product, approved };
+    expect(termsOf(fullTask, base, { key, root })).toMatchObject({
+      limits: plan.limits['VPP-FULL-001'],
+      upstream: plan.upstream,
+    });
+    const other = publicCorpus().tasks.find(({ id }) => id === 'VPP-BE-001')!;
+    expect(() => termsOf(other, base, { key, root })).toThrow('not in the plan');
+    expect(() => termsOf({ ...fullTask, brief: 'x' }, base, { key, root })).toThrow('signed: task');
+    expect(() => termsOf(fullTask, { ...base, trial: 2 }, { key, root })).toThrow('has 1 trials');
+    expect(() => termsOf(fullTask, { ...base, attempt: 3 }, { key, root })).toThrow('attempt 2');
+    // Another folder, the same one emptied, and a copy of it are all another ledger.
+    const elsewhere = join(folder, 'elsewhere');
+    expect(() => termsOf(fullTask, base, { key, root: elsewhere })).toThrow('NO_LEDGER');
+    cpSync(root, elsewhere, { recursive: true });
+    expect(() => termsOf(fullTask, base, { key, root: elsewhere })).toThrow('signed: ledger');
+    rmSync(root, { recursive: true });
+    expect(() => termsOf(fullTask, base, { key, root })).toThrow('NO_LEDGER');
+    openLedger(plan.run, root);
+    expect(() => termsOf(fullTask, base, { key, root })).toThrow('signed: ledger');
   });
   it('covers all of the runner', () => {
     const names = readdirSync(join(BENCH, 'runner'));
@@ -681,7 +919,7 @@ describe('a live run', () => {
     expect(productVersion(product).dirty).toBe(true);
     const path = join(folder, 'plan.json');
     writeFileSync(path, JSON.stringify(plan));
-    expect(() => statementOf(path, product)).toThrow('not a clean checkout');
+    expect(() => statementOf(path, product, HASH)).toThrow('not a clean checkout');
   });
   /** A trial as it is on disk while it runs, or after it crashed. */
   const begun = (name: string, slots: number): void => {
@@ -717,6 +955,18 @@ describe('a live run', () => {
     expect(() => checkTotals(plan, 'VPP-FULL-001', 1, 1, folder)).toThrow('time of the whole run');
     ended('VPP-FULL-001.2.1', 'request-limit', 2);
     expect(spent('x', folder).minutes).toBe(47);
+  });
+  it('gets nothing back for a trial whose folder was taken away', () => {
+    openLedger('x', folder);
+    const limits = plan.limits['VPP-FULL-001']!;
+    noteStart('x', 'VPP-FULL-001.1.1', limits, folder);
+    begun('VPP-FULL-001.1.1', 3);
+    ended('VPP-FULL-001.1.1', 'request-limit', 2);
+    expect(spent('x', folder)).toMatchObject({ requests: 3, minutes: 2 });
+    rmSync(join(folder, 'x', 'VPP-FULL-001.1.1'), { recursive: true });
+    expect(spent('x', folder)).toMatchObject({ requests: 60, tokens: 100, minutes: 45 });
+    rmSync(join(folder, 'x', 'ledger.json'));
+    expect(() => openLedger('x', folder)).toThrow('another run name');
   });
   it('is repeated once, and only after an invalid trial', () => {
     expect(() => checkTotals(plan, 'VPP-FULL-001', 1, 2, folder)).toThrow(
@@ -757,6 +1007,18 @@ describe('a live run', () => {
     const text = readFileSync(join(BENCH, 'docs', 'LIVE_PROPOSAL.md'), 'utf8');
     for (const amount of Object.values(proposed.total))
       expect(text).toContain(`**${amount.toLocaleString('en-US')}**`);
+    // Each task stands in its table with the limits it has in the plan.
+    for (const id of proposed.tasks) {
+      const row = text.split('\n').find((line) => line.startsWith(`| \`${id}\``))!;
+      const cells = row.split('|').map((cell) => cell.trim());
+      const { requests, tokens, minutes } = proposed.limits[id]!;
+      expect(cells.slice(3, 6), id).toEqual(
+        [requests, tokens, minutes].map((amount) => amount.toLocaleString('en-US')),
+      );
+    }
+    // What a local signature cannot do is said where the owner decides.
+    expect(text).toMatch(/does not\s+guard against whoever runs the commands/u);
+    expect(text).toContain('limit on spending at the provider');
   });
 });
 
@@ -842,11 +1104,6 @@ Lost receipts.
 - Value: One place for all.
 - Use cards.
 
-## Requirements
-
-- Photo.
-  - It opens.
-
 ## Later
 
 - Export.
@@ -862,8 +1119,10 @@ Lost receipts.
 ## Contradictions
 
 - Keep nothing, compare a year.
-  - Between: "Photo." and "Export."
   - How it was settled: The totals win.
+  - One side: Photo.
+  - One side: It opens.
+  - One side: Export.
 
 ## Open questions
 

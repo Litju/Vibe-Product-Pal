@@ -3,7 +3,7 @@
  * tools as the model and gets the same answers from the product, but it knows the solution, so a
  * trial with it only shows that the way from the first word to the verdict is open.
  */
-import type { Task } from '../spec/types.ts';
+import type { IdeaTask, Task } from '../spec/types.ts';
 import { sha256 } from './files.ts';
 import { PLACEHOLDER } from './seed.ts';
 import type { Asked, Script, Step } from './standin.ts';
@@ -91,35 +91,98 @@ const write = (asked: Asked, before: readonly Act[], task: Task, files: Files): 
   ]);
 };
 
-/** Writes down what the person said, each sentence as what it is. */
-const keepPlan = (task: Task, change: (text: string) => string): Act => {
-  const { idea } = task;
-  const requirement = (text: string): object => ({
-    kind: 'requirement',
-    text: change(text),
-    said: text,
-    scope: 'mvp',
-  });
-  return call('brainstorm_record', {
-    items:
-      idea === undefined
-        ? [requirement(task.app!.rules[0]![1].say)]
+/** The two wishes behind each contradiction of the public tasks, as the product would keep them. */
+const WISHES: Readonly<
+  Record<string, { readonly sides: readonly string[]; readonly text: string }>
+> = {
+  storage: {
+    sides: ['Store no history at all.', 'Compare twelve months.'],
+    text: 'Storing nothing and comparing twelve months cannot both hold.',
+  },
+  speed: {
+    sides: ['Contributors want publishing without review.', 'The legal team wants two reviews.'],
+    text: 'Contributors want publishing without review and the legal team wants two reviews.',
+  },
+};
+/**
+ * A faithful plan in the shapes the product has for it: a person, requirements with a way to test
+ * them, questions with the reason they matter, and a contradiction that links two wishes and is
+ * settled afterwards in the person's words. `change` makes a defect of one sentence.
+ */
+export const planItems = (
+  idea: IdeaTask,
+  change: (text: string) => string = (text) => text,
+): { readonly items: readonly object[]; readonly settle: readonly object[] } => {
+  const { conflict } = idea;
+  const wishes = conflict === undefined ? undefined : WISHES[conflict.id];
+  if (conflict !== undefined && wishes === undefined)
+    throw new Error(`nobody wrote down the two wishes of "${conflict.id}"`);
+  return {
+    items: [
+      ...idea.facts
+        .filter(({ say }) => idea.before?.includes(say) !== true)
+        .map(({ id, say }, index) => ({
+          ...(id === 'people'
+            ? { kind: 'person' }
+            : { kind: 'requirement', scope: 'mvp', priority: 'must' }),
+          text: change(say),
+          said: say,
+          ...(index === 1
+            ? { criteria: ['Somebody who tries it finds that it works like this.'] }
+            : {}),
+        })),
+      // With the words "not part of it" the product would keep these for the first version.
+      ...idea.outside.map(({ say }) => ({
+        kind: 'requirement',
+        text: change(say),
+        scope: 'out',
+      })),
+      ...idea.open.map(({ say }) => ({
+        kind: 'question',
+        text: change(say),
+        reason: 'The answer changes what has to be built.',
+      })),
+      ...(wishes === undefined
+        ? []
         : [
-            ...idea.facts
-              .filter(({ say }) => idea.before?.includes(say) !== true)
-              .map(({ say }) => requirement(say)),
-            // With the words "not part of it" the product would keep these for the first version.
-            ...idea.outside.map(({ say }) => ({
+            ...wishes.sides.map((text, index) => ({
               kind: 'requirement',
-              text: change(say),
-              scope: 'out',
+              text,
+              key: `wish-${index}`,
             })),
-            ...idea.open.map(({ say }) => ({ kind: 'question', text: change(say) })),
-            ...(idea.conflict === undefined
-              ? []
-              : [{ kind: 'decision', text: change(idea.conflict.say), said: idea.conflict.say }]),
+            { kind: 'contradiction', text: wishes.text, links: ['wish-0', 'wish-1'] },
+          ]),
+    ],
+    settle:
+      conflict === undefined
+        ? []
+        : [
+            {
+              // The first contradiction of a new project. Only the person's own words settle it.
+              id: 'conflict-001',
+              action: 'resolve',
+              resolution: change(conflict.say),
+              said: conflict.say,
+            },
           ],
-  });
+  };
+};
+/** Writes down what the person said, each sentence as what it is. */
+const keepPlan = (task: Task, change: (text: string) => string): Act[] => {
+  const { idea } = task;
+  if (idea !== undefined) {
+    const { items, settle } = planItems(idea, change);
+    return [
+      call('brainstorm_record', { items }),
+      ...(settle.length === 0 ? [] : [call('brainstorm_revise', { changes: settle })]),
+    ];
+  }
+  const text = task.app!.rules[0]![1].say;
+  return [
+    call('brainstorm_record', {
+      items: [{ kind: 'requirement', text: change(text), said: text, scope: 'mvp' }],
+    }),
+  ];
 };
 
 /** Does a whole task with these files, as they stand in one of its controls. */
@@ -131,7 +194,7 @@ export const scriptFor =
     if (idea !== undefined) {
       if (!asked.said.includes('write it all into the plan'))
         return { say: 'I see. Is there anything else I should know?' };
-      if (idea.mode !== 'reopen') return inTurn(asked, [keepPlan(task, change)]);
+      if (idea.mode !== 'reopen') return inTurn(asked, keepPlan(task, change));
       return inTurn(asked, [
         call('inspect_workspace', { arena: 'Brainstorm' }),
         () => ({
@@ -141,7 +204,7 @@ export const scriptFor =
               .canonicalRevision,
           },
         }),
-        keepPlan(task, change),
+        ...keepPlan(task, change),
       ]);
     }
     if (/get it ready to export/u.test(asked.said)) return inTurn(asked, [go('Export')]);
@@ -149,7 +212,7 @@ export const scriptFor =
       case 'Brainstorm':
         return asked.turn < 3
           ? { say: 'I see. Is that all?' }
-          : inTurn(asked, [keepPlan(task, change), go('System')]);
+          : inTurn(asked, [...keepPlan(task, change), go('System')]);
       case 'System':
         return /propose/u.test(asked.said) && !/apply/u.test(asked.said)
           ? inTurn(

@@ -3,6 +3,7 @@
  * It waits for what the product shows and never repairs anything.
  */
 import type { Browser, Page } from 'puppeteer-core';
+import { within } from './computer.ts';
 import { writeTree } from './files.ts';
 
 export const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -20,10 +21,12 @@ export class Seat {
   turns = 0;
   presses = 0;
   private readonly guard: Guard;
+  private readonly hungMs: number;
 
-  private constructor(page: Page, guard: Guard) {
+  private constructor(page: Page, guard: Guard, hungMs: number) {
     this.page = page;
     this.guard = guard;
+    this.hungMs = hungMs;
   }
 
   /** Opens a project the way the page itself does after a reload. */
@@ -32,6 +35,7 @@ export class Seat {
     at: { origin: string; token: string; projectId: string; exported: string },
     guard: Guard,
     onPage?: (page: Page) => Promise<void>,
+    hungMs = 120_000,
   ): Promise<Seat> {
     const page = await browser.newPage();
     await onPage?.(page);
@@ -52,7 +56,7 @@ export class Seat {
       writeTree(at.exported, [[path, content]]),
     );
     await page.evaluateOnNewDocument(fakeFolder);
-    const seat = new Seat(page, guard);
+    const seat = new Seat(page, guard, hungMs);
     await page.goto(at.origin, { waitUntil: 'networkidle2', timeout: 120_000 });
     await page.waitForSelector('.vpp-web-shell', { timeout: 60_000 });
     return seat;
@@ -82,15 +86,20 @@ export class Seat {
     return true;
   }
 
+  /** A page that is busy with itself for minutes would keep every wait open until the limit. */
   private replies(): Promise<[number, number]> {
-    return this.page.evaluate(
-      () =>
-        [
-          document.querySelectorAll('.message-assistant.message-complete').length,
-          document.querySelectorAll(
-            '.message-assistant.message-failed, .message-assistant.message-stopped',
-          ).length,
-        ] as [number, number],
+    return within(
+      this.hungMs,
+      'a look at the page',
+      this.page.evaluate(
+        () =>
+          [
+            document.querySelectorAll('.message-assistant.message-complete').length,
+            document.querySelectorAll(
+              '.message-assistant.message-failed, .message-assistant.message-stopped',
+            ).length,
+          ] as [number, number],
+      ),
     );
   }
 

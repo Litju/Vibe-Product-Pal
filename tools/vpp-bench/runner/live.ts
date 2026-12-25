@@ -8,6 +8,7 @@
  * the same path runs without a model, which tests this driver and says nothing about the product.
  */
 import { execFileSync } from 'node:child_process';
+import type { KeyObject } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -25,7 +26,9 @@ import puppeteer, { type Page } from 'puppeteer-core';
 import { planHash } from '../oracles/idea.ts';
 import { judge } from '../oracles/index.ts';
 import type { RunnerEvidence, Task } from '../spec/types.ts';
+import { requireVerified, type Verified } from './approval.ts';
 import { checkDocker, custody, leftovers, removeLeftovers } from './box.ts';
+import { computerProblem, within } from './computer.ts';
 import { readTree, sha256, stable, treeHash, writeTree } from './files.ts';
 import { startProviderGateway } from './gateway.mjs';
 import { Seat } from './page.ts';
@@ -46,9 +49,9 @@ import { requireFrozen } from './score.ts';
 import { PLACEHOLDER, type Seeded, seedFiles, seedPlan } from './seed.ts';
 import { type Script, startStandIn } from './standin.ts';
 import { evaluatorVersion, fingerprint } from './tasks.ts';
+import { checkAttempt, checkTotals, holdRun, ledgerId, noteStart } from './totals.ts';
 
 const TURNS_PER_STAGE = 6;
-export const PROVIDER = 'https://opencode.ai/zen/go/v1';
 
 /** Why the product cannot be given a task today, or null when it can. */
 export const canDrive = (task: Task): string | null =>
@@ -59,26 +62,71 @@ export const canDrive = (task: Task): string | null =>
 export const isSeeded = (task: Task): boolean =>
   task.idea === undefined && Object.keys(task.starter).some((path) => path !== 'REQUIREMENTS.md');
 
-export interface LiveOptions {
-  readonly run: string;
+interface Place {
   readonly trial: number;
   readonly attempt: number;
+  readonly productRoot: string;
+}
+/** A trial with the stand-in, which can be set up in any way because it asks nobody anything. */
+export interface StandInOptions extends Place {
+  /** What the stand-in says. */
+  readonly standIn: Script;
+  readonly run: string;
   readonly limits: Limits;
   readonly model: string;
-  readonly productRoot: string;
-  /** What the stand-in says. Without it the requests go to `upstream`. */
-  readonly standIn?: Script;
-  readonly upstream?: string;
-  readonly approvedBy?: string;
-  /** For tests: a product that is running already, and is told where to send its requests. */
+  /** A product that is running already, and is told where to send its requests. */
   readonly start?: (baseUrl: string) => Promise<Host>;
-  /** For tests: something done to the page before it opens. */
+  /** Something done to the page before it opens. */
   readonly onPage?: (page: Page) => Promise<void>;
   /** How long the pages may take for a step of the export. */
   readonly patienceMs?: number;
-  /** Where records go. */
+  /** How long a page may be busy with itself before it counts as hung. */
+  readonly hungMs?: number;
+  /** What is wrong with the computer, when a test wants something to be. */
+  readonly computer?: (chrome: string) => Promise<string | null>;
+  /** Where the record goes. */
   readonly folder?: string;
 }
+/**
+ * A trial with the provider. There is nothing to set: the run, the limits, the model and the address
+ * are those the owner signed. There is no address that anything falls back to.
+ */
+export interface ApprovedOptions extends Place {
+  readonly approved: Verified;
+}
+export type LiveOptions = StandInOptions | ApprovedOptions;
+
+/** What a trial with the provider may do, or an error when anything is not as it was approved. */
+export const termsOf = (
+  task: Task,
+  options: ApprovedOptions,
+  { key, root }: { readonly key?: KeyObject; readonly root?: string } = {},
+): { readonly verified: Verified; readonly limits: Limits; readonly upstream: string } => {
+  // Whoever has no approval is told so before anything else is looked at.
+  requireVerified(options.approved, 0, key);
+  const { statement } = options.approved;
+  const limits = statement.limits[task.id];
+  if (limits === undefined || statement.tasks[task.id] === undefined)
+    throw new Error(`${task.id} is not in the plan. Nothing was sent.`);
+  const verified = requireVerified(options.approved, limits.minutes, key);
+  checkAttempt(options.attempt);
+  if (!Number.isInteger(options.trial) || options.trial < 1 || options.trial > statement.trials)
+    throw new Error(`the plan has ${statement.trials} trials. Nothing was sent.`);
+  const product = productVersion(resolve(options.productRoot));
+  if (product.dirty)
+    throw new Error('The product is not a clean checkout of one commit. Nothing was sent.');
+  for (const [what, now, signed] of [
+    ['task', fingerprint(task), statement.tasks[task.id]],
+    ['product', product.commit, statement.product],
+    ['evaluator', evaluatorVersion(), statement.evaluator],
+    ['runner', runnerVersion(), statement.runner],
+    ['protocol', requireFrozen(), statement.protocol],
+    ['ledger', ledgerId(statement.run, root), statement.ledger],
+  ] as const)
+    if (now !== signed)
+      throw new Error(`NOT_APPROVED: changed since the owner signed: ${what}. Nothing was sent.`);
+  return { verified, limits, upstream: statement.upstream };
+};
 
 class Ended extends Error {
   readonly ending: Ending;
@@ -87,6 +135,8 @@ class Ended extends Error {
     this.ending = ending;
   }
 }
+/** The computer gave way, so nothing can be said about the product. */
+class Unsound extends Error {}
 /** The brief as a person would say it: the product keeps files itself and is told no file names. */
 const spoken = (text: string): string =>
   text
@@ -126,15 +176,39 @@ export const productVersion = (root: string): { commit: string; state: string; d
   };
 };
 
+/** One trial. Without a stand-in it takes a checked approval, and holds the run to its totals. */
 export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRecord> => {
+  if ('standIn' in options && options.standIn !== undefined)
+    return await runTrial(task, { ...options, upstream: undefined, verified: undefined });
+  const { verified, limits, upstream } = termsOf(task, options as ApprovedOptions);
+  const { run, model } = verified.statement;
+  const { trial, attempt, productRoot } = options;
+  const release = holdRun(run);
+  try {
+    checkTotals(verified.statement, task.id, trial, attempt);
+    await checkDocker();
+    noteStart(run, `${task.id}.${trial}.${attempt}`, limits);
+    return await runTrial(task, {
+      ...{ trial, attempt, productRoot, run, limits, model, upstream, verified },
+      standIn: undefined,
+    });
+  } finally {
+    release();
+  }
+};
+
+type TrialOptions = Omit<StandInOptions, 'standIn'> &
+  (
+    | { readonly standIn: Script; readonly upstream: undefined; readonly verified: undefined }
+    | { readonly standIn: undefined; readonly upstream: string; readonly verified: Verified }
+  );
+const runTrial = async (task: Task, options: TrialOptions): Promise<TrialRecord> => {
   const protocol = requireFrozen();
   const images = await checkDocker();
   const root = resolve(options.productRoot);
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
   const versionBefore = productVersion(root);
-  if (options.standIn === undefined && versionBefore.dirty)
-    throw new Error('The product is not a clean checkout of one commit. Nothing was sent.');
   const folder =
     options.folder ?? recordFolder(options.run, task.id, options.trial, options.attempt);
   if (existsSync(folder)) throw new Error(`there is a trial here already: ${folder}`);
@@ -156,6 +230,7 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
   let handedOver = false;
 
   const standIn = options.standIn === undefined ? undefined : await startStandIn(options.standIn);
+  const upstream = standIn?.url ?? options.upstream!;
   const gateway = await startProviderGateway({
     directory: join(folder, 'requests'),
     runId: `${options.run}:${task.id}:${options.trial}:${options.attempt}`,
@@ -163,7 +238,7 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
     tokenLimit: options.limits.tokens,
     deadlineMs: Math.ceil(options.limits.minutes * 60_000),
     model: options.model,
-    upstream: (standIn?.url ?? options.upstream ?? PROVIDER).replace(/\/+$/u, ''),
+    upstream: upstream.replace(/\/+$/u, ''),
     closed: true,
   });
   const dataRoot = mkdtempSync(join(tmpdir(), 'vppbench-live-'));
@@ -171,6 +246,7 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
   const exported = join(folder, 'exported');
   let host: Host | undefined;
   let logFrom = 0;
+  let chrome: string | undefined;
   let product: Product | undefined;
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
   let seat: Seat | undefined;
@@ -186,22 +262,45 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
       throw new Ended('time-limit', `${options.limits.minutes} minutes had passed`);
     }
   };
+  /** What is no longer there of the product or its page, or undefined when both answer. */
+  const gone = async (): Promise<string | undefined> => {
+    if (host !== undefined && !(await isUp(host))) return 'the product no longer answers';
+    if (seat === undefined) return undefined;
+    const page = await within(
+      15_000,
+      'the page',
+      seat.page.evaluate(() => 1),
+    ).catch(() => 0);
+    return page === 1 ? undefined : "the product's page no longer answers";
+  };
   /**
-   * A wait for the product that fails is the product's failure, as long as the product, the
-   * browser and Docker are all still there. Otherwise nothing can be said about it.
+   * Something went wrong after the first word could be said. When the product or its page is gone and
+   * the computer does its other work, the product brought itself down, which is its own failure.
+   * When the computer does not, or Docker is gone, nothing can be said about the product.
    */
+  const broughtDown = async (why: string): Promise<Ended | undefined> => {
+    // Before the door was open it was not the product's turn yet.
+    if (opened === Infinity) return undefined;
+    const lost = await gone();
+    if (lost === undefined) return undefined;
+    await checkDocker();
+    const problem = await (options.computer ?? computerProblem)(chrome!);
+    if (problem !== null) throw new Unsound(`${why}. The computer is not sound: ${problem}`);
+    return new Ended(
+      'nothing-handed-over',
+      `${lost}, and the computer is sound. ${why}`.slice(0, 400),
+    );
+  };
+  /** A wait for the product that fails is the product's failure, unless the computer gave way. */
   const ofProduct = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
     try {
       return await work();
     } catch (error) {
       if (error instanceof Ended) throw error;
       const why = `${what}: ${error instanceof Error ? error.message : String(error)}`;
-      const page = await Promise.race([
-        seat?.page.evaluate(() => 1).catch(() => 0),
-        new Promise<number>((done) => setTimeout(() => done(0), 15_000).unref()),
-      ]);
+      const down = await broughtDown(why);
+      if (down !== undefined) throw down;
       await checkDocker();
-      if (page !== 1 || host === undefined || !(await isUp(host))) throw new Error(why);
       throw new Ended('nothing-handed-over', why.slice(0, 400));
     }
   };
@@ -389,7 +488,7 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
       }));
     if (host.toolDispatchLog !== undefined && existsSync(host.toolDispatchLog))
       logFrom = statSync(host.toolDispatchLog).size;
-    const chrome = (
+    chrome = (
       (await import(pathToFileURL(join(root, 'scripts', 'twin-parity.mjs')).href)) as {
         chromeExecutable(): string;
       }
@@ -433,18 +532,34 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
       },
       guard,
       options.onPage,
+      options.hungMs,
     );
     await talkTo();
     handedOver = existsSync(handover);
-  } catch (error) {
+  } catch (thrown) {
+    let error: unknown = thrown;
+    if (!(error instanceof Ended || error instanceof Unsound))
+      try {
+        error =
+          (await broughtDown(thrown instanceof Error ? thrown.message : String(thrown))) ?? thrown;
+      } catch (unsound) {
+        error = unsound;
+      }
     detail = error instanceof Error ? error.message : String(error);
     ending = error instanceof Ended ? error.ending : 'harness-fault';
   } finally {
     wallMs = Math.round(Math.max(0, Date.now() - opened));
     // Nothing may go on spending once the trial is over.
     gateway.cancel('trial over');
-    await seat?.page.screenshot({ path: join(folder, 'last-page.png') }).catch(() => undefined);
-    await browser?.close().catch(() => undefined);
+    // A page that hangs gives no picture and may not close by itself.
+    await within(
+      15_000,
+      'a picture of the page',
+      Promise.resolve<unknown>(seat?.page.screenshot({ path: join(folder, 'last-page.png') })),
+    ).catch(() => undefined);
+    await within(15_000, 'closing the browser', browser?.close() ?? Promise.resolve()).catch(
+      () => void browser?.process()?.kill('SIGKILL'),
+    );
     await product?.stopApp().catch(() => undefined);
     await host?.stop().catch(() => undefined);
     await gateway.stop();
@@ -587,7 +702,9 @@ export const runLive = async (task: Task, options: LiveOptions): Promise<TrialRe
           },
         }),
     ...(notes.length === 0 ? {} : { notes }),
-    ...(options.approvedBy === undefined ? {} : { approvedBy: options.approvedBy }),
+    ...(options.verified === undefined
+      ? {}
+      : { approvedBy: options.verified.key, approval: options.verified.approval }),
     artifact,
     judged,
     unsupported: [],

@@ -8,7 +8,7 @@ import { type Limits, runnerVersion } from './record.ts';
 import { type Planned, requireFrozen } from './score.ts';
 import type { Script } from './standin.ts';
 import { evaluatorVersion, fingerprint, publicCorpus } from './tasks.ts';
-import { checkAttempt, checkTotals, holdRun } from './totals.ts';
+import { checkAttempt, ledgerId } from './totals.ts';
 
 export interface Plan {
   readonly schema: 'vppbench.plan.v1';
@@ -40,15 +40,18 @@ export const readPlan = (path: string): { plan: Plan; hash: string; planned: Pla
   });
   return { plan, hash: sha256(stable(plan)), planned };
 };
-/** What the owner approves, worked out from what is here now. */
-export const statementOf = (path: string, productRoot: string): Statement => {
+/**
+ * What the owner approves, worked out from what is here now. Only the ledger may be on another
+ * computer, the one that will run the plan. `bench ledger` gives its name there.
+ */
+export const statementOf = (path: string, productRoot: string, ledger?: string): Statement => {
   const { plan, hash } = readPlan(path);
   const { commit, dirty } = productVersion(productRoot);
   if (dirty) throw new Error('The product is not a clean checkout of one commit.');
   if (stable(plan.total) !== stable(planTotals(plan)))
     throw new Error('the totals of the plan do not add up');
   return {
-    schema: 'vppbench.approval.v1',
+    schema: 'vppbench.approval.v2',
     run: plan.run,
     plan: hash,
     tasks: Object.fromEntries(
@@ -62,7 +65,11 @@ export const statementOf = (path: string, productRoot: string): Statement => {
     product: commit,
     upstream: plan.upstream,
     model: plan.model,
+    limits: plan.limits,
+    trials: plan.trials,
+    repeats: plan.repeats,
     total: plan.total,
+    ledger: ledger ?? ledgerId(plan.run),
   };
 };
 export const planTotals = (plan: Plan): Limits => {
@@ -115,47 +122,28 @@ export const liveTrial = async (
     attempt: options.attempt,
     productRoot: options.productRoot,
   };
-  let release = (): void => undefined;
   let record;
-  try {
-    if (options.standIn !== undefined)
-      record = await runLive(task, {
-        ...base,
-        run: options.run ?? `stand-in-${new Date().toISOString().replace(/[:.]/gu, '-')}`,
-        limits: {
-          ...STAND_IN,
-          ...(options.requests === undefined ? {} : { requests: options.requests }),
-        },
-        model: 'stand-in-model',
-        standIn: options.standIn,
-      });
-    else {
-      if (options.plan === undefined || options.approval === undefined)
-        throw new Error("A live trial needs --plan and the owner's --approval. Nothing was sent.");
-      const { plan } = readPlan(options.plan);
-      const approvedBy = checkApproval(
-        JSON.parse(readFileSync(options.approval, 'utf8')) as Approval,
-        statementOf(options.plan, options.productRoot),
-      );
-      const limits = plan.limits[task.id];
-      if (!plan.tasks.includes(task.id) || limits === undefined)
-        throw new Error(`${task.id} is not in the plan. Nothing was sent.`);
-      if (options.trial > plan.trials)
-        throw new Error(`the plan has ${plan.trials} trials. Nothing was sent.`);
-      say(`Approved with the key ${approvedBy}`);
-      release = holdRun(plan.run);
-      checkTotals(plan, task.id, options.trial, options.attempt);
-      record = await runLive(task, {
-        ...base,
-        run: plan.run,
-        limits,
-        model: plan.model,
-        upstream: plan.upstream,
-        approvedBy,
-      });
-    }
-  } finally {
-    release();
+  if (options.standIn !== undefined)
+    record = await runLive(task, {
+      ...base,
+      run: options.run ?? `stand-in-${new Date().toISOString().replace(/[:.]/gu, '-')}`,
+      limits: {
+        ...STAND_IN,
+        ...(options.requests === undefined ? {} : { requests: options.requests }),
+      },
+      model: 'stand-in-model',
+      standIn: options.standIn,
+    });
+  else {
+    if (options.plan === undefined || options.approval === undefined)
+      throw new Error("A live trial needs --plan and the owner's --approval. Nothing was sent.");
+    const approved = checkApproval(
+      JSON.parse(readFileSync(options.approval, 'utf8')) as Approval,
+      statementOf(options.plan, options.productRoot),
+    );
+    say(`Approved with the key ${approved.key}, until ${approved.statement.expires}`);
+    // The run, its limits, the model and the address come from what was signed.
+    record = await runLive(task, { ...base, approved });
   }
   say(
     `${record.outcome} (${record.failure}) ${task.id}: ended ${record.ending}${record.endingDetail === undefined ? '' : `, ${record.endingDetail}`}`,
@@ -163,5 +151,6 @@ export const liveTrial = async (
   say(
     `${record.use.requests} requests, ${record.use.refused} refused, ${record.use.tokens.counted} tokens, ${Math.round(record.use.wallMs / 1000)} s`,
   );
+  say(record.reading ?? '');
   return record.outcome === 'PASS';
 };
