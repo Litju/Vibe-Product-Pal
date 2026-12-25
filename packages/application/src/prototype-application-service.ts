@@ -505,6 +505,8 @@ export class PrototypeApplicationService {
     private readonly options: {
       readonly now: () => string;
       readonly browser?: RunningAppBrowserPort;
+      /** How long the requirements may be observed, where a request is cut off at some point. */
+      readonly observeWithinMs?: number;
     },
   ) {
     this.running = new RunningAppService(canonical, execution, options.browser);
@@ -940,6 +942,8 @@ export class PrototypeApplicationService {
     if (spec === undefined)
       return { ...base, ok: false, exitCode: 2, output: 'This app was not built from a plan.' };
     const startedAt = this.options.now();
+    const allowed = this.options.observeWithinMs ?? 900_000;
+    const until = Date.now() + allowed;
     const unproven = { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' as const };
     let target: AcceptanceTarget | null;
     try {
@@ -974,12 +978,20 @@ export class PrototypeApplicationService {
     let run;
     let failures: readonly string[] = [];
     let restartFault: string | null = null;
+    let outOfTime = false;
     const notes: string[] = [];
     try {
-      const screens = await this.observeWithBrowser(workspace, spec, target.url);
+      const screens = await this.observeWithBrowser(
+        workspace,
+        spec,
+        target.url,
+        // The requests need the rest. Without them nothing counts.
+        Date.now() + (until - Date.now()) / 2,
+      );
       const seen = new Set(screens.observations.map(({ predicateId }) => predicateId));
       const { complete, observations, ...rest } = await observeRequirements({
         spec,
+        until,
         target: {
           url: target.url,
           restart: async () => {
@@ -992,6 +1004,7 @@ export class PrototypeApplicationService {
           },
         },
       });
+      outOfTime = rest.outOfTime;
       failures = [...screens.failures, ...rest.failures];
       run = {
         complete,
@@ -1034,12 +1047,21 @@ export class PrototypeApplicationService {
     return {
       ...base,
       ok,
-      exitCode: ok ? 0 : onlyInterrupted ? 2 : 1,
+      exitCode: ok
+        ? 0
+        : onlyInterrupted || (outOfTime && failed.length + failures.length === 0)
+          ? 2
+          : 1,
       output: [
         unseen.length === 0
           ? headline
           : `Not fully verified: ${headline} ${unseen.length} could not be observed, and nothing is known about ${unseen.length === 1 ? 'it' : 'them'}.`,
         ...(run.complete ? [] : ['The evaluation ended early, so none of it counts.']),
+        ...(outOfTime
+          ? [
+              `Observing the app took longer than the ${Math.round(allowed / 60_000)} minutes there are here. The app may be sound.`,
+            ]
+          : []),
         ...(interrupted ? ['The sandbox did not start the app again. The app may be sound.'] : []),
         ...failed.map(({ predicateId, detail }) => `FAILED ${predicateId}: ${detail}`),
         ...failures.map((line) => `failed step ${line}`),
@@ -1064,6 +1086,7 @@ export class PrototypeApplicationService {
     workspace: Workspace,
     spec: ImplementationSpecV1,
     url: string,
+    until: number,
   ): Promise<{
     readonly observations: readonly PredicateObservation[];
     readonly failures: readonly string[];
@@ -1094,6 +1117,7 @@ export class PrototypeApplicationService {
         spec,
         url,
         browser,
+        until,
         ...(parsed?.ok === true ? { design: parsed.value } : {}),
         ...(account === undefined ? {} : { account }),
       });

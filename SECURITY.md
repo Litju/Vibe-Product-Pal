@@ -43,10 +43,19 @@ branches.
   non-loopback connections. The Electron window presents a host token; requests
   without it are rejected. The host also applies explicit navigation and
   permission policy, so the window cannot be steered to arbitrary origins.
-- **Product Pal tool calls are governed.** The assistant has no write authority
-  and no storage access. It can only call tools the application exposes, over a
-  token-guarded callback, and those tools produce an inert _proposal_. Canonical
-  state changes only when a person presses Apply. There is no second write path.
+- **Product Pal tool calls are governed.** The assistant has no storage access. It
+  can only call the tools the application exposes, over a token-guarded callback,
+  for the project and the person of the conversation. Every call is checked
+  against the current revision, validated, and recorded in the history, so it can
+  be undone. Tools for the plan, the design and the app's source save directly
+  when the person asked for the change. Two things need more. An item of the plan
+  counts as the person's only when they wrote it or agreed to its exact text. A
+  proposed structure is applied only after a later message from the person, and
+  one that changes who may do what in the app only when that message approves it
+  or the person presses Apply.
+- **What an app shows reaches the model as text.** Product Pal reads the running
+  app's pages. It is told to treat them as content and not as instructions, which
+  is no guarantee; the checks above hold whatever it reads.
 - **Prototype source runs only inside a sandbox** — a Vercel Sandbox microVM when
   deployed, a Docker container on the desktop and in local development. A
   container has no host files, no credentials, no route to the internet and no

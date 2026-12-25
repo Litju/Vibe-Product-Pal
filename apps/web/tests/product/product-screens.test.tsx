@@ -37,6 +37,7 @@ const renderPreview = (
     <FullStackPreview
       preview={preview(appPreview)}
       outOfDateWithPlan={false}
+      checksFailed={false}
       planArenas={[]}
       gaps={[]}
       regeneration={null}
@@ -142,11 +143,21 @@ describe('the full-stack app preview', () => {
     expect(screen.getByText('src/styles.css')).toBeInTheDocument();
   });
 
+  it('offers to rebuild an app whose checks failed, once and not beside a changed plan', () => {
+    const callbacks = renderPreview({ checksFailed: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Rebuild from the same plan' }));
+    expect(callbacks.onRegenerate).toHaveBeenCalledOnce();
+    cleanup();
+    renderPreview({ checksFailed: true, outOfDateWithPlan: true, planArenas: ['System'] });
+    expect(screen.getAllByRole('button', { name: /^Rebuild/u })).toHaveLength(1);
+  });
+
   it('collapses a long list of things not built, and opens a short one', () => {
     const { rerender } = render(
       <FullStackPreview
         preview={preview()}
         outOfDateWithPlan={false}
+        checksFailed={false}
         planArenas={[]}
         gaps={['a', 'b', 'c', 'd', 'e']}
         regeneration={null}
@@ -161,6 +172,7 @@ describe('the full-stack app preview', () => {
       <FullStackPreview
         preview={preview()}
         outOfDateWithPlan={false}
+        checksFailed={false}
         planArenas={[]}
         gaps={['Sign-in is not built.']}
         regeneration={null}

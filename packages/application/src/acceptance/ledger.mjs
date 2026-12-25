@@ -3,8 +3,14 @@
  * is `not-run`, never `failed`: the report then says what was not attempted.
  */
 export class Ledger {
-  constructor() {
+  /** No step begins after `until`, in milliseconds since 1970. It is `not-run` then. */
+  constructor({ until = Infinity } = {}) {
     this.receipts = [];
+    this.until = until;
+  }
+
+  get outOfTime() {
+    return Date.now() > this.until;
   }
 
   statusOf(id) {
@@ -29,6 +35,10 @@ export class Ledger {
         durationMs: 0,
         detail: `prerequisite did not pass: ${blockers.join(', ')}`,
       });
+      return 'not-run';
+    }
+    if (this.outOfTime) {
+      this.skip(id, name, 'the time for this check ran out');
       return 'not-run';
     }
     const started = performance.now();

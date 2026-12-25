@@ -12,8 +12,8 @@ const NEEDS_BROWSER = new Set(['ui-screen', 'ui-navigation', 'ui-form-submit', '
  * generated tests. `complete` is false when the app could not be started again, so an app that
  * dies half-way proves nothing.
  */
-export const observeRequirements = async ({ spec, target }) => {
-  const ledger = new Ledger();
+export const observeRequirements = async ({ spec, target, until }) => {
+  const ledger = new Ledger({ until });
   const tag = randomBytes(3).toString('hex');
   const signedIn = spec.dataModel.access !== undefined;
   // An app with sign-in is used by the administrator of a new organization.
@@ -92,5 +92,10 @@ export const observeRequirements = async ({ spec, target }) => {
   const failures = ledger.receipts
     .filter(({ status }) => status === 'failed')
     .map(({ id, detail }) => `${id}: ${detail}`);
-  return { complete: restarted === 'passed', observations, failures };
+  return {
+    complete: restarted === 'passed' && !ledger.outOfTime,
+    outOfTime: ledger.outOfTime,
+    observations,
+    failures,
+  };
 };

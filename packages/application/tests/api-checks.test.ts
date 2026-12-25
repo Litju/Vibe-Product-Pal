@@ -720,3 +720,20 @@ describe('what the evaluator types into a form', () => {
     );
   });
 });
+
+describe('the time there is', () => {
+  it('ends the observation without a word against the app', async () => {
+    const model = plan(entity('room', [field('name', 'text')]));
+    const { url, server } = await referenceApp(model, {}).listen();
+    servers.push(server);
+    const seen = await observeRequirements({
+      spec: specFor(model),
+      target: { url, restart: async () => url },
+      until: Date.now() - 1,
+    });
+    expect(seen).toMatchObject({ complete: false, outOfTime: true, failures: [] });
+    expect(new Set(seen.observations.map(({ status }) => status))).toEqual(
+      new Set(['not-observed']),
+    );
+  });
+});

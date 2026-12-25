@@ -53,6 +53,8 @@ export interface PendingArchitectureProposal {
   readonly draft: JsonValue;
   readonly prospective: JsonValue;
   readonly proposedAt: string;
+  /** The message it was made for. Nobody has seen it before the next one. */
+  readonly instructionId?: string;
 }
 
 export interface ProjectLibraryEntry {

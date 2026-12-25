@@ -23,7 +23,8 @@ import {
   resetEveBindings,
 } from '../src/server/services';
 import { executeBoundTool } from '../src/server/eve-tools';
-import { applyArchitectureProposal } from '../src/server/system-proposals';
+import type { PendingArchitectureProposal } from '@vibeproductpal/application';
+import { applyArchitectureProposal, approvalMissing } from '../src/server/system-proposals';
 
 const completeBrief = {
   productDirection: 'Product planning workspace',
@@ -37,7 +38,11 @@ const completeBrief = {
 };
 
 /** The browser saves what the person wrote before a turn starts, so their words are on record. */
-const personWrites = async (projectId: string, turnId: string) => {
+const personWrites = async (
+  projectId: string,
+  turnId: string,
+  content = `- ${Object.values(completeBrief).flat().join('\n- ')}`,
+) => {
   const saved = await canonicalProjectService.updateProductPal(
     projectId,
     (current) =>
@@ -46,7 +51,7 @@ const personWrites = async (projectId: string, turnId: string) => {
         projectId,
         arena: 'brainstorm',
         actor: 'user',
-        content: `- ${Object.values(completeBrief).flat().join('\n- ')}`,
+        content,
         status: 'completed',
       }).persistence,
   );
@@ -764,6 +769,22 @@ describe('Eve user-principal authority', () => {
     const rejected = await approve('older-proposal-id');
     expect(await rejected.json()).toMatchObject({ ok: false, code: 'STALE_SYSTEM_PROPOSAL' });
     expect(await openWebProject(projectId)).toEqual(withProposal);
+    // Nobody has seen it yet, so the message it was made for cannot approve it.
+    expect(await (await approve(proposed.id)).json()).toMatchObject({
+      ok: false,
+      code: 'APPROVAL_NEEDED',
+    });
+    expect(await openWebProject(projectId)).toEqual(withProposal);
+    await finishProductPalTurn(projectId, 'system-approval-message', 'completed', 'gate3-local');
+    await personWrites(projectId, 'approval-message', 'Yes, apply it');
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Design',
+      expectedWorkingRevision: withProposal.project.arenas.Design.workingRevision,
+      messageId: 'approval-message',
+      boundAt: '2026-08-12T00:01:00.000Z',
+    });
     const response = await approve(proposed.id);
     const responseBody = await response.json();
     expect({ status: response.status, body: responseBody }).toMatchObject({
@@ -795,5 +816,28 @@ describe('Eve user-principal authority', () => {
         },
       },
     });
+  });
+});
+
+describe('approving who may do what', () => {
+  it('takes a later message that approves it', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    resetWebDevelopmentState();
+    const projectId = 'project-access-approval';
+    await openWebProject(projectId);
+    await personWrites(projectId, 'm1', 'Members and admins, please');
+    await personWrites(projectId, 'm2', 'What colour is it?');
+    await personWrites(projectId, 'm3', 'Yes, apply it');
+    const record = await openWebProject(projectId);
+    const proposal = (draft: object) =>
+      ({ id: 'p', draft, instructionId: 'm1' }) as unknown as PendingArchitectureProposal;
+    const access = { roles: [{ name: 'member' }], entities: [] };
+    const rules = proposal({ components: [], dataModel: { entities: [], access } });
+    const plain = proposal({ components: [] });
+    expect(approvalMissing(record, rules, 'm1')).toContain('has not seen');
+    expect(approvalMissing(record, rules, 'm2')).toContain('who may do what');
+    expect(approvalMissing(record, rules, 'm3')).toBeNull();
+    expect(approvalMissing(record, plain, 'm1')).toContain('has not seen');
+    expect(approvalMissing(record, plain, 'm2')).toBeNull();
   });
 });

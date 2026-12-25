@@ -692,6 +692,21 @@ const manifestFields = (content: string) => {
   };
 };
 
+/** The plan says who stands behind each item. What they typed stays in the project. */
+const withoutConversation = (value: JsonValue): JsonValue =>
+  Array.isArray(value)
+    ? value.map(withoutConversation)
+    : isRecord(value)
+      ? (Object.fromEntries(
+          Object.entries(value)
+            .filter(
+              ([key]) =>
+                !('authority' in value) || (key !== 'quote' && key !== 'instructionReference'),
+            )
+            .map(([key, entry]) => [key, withoutConversation(entry as JsonValue)]),
+        ) as JsonValue)
+      : value;
+
 const acceptedExportPayload = (
   projectId: string,
   arena: ExportSnapshotInput['arena'],
@@ -1505,8 +1520,6 @@ export class SemanticApplicationService {
           'The accepted architecture has no data model, so there is no full-stack app to regenerate.',
         );
       const previous = working.value.implementation;
-      if (previous?.specFingerprint === spec.value.specFingerprint)
-        return candidateFailure('CONFLICT', 'The app already matches the accepted architecture.');
       const next = createFullstackProductArtifact(spec.value, design.value);
       const base =
         previous === undefined
@@ -1534,6 +1547,16 @@ export class SemanticApplicationService {
         base: [...base.files.filter(({ path }) => !untouched.has(path)), ...untouched.values()],
         next: next.source!.files,
       });
+      // The same plan gives other files when a newer version of this product generates them.
+      const contents = (files: readonly { readonly path: string; readonly content: string }[]) =>
+        new Map(files.map(({ path, content }) => [path, content]));
+      const [now, then] = [contents(reconciled.files), contents(current?.files ?? [])];
+      if (
+        previous?.specFingerprint === spec.value.specFingerprint &&
+        now.size === then.size &&
+        [...now].every(([path, content]) => then.get(path) === content)
+      )
+        return candidateFailure('CONFLICT', 'The app already matches the accepted architecture.');
       const source = {
         ...next.source!,
         files: reconciled.files,
@@ -1696,12 +1719,14 @@ export class SemanticApplicationService {
           id: snapshot.id,
           projectId: snapshot.projectId,
           arena: arena.toLowerCase() as ExportSnapshotInput['arena'],
-          payload: acceptedExportPayload(
-            command.projectId,
-            arena.toLowerCase() as ExportSnapshotInput['arena'],
-            snapshot.id,
-            snapshot.payload,
-            brainstorm.id,
+          payload: withoutConversation(
+            acceptedExportPayload(
+              command.projectId,
+              arena.toLowerCase() as ExportSnapshotInput['arena'],
+              snapshot.id,
+              snapshot.payload,
+              brainstorm.id,
+            ),
           ),
           sourceRevision: snapshot.sourceWorkingRevision,
         });

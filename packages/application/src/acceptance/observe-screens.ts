@@ -221,8 +221,18 @@ export const observeScreens = async (input: {
   };
   /** How long a form that was sent may take to save. */
   readonly saveWithinMs?: number;
+  /** No visit begins after this moment, in milliseconds since 1970. */
+  readonly until?: number;
 }): Promise<readonly PredicateObservation[]> => {
-  const { spec, url, browser, design, account, saveWithinMs = SAVE_WITHIN_MS } = input;
+  const {
+    spec,
+    url,
+    browser,
+    design,
+    account,
+    saveWithinMs = SAVE_WITHIN_MS,
+    until = Infinity,
+  } = input;
   const named = (kind: AcceptancePredicate['kind']) =>
     spec.predicates.flatMap((predicate) =>
       predicate.kind === kind ? (screenOf(predicate) ?? []) : [],
@@ -252,6 +262,7 @@ export const observeScreens = async (input: {
           { action: 'click', target: { role: 'button', name: 'Sign in' } },
         ];
   const visit = async (path: string, then: Steps = []) => {
+    if (Date.now() > until) throw new Error('The time for this check ran out.');
     const report = await browser.visit({
       origin: url,
       path: account === undefined ? path : '/',

@@ -305,6 +305,23 @@ export const isYes = (text: string, ask: Ask = 'keep'): boolean => {
   return rest !== doing && rest.replace(WITH_YES, ' ').trim() === '';
 };
 
+const APPROVES =
+  words(`yes yeah yep ok okay apply approve approved approves accept accepted save lock
+  confirm confirmed agree agreed happy right good great perfect go
+  si vale aplica aplicalo aprueba apruebo acepto guarda guardalo confirmo adelante perfecto bien`);
+const HOLDS_BACK =
+  words(`no not never but except without unless instead change wait until if only first
+  before maybe later nor none pero sin salvo excepto cambia espera antes todavia aun solo`);
+/** Whether a message approves something that was shown, and asks for nothing else about it. */
+export const approves = (text: string): boolean => {
+  const spoken = tokensOf(text);
+  return (
+    !/\?/u.test(text) &&
+    spoken.some((word) => APPROVES.has(word)) &&
+    !spoken.some((word) => HOLDS_BACK.has(word))
+  );
+};
+
 const DROP = '(?:drop|remove|delete|skip|cut|forget|quita|elimina|olvida)';
 const BE = '(?:is|are|can be|son|es)';
 /** The few whole sentences that take something away, with the item in full between them. */

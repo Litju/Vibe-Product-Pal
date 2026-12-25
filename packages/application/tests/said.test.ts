@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askedIn, asksFor, isYes, questionFor, says, type Ask } from '../src/said';
+import { approves, askedIn, asksFor, isYes, questionFor, says, type Ask } from '../src/said';
 
 /** Cases of four independent reviews, and others of the same kinds. */
 describe('what somebody said', () => {
@@ -271,5 +271,28 @@ describe('asking for less', () => {
     ['The email reminders are only nice to have', 'lower'],
   ] as const)('"%s" does', (message, how) => {
     expect(asksFor(message, 'Email reminders', how)).toBe(true);
+  });
+});
+
+describe('approving what was shown', () => {
+  it.each([
+    'Yes, apply it',
+    'That looks right. Save the structure and move on to the design.',
+    'Yes, I am happy with that proposal. Please apply it.',
+    'Lock it in',
+    'Sí, aplícalo',
+  ])('is "%s"', (text) => {
+    expect(approves(text)).toBe(true);
+  });
+  it.each([
+    'What about the roles?',
+    'Yes, but members may not delete',
+    'Do not apply it',
+    'Apply it only when members can not delete',
+    'Change the name first, then apply it',
+    'Sí, pero sin borrar',
+    'Tell me more',
+  ])('is not "%s"', (text) => {
+    expect(approves(text)).toBe(false);
   });
 });

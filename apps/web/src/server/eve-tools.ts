@@ -15,7 +15,11 @@ import {
 import { isArena, isRecord, requiredNumber, requiredString, serviceFailure } from './api-helpers';
 import { checkpointArena, reopenArenaForEditing } from './arena-transitions';
 import { productProjectionForAgent } from './product-projection';
-import { applyArchitectureProposal, saveArchitectureProposal } from './system-proposals';
+import {
+  approvalMissing,
+  applyArchitectureProposal,
+  saveArchitectureProposal,
+} from './system-proposals';
 import {
   activeProductPalTurnForSession,
   eveBindingFor,
@@ -455,6 +459,7 @@ const runTool = async (
       draft: input as JsonValue,
       prospective,
       proposedAt: new Date().toISOString(),
+      instructionId: context.authority.sourceUserInstructionId,
     };
     const saved = await saveArchitectureProposal(binding.projectId, proposal);
     if (!saved.ok) return failed({ success: false, error: saved.error });
@@ -481,6 +486,9 @@ const runTool = async (
           message: 'The specified System proposal is no longer pending for this account.',
         },
       });
+    const refusal = approvalMissing(record, proposal, context.authority.sourceUserInstructionId);
+    if (refusal !== null)
+      return failed({ success: false, error: { code: 'APPROVAL_NEEDED', message: refusal } });
     const result = await applyMutation(
       applyArchitectureProposal(record, proposal, context.authority),
       'System',

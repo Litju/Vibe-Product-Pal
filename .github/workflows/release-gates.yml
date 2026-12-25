@@ -25,6 +25,10 @@ on:
         type: boolean
         default: true
 
+# What runs here installs packages and runs built code, so its token can only read.
+permissions:
+  contents: read
+
 concurrency:
   group: release-gates-${{ github.ref }}
   cancel-in-progress: true
@@ -273,7 +277,6 @@ jobs:
 
   real-provider:
     name: real provider journey
-    needs: packaged-desktop
     if: inputs.real_provider
     runs-on: windows-latest
     timeout-minutes: 60

@@ -11,6 +11,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# What runs here installs packages and runs built code, so its token can only read.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

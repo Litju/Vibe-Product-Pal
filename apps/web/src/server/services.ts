@@ -47,6 +47,9 @@ const remoteCredentials = (requestOidcToken?: string): VercelSandboxCredentials 
     : null;
 };
 
+/** A hosted request ends after 300 seconds, and the other checks come first. */
+const observing = process.env.VERCEL === '1' ? { observeWithinMs: 170_000 } : {};
+
 /** The hosted sandbox service, for this request. Null where it cannot be reached. */
 const remoteSandboxes = (requestOidcToken?: string): RemoteSandboxFactory | null => {
   const credentials = remoteCredentials(requestOidcToken);
@@ -137,7 +140,7 @@ const prototypeService = (): PrototypeApplicationService =>
   (defaultPrototypeService ??= new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(),
-    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes()) },
+    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes()), ...observing },
   ));
 
 // Vercel Functions receive the short-lived OIDC token on each request rather
@@ -155,7 +158,7 @@ export const prototypeApplicationServiceForRequest = (
   const service = new PrototypeApplicationService(
     canonicalProjectService,
     makeExecutionPort(token),
-    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes(token)) },
+    { now: fixedNow, browser: serverPlatform().appBrowser(remoteSandboxes(token)), ...observing },
   );
   requestPrototypeServices.set(token, service);
   if (requestPrototypeServices.size > 4) {

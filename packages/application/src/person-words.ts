@@ -1,5 +1,15 @@
 import type { ProductPalPersistenceV1 } from '@vibeproductpal/contracts';
-import { askedIn, asksFor, isYes, sameText, says, shows, type Ask, type Weakening } from './said';
+import {
+  approves,
+  askedIn,
+  asksFor,
+  isYes,
+  sameText,
+  says,
+  shows,
+  type Ask,
+  type Weakening,
+} from './said';
 
 /**
  * Checks what Product Pal says the person said against what the person really wrote.
@@ -61,6 +71,10 @@ export const personWordsFrom = (
     ...(answered?.actor === 'product-pal' ? { answered: answered.content } : {}),
   };
 };
+
+/** Whether the message being answered now approves what was shown. */
+export const approvesNow = ({ current }: PersonWords): boolean =>
+  current !== undefined && approves(current.text);
 
 export interface FoundQuote {
   readonly quote: string;

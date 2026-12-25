@@ -321,7 +321,15 @@ describe('a full-stack product built from its accepted upstream', () => {
   });
 
   it('takes the versioned requirements and their checks into the app and the export', async () => {
-    const stamp: DiscoveryStamp = { authority: 'user', why: '', at: now, revision: 1 };
+    const SAID = 'we meet every monday at the old school';
+    const stamp: DiscoveryStamp = {
+      authority: 'user',
+      why: '',
+      at: now,
+      revision: 1,
+      quote: SAID,
+      instructionReference: 'message-1',
+    };
     const { discovery } = must(
       applyDiscoveryChanges(
         undefined,
@@ -371,7 +379,60 @@ describe('a full-stack product built from its accepted upstream', () => {
     });
     if (!exported.success) throw new Error(JSON.stringify(exported));
     const plan = exported.data!.files.find(({ path }) => path === '.vpp/brainstorm.json');
-    expect(JSON.parse(plan!.content).discovery).toEqual(discovery);
+    const written = JSON.parse(plan!.content).discovery as ProductDiscovery;
+    expect(written.items.map(({ id, content }) => [id, content])).toEqual(
+      discovery.items.map(({ id, content }) => [id, content]),
+    );
+    // Who stands behind an item goes along. What they typed in the conversation does not.
+    expect(JSON.stringify(discovery)).toContain(SAID);
+    expect(plan!.content).not.toContain(SAID);
+    expect(plan!.content).not.toContain('instructionReference');
+  });
+
+  it('rebuilds what an earlier version generated from the same plan, and keeps hand edits', async () => {
+    const { repository, semantic, put } = await setup();
+    const change = (edit: (path: string, content: string) => object) => {
+      const artifact = product(repository);
+      const files = artifact.source!.files.map((file) => ({
+        ...file,
+        ...edit(file.path, file.content),
+      }));
+      const { project } = repository.record!;
+      const area = project.arenas.Product;
+      put({
+        ...project,
+        arenas: {
+          ...project.arenas,
+          Product: {
+            ...area,
+            workingState: {
+              ...area.workingState!,
+              payload: {
+                ...artifact,
+                source: { ...artifact.source!, files },
+              } as unknown as JsonValue,
+            },
+          },
+        },
+      });
+    };
+    expect(await regenerate(repository, semantic, 'same')).toMatchObject({
+      success: false,
+      error: { code: 'CONFLICT' },
+    });
+    const { source } = product(repository);
+    const errors = source!.files.find(({ path }) => path === 'server/errors.ts')!.content;
+    change((path, content) =>
+      path === 'server/errors.ts'
+        ? { content: '// written by an earlier version\n' }
+        : path === 'src/styles.css'
+          ? { content: `${content}\n/* mine */\n`, origin: 'manual' }
+          : {},
+    );
+    expect(await regenerate(repository, semantic, 'older')).toMatchObject({ success: true });
+    const rebuilt = new Map(product(repository).source!.files.map((file) => [file.path, file]));
+    expect(rebuilt.get('server/errors.ts')!.content).toBe(errors);
+    expect(rebuilt.get('src/styles.css')!.content).toContain('/* mine */');
   });
 
   it('follows a changed architecture without overwriting hand edits', async () => {
