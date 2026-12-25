@@ -625,6 +625,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
   ): Promise<string> {
     const { machine } = state;
     const askedAt = input.askedAt ?? Date.now();
+    // What an earlier start or stop cost has been told by now, or is no news any more.
+    this.discarded.delete(state.handle.projectId);
     const before = (await machine.tags())[STOP_TAG];
     // Another server instance may have been asked to stop the app. Its mark is kept by the
     // service, so the app cannot remove it, and it is looked at before and after the launch.
@@ -660,7 +662,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         await stillWanted();
       }
       const port = plan.kind === 'fullstack' ? FULLSTACK_PREVIEW_PORT : STATIC_PREVIEW_PORT;
-      const address = new URL(await this.publish(state, port));
+      const address = new URL(await this.publish(state, port, stillWanted));
       const record: AppRecord = {
         runId: randomUUID(),
         startedAt: Date.now(),
@@ -717,15 +719,23 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       return address.origin;
     } catch (caught) {
       const reason = signal.aborted ? new StartStopped() : caught;
+      let ended: unknown = caught;
       if (caught instanceof RemoteSandboxGoneError) this.forget(state);
       else
         await this.end(state, { everything: true }).catch((failed: unknown) => {
+          ended = failed;
           if (failed instanceof RemoteSandboxGoneError) return;
           throw new Error(
             `The app did not start, and the remote sandbox could not be cleaned up. ${failed instanceof Error ? failed.message : ''}`,
             { cause: reason },
           );
         });
+      // Whoever asked for this start learns that its cleanup cost more than the app.
+      if (ended !== reason && ended instanceof Error && ended.message === ENDED_WITH_CHANGES)
+        throw new Error(
+          `${reason instanceof Error ? reason.message : 'The app did not start.'} ${ENDED_WITH_CHANGES}`,
+          { cause: reason },
+        );
       throw reason;
     }
   }
@@ -771,7 +781,11 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
   }
 
   /** Gives a port its public address, and answers with it. */
-  private async publish(state: RemoteState, port: number): Promise<string> {
+  private async publish(
+    state: RemoteState,
+    port: number,
+    stillWanted: () => Promise<void> = async () => undefined,
+  ): Promise<string> {
     const { machine } = state;
     let routes = await machine.routes();
     if (!routes.has(port))
@@ -780,6 +794,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         routes = await machine.routes();
       } catch (caught) {
         if (caught instanceof RemoteSandboxGoneError) throw caught;
+        // A stop on another server instance takes them away too, and that is no failure.
+        await stillWanted();
         // A new sandbox has its addresses from the beginning.
         await this.endSandbox(machine);
         throw new RemoteSandboxGoneError(ENDED_WITH_CHANGES);
@@ -795,7 +811,11 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     if (await machine.alive())
       throw new Error('The app in the remote sandbox did not stop. Try again.');
     const state = this.byHandle.get(machine.id);
-    if (state !== undefined) this.forget(state);
+    if (state !== undefined) {
+      if (this.fingerprintOf(state) !== state.handle.workspaceFingerprint)
+        this.discarded.add(state.handle.projectId);
+      this.forget(state);
+    }
     return 'sandbox';
   }
 
@@ -946,8 +966,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (ended !== 'none') stopped += 1;
       if (ended === 'sandbox') {
         // What another instance prepared in its sandbox is not known here, so it may be lost.
-        if (state === undefined || this.fingerprintOf(state) !== state.handle.workspaceFingerprint)
-          this.discarded.add(projectId);
+        if (state === undefined) this.discarded.add(projectId);
         return;
       }
       if (state !== undefined) {
@@ -991,6 +1010,22 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         [PURPOSE_TAG]: until === 0 ? 'prototype' : `${CHECKING}${until}`,
       });
     };
+    const since = Date.now();
+    const before = (await state.machine.tags())[STOP_TAG];
+    /**
+     * Changing one address writes the whole list, which can bring back what a stop on another
+     * server instance took away in between. Its mark tells, and then only `kept` may stay.
+     */
+    const respectStop = async (kept: readonly number[]): Promise<void> => {
+      const mark = (await state.machine.tags())[STOP_TAG];
+      if (mark === undefined || (mark === before && Number(mark) < since)) return;
+      try {
+        await state.machine.setPorts(kept);
+      } catch (caught) {
+        if (!(caught instanceof RemoteSandboxGoneError)) await this.endSandbox(state.machine);
+        throw new RemoteSandboxGoneError(ENDED_WITH_CHANGES);
+      }
+    };
     let started: RemoteCommandResult | null = null;
     const stop = async (): Promise<void> => {
       await started?.kill?.();
@@ -1007,6 +1042,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       this.state(input.sandbox);
       await check(Date.now() + CHECK_LIMIT);
       const address = await this.publish(state, ACCEPTANCE_PORT);
+      await respectStop([ACCEPTANCE_PORT]);
       const running = await state.machine.run({
         cmd: 'node',
         args: ['server/index.ts'],
@@ -1040,6 +1076,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       );
       // Not worth a person's running app when it fails: Stop takes every address away.
       await state.machine.setPorts(others).catch(() => undefined);
+      await respectStop([]);
       await state.machine.remove(ACCEPTANCE_DATA);
     };
     state.ran = true;

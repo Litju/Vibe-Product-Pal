@@ -85,6 +85,12 @@ export interface VercelSandboxCredentials {
   readonly projectId: string;
 }
 
+/** The service may need a moment to show a change it accepted: about four seconds in all. */
+const READ_BACKS = 9;
+const READ_BACK_PAUSE_MS = 500;
+type Pause = (ms: number) => Promise<void>;
+const realPause: Pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 type Sdk = typeof import('@vercel/sandbox');
 type SdkSandbox = Awaited<ReturnType<Sdk['Sandbox']['get']>>;
 
@@ -104,6 +110,7 @@ const machineOf = (
   sdk: Sdk,
   sandbox: SdkSandbox,
   credentials: VercelSandboxCredentials | undefined,
+  pause: Pause,
 ): RemoteSandboxMachine => {
   // The methods of the sandbox start it again when it has ended. Those of its session do not.
   const session = sandbox.currentSession();
@@ -213,9 +220,13 @@ const machineOf = (
     routes,
     setPorts: async (ports) => {
       await guarded(sandbox.update({ ports: [...ports] }));
-      const known = await routes();
-      if (known.size !== ports.length || ports.some((port) => !known.has(port)))
-        throw new Error('The public addresses of the remote sandbox did not change.');
+      for (let look = 1; ; look += 1) {
+        const known = await routes();
+        if (known.size === ports.length && ports.every((port) => known.has(port))) return;
+        if (look === READ_BACKS)
+          throw new Error('The public addresses of the remote sandbox did not change.');
+        await pause(READ_BACK_PAUSE_MS);
+      }
     },
     stop: async () => {
       await guarded(session.stop()).catch((caught: unknown) => {
@@ -229,6 +240,7 @@ const machineOf = (
 
 export const createVercelSandboxFactory = (
   credentials?: VercelSandboxCredentials,
+  pause: Pause = realPause,
 ): RemoteSandboxFactory => ({
   create: async (input) => {
     const sdk = await import('@vercel/sandbox');
@@ -251,7 +263,7 @@ export const createVercelSandboxFactory = (
         ? { ...common, image: 'vercel/sandbox/node:24' }
         : { ...common, source: { type: 'snapshot', snapshotId: input.snapshotId } },
     );
-    return machineOf(sdk, sandbox, credentials);
+    return machineOf(sdk, sandbox, credentials, pause);
   },
   running: async (namePrefix) => {
     const sdk = await import('@vercel/sandbox');
@@ -269,7 +281,7 @@ export const createVercelSandboxFactory = (
       try {
         const sandbox = await sdk.Sandbox.get({ ...(credentials ?? {}), name, resume: false });
         if (sandbox.status === 'running' || sandbox.status === 'pending')
-          machines.push(machineOf(sdk, sandbox, credentials));
+          machines.push(machineOf(sdk, sandbox, credentials, pause));
       } catch (caught) {
         if (!isGone(sdk, caught)) throw caught;
       }

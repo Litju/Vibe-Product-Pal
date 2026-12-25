@@ -40,6 +40,30 @@ Set `VPP_PUBLIC_REGISTRATION=true` to enable public Google registration. Legacy 
 4. Record the currently promoted deployment as the rollback target. Use `vercel promote <verified-deployment>` and check that the public URL serves the accepted build. Repeat sign-in, project readback, and a real Product Pal interaction on the public domain.
 5. Monitor Vercel runtime errors and request status, Neon compute and database errors, and the inference provider's usage dashboard. If you roll back with `vercel rollback <previous-deployment>`, verify the public URL again. A deployment rollback leaves applied database migrations in place. It also leaves projects as the newer version saved them: 1.1.0 cannot read a Structure that has access rules or a kind of rule that came with 1.2.0.
 
+### Checks the hosted sandbox still needs
+
+None of these has been done. Checks 1 to 9 come before the hosted version is called qualified, and check 10 only before the viewer is switched on. **They open real sandboxes, use metered time and need the owner, who approves and starts them.** Use a benign project, write down how long each step took, and remove every sandbox afterwards.
+
+1. **Addresses go.** Call `update({ ports: [] })` on a running sandbox. It is accepted, and `get({ resume: false })` shows no routes. Note how long that takes: the product waits about 4 seconds.
+2. **They are dead at once.** Fetch the public URL right after check 1, and keep a connection opened before it. Neither gets another answer from the app.
+3. **They come back.** Add port 3000 again and start an app with sign-in. It loads at the address the service names, and signing in works in the preview frame.
+4. **Only what was asked for.** Read the routes back after each change. They list exactly the ports in the call.
+5. **Tags are shared.** Set a tag on a running sandbox and on one that is still pending, and read it at once from another process. A change of ports leaves the tags as they were.
+6. **A new sandbox is seen.** Call `Sandbox.list` in a loop while one is being created. Note when it first appears, and with which status.
+7. **An ended one stays ended.** Let a sandbox time out. Commands, `get` and `update` answer 404, 410 or `sandbox_stopping`, and no call starts it again.
+8. **A full round.** On a preview deployment, with the tokens of its requests: start an app, stop it from a second instance, start it again, run the checks, delete the project. No sandbox of it is left.
+9. **A stubborn process.** Hold port 3000 with a process started through `sudo`, if the image allows that. Stop then ends the app or the whole sandbox, and the public URL is dead.
+10. **The viewer.** Build its image, then make one visit to a running app. From inside the viewer, no other host can be reached.
+
+### Checks with Docker Desktop on Windows
+
+These need the owner's computer and Docker 28 or newer.
+
+1. Install the packaged app. Set the computer up in Preview, start an app, stop it, start it again and quit the program.
+2. Start an app and end the program in the Task Manager. Open it again and wait a minute.
+
+After each, `docker ps -a`, `docker network ls` and `docker volume ls`, each with `--filter label=com.vibeproductpal.owner`, list nothing.
+
 ## Windows x64
 
 Run `pnpm install --frozen-lockfile` and `pnpm package` from a clean checkout on Windows with Node.js 24 and pnpm 9.15.4. The packaging script stages the application and Product Pal alongside Electron. Package the entire `apps/desktop/out/VibeProductPal-win32-x64/` directory as a ZIP and verify the extracted copy on a disposable Windows profile. Include the license and third-party notices with the distribution.
