@@ -86,6 +86,24 @@ describe('the Vercel Sandbox factory', () => {
     expect(made.runCommand).not.toHaveBeenCalled();
   });
 
+  it('says that addresses are gone only when the service says so', async () => {
+    const made = sandbox('one');
+    const machine = await create(made);
+    const routed = (...ports: readonly number[]) => ({
+      ...sandbox('one'),
+      routes: ports.map((port) => ({ port })),
+      domain: (port: number) => `https://p${port}.vercel.run`,
+    });
+    sdk.Sandbox.get.mockResolvedValue(routed());
+    await machine.setPorts([]);
+    expect(made.update).toHaveBeenCalledWith({ ports: [] });
+    expect((await machine.routes()).size).toBe(0);
+    sdk.Sandbox.get.mockResolvedValue(routed(3000));
+    expect([...(await machine.routes())]).toEqual([[3000, 'https://p3000.vercel.run']]);
+    await expect(machine.setPorts([])).rejects.toThrow(/did not change/u);
+    await expect(machine.setPorts([4173])).rejects.toThrow(/did not change/u);
+  });
+
   it('reads no more of a file than it is allowed to', async () => {
     const made = sandbox('one');
     let sent = 0;

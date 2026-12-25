@@ -185,12 +185,19 @@ them and then asks the sandbox whether that run answers. It never resumes or ope
   start looks for that mark before and after the launch, so it cannot finish behind a stop. The
   time of the stop is also kept with the project (`appStoppedAt`, beside its check results and
   without a new revision), which covers a start whose sandbox does not exist yet.
-- **An app cannot hide from a stop.** One that hides its processes still has an open port. When
-  that port does not close, the whole sandbox ends, prepared changes included.
+- **An app cannot hide from a stop.** The public addresses of the sandbox are taken away first, by
+  the service and from outside. A process that hides and takes the port over later serves nobody.
+  The next start asks for an address again. It can be a new one: an open tab then stops working,
+  and people sign in to the app again. Its data stays.
+- **What a stop can cost:** when the addresses cannot be taken away, or a port does not close, the
+  whole sandbox ends. A prepared change that nobody approved yet goes with it, and the person is
+  told. The saved source is untouched.
 - **An answer can be `unknown`.** The page then keeps the address it has and still offers Stop.
 - **What is left:** the servers compare their own clocks, so a start pressed within that
   difference after a stop can be refused, and has to be pressed again. While Run checks observes
-  its own copy of an app, a process that takes that copy's port is not told apart from it.
+  its own copy of an app, a process that takes that copy's port is not told apart from it, and
+  that port keeps its address. This ends with the check, or by itself after five and a half
+  minutes. That the service takes addresses away at once is not proven yet.
 
 Everything above the port boundary — every arena, every command, every pixel —
 is identical.

@@ -14,7 +14,13 @@ import {
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
 } from '../src';
-import { holdOwnerLock, ownerHost, ownerHostIsGone } from '../src/owner-lock';
+import {
+  holdOwnerLock,
+  isLocalDocker,
+  machineLabel,
+  ownerHost,
+  ownerHostIsGone,
+} from '../src/owner-lock';
 import { readinessProbeScript, waitForHttpReady } from '../src/preview-profile';
 
 /**
@@ -426,7 +432,7 @@ describe('orphan reaping', () => {
 
   it('counts every other host as alive, except this machine before it was started again', () => {
     const here = 'linux.m1.b2.n1';
-    const verdict = (owner: string, docker = '') => ownerHostIsGone(owner, here, docker);
+    const verdict = (owner: string, local = true) => ownerHostIsGone(owner, here, local);
     expect(verdict(here)).toBeNull();
     expect(verdict('linux.m1.b2.n2')).toBe(false);
     expect(verdict('linux.m2.b1.n1')).toBe(false);
@@ -434,9 +440,41 @@ describe('orphan reaping', () => {
     expect(verdict('linux')).toBe(false);
     expect(verdict('linux.m1.b1.n1')).toBe(true);
     // Machines made from one image share an id, and may share a Docker that is not theirs.
-    expect(verdict('linux.m1.b1.n1', 'tcp://build:2375')).toBe(false);
-    expect(ownerHostIsGone('linux.none.b1.n1', 'linux.none.b2.n1', '')).toBe(false);
+    expect(verdict('linux.m1.b1.n1', false)).toBe(false);
+    expect(ownerHostIsGone('linux.none.b1.n1', 'linux.none.b2.n1', true)).toBe(false);
   });
+
+  it('names a machine by its id, and by a name that can change only without one', () => {
+    expect(machineLabel('an-id', 'mac.home')).toBe(machineLabel('an-id', 'mac.office'));
+    expect(machineLabel('', 'one')).not.toBe(machineLabel('', 'two'));
+    expect(machineLabel('one', '')).not.toBe(machineLabel('', 'one'));
+  });
+
+  it.each([
+    ['unix:///var/run/docker.sock\n', 1],
+    ['ssh://build.example\n', 0],
+    ['tcp://127.0.0.1:2375\n', 0],
+    ['', 0],
+  ])(
+    'asks Docker where it is before it calls an earlier start gone: %j',
+    async (endpoint, reaped) => {
+      const [system, machine, , network] = (await ownerHost()).split('.');
+      const earlier = [system, machine, 'earlier', network].join('.');
+      const runtime = new FakeRuntime((args) => {
+        if (args[0] === 'context') return { stdout: endpoint, exitCode: endpoint === '' ? 1 : 0 };
+        return args[0] === 'ps'
+          ? {
+              stdout: `old|com.vibeproductpal.instance=earlier,com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerhost=${earlier}`,
+            }
+          : undefined;
+      });
+      expect(isLocalDocker(endpoint)).toBe(reaped === 1);
+      // A machine without an id proves nothing, wherever its Docker is.
+      expect(await new ContainerExecutionSandboxPort(runtime).reapAbandonedResources()).toBe(
+        machine === 'none' ? 0 : reaped,
+      );
+    },
+  );
 
   it('labels what it creates with the lock it holds', async () => {
     const runtime = new FakeRuntime(engineAnswers);

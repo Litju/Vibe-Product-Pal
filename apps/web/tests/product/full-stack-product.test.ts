@@ -395,6 +395,14 @@ describe('running app preview', () => {
     await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('running'));
   });
 
+  it('shows what a stop cost besides the app', async () => {
+    const { session, queryResult } = await runningApp();
+    queryResult.mockResolvedValueOnce(ok({ status: 'stopped', stopped: 1, note: 'It is gone.' }));
+    session.startAppPreview('stop');
+    await vi.waitFor(() => expect(session.getSnapshot().appPreview.status).toBe('idle'));
+    expect(session.getSnapshot().appPreview.error).toBe('It is gone.');
+  });
+
   it('refuses to stop an app that is not running', () => {
     const { session } = setup();
     expect(session.startAppPreview('stop').ok).toBe(false);

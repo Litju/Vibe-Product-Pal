@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { workspaceFingerprintFor, type CanonicalSourceFile } from '@vibeproductpal/application';
@@ -40,6 +40,12 @@ class FakeMachine implements RemoteSandboxMachine {
   public expiresAt = Date.now() + 45 * 60_000;
   /** The process that serves an app, as `/proc` would show it. */
   public process: { readonly run: string | undefined; answers: boolean } | null = null;
+  /** A process that hides, and serves on the port as soon as the app is gone. */
+  public squatter = false;
+  /** What somebody on the internet gets from a port. */
+  public served(port: number) {
+    return this.open.includes(port) && (this.process !== null || this.squatter);
+  }
   /** A process that no signal ends. */
   public stuck = false;
   /** Nothing answers on the evaluator's port any more. */
@@ -49,8 +55,10 @@ class FakeMachine implements RemoteSandboxMachine {
     () => undefined;
   public constructor(
     public readonly id: string,
-    private readonly ports: readonly number[] = [],
-  ) {}
+    ports: readonly number[] = [],
+  ) {
+    this.open = ports;
+  }
   public async alive() {
     return !this.stopped;
   }
@@ -75,7 +83,7 @@ class FakeMachine implements RemoteSandboxMachine {
       this.process = null;
       return 0;
     }
-    if (this.process === null) return 3;
+    if (this.process === null) return this.squatter ? 4 : 3;
     return this.process.answers && source.includes(`VPP_APP_RUN=${this.process.run}`) ? 0 : 4;
   }
   public async writeFiles(entries: readonly { readonly path: string; readonly content: string }[]) {
@@ -144,10 +152,18 @@ class FakeMachine implements RemoteSandboxMachine {
   public async updateNetworkPolicy(policy: unknown) {
     this.policies.push(policy);
   }
-  public domain(port: number) {
-    // The real service has a route only for a port that was declared at creation.
-    if (!this.ports.includes(port)) throw new Error(`No route for port ${port}`);
-    return `https://sandbox.example.test:${port}`;
+  /** The service has a route for what is declared, and for nothing else. */
+  public open: readonly number[] = [];
+  /** The service takes no new list of ports. */
+  public portsFixed = false;
+  public async routes() {
+    this.assertRunning();
+    return new Map(this.open.map((port) => [port, `https://sandbox.example.test:${port}`]));
+  }
+  public async setPorts(ports: readonly number[]) {
+    this.assertRunning();
+    if (this.portsFixed) throw new Error('not changed');
+    this.open = ports;
   }
   public async stop() {
     this.stopped = true;
@@ -548,6 +564,103 @@ describe('the app of a project on several server instances', () => {
     expect(machine.stopped).toBe(true);
     expect(await here.runningApps('project-stop')).toEqual([]);
     expect((await here.ensurePrototypeSession(identity)).id).not.toBe(sandbox.id);
+  });
+
+  it('serves nobody after a stop, though a hidden process takes the port over', async () => {
+    const { here, there, start, machine } = await setup();
+    await start();
+    machine.squatter = true;
+    expect(machine.served(4173)).toBe(true);
+    expect(await there.stopApps('project-stop')).toBe(1);
+    expect([3000, 3001, 4173].filter((port) => machine.served(port))).toEqual([]);
+    expect(machine.stopped).toBe(false);
+    expect(await there.discardedChanges('project-stop')).toBe(false);
+    expect(await here.runningApps('project-stop')).toEqual([]);
+    // The next start asks the service, because another instance took the address away.
+    machine.squatter = false;
+    await start({ askedAt: Date.now() + 1_000 });
+    expect(machine.open).toEqual([4173]);
+    expect(await there.runningApps('project-stop')).toHaveLength(1);
+  });
+
+  it('ends the sandbox when its addresses cannot be taken away, and says what went with it', async () => {
+    const { factory, here, there, sandbox, start, machine } = await setup();
+    await start();
+    machine.portsFixed = true;
+    expect(await here.stopApps('project-stop')).toBe(1);
+    expect(machine.stopped).toBe(true);
+    // Nothing had been prepared in it.
+    expect(await here.discardedChanges('project-stop')).toBe(false);
+
+    const next = await here.ensurePrototypeSession(identity);
+    const second = factory.machines[1]!;
+    await here.syncCanonicalWorkspace({ sandbox: next, ...identity, ...revision, files: source });
+    await here.preview({ sandbox: next, ...revision, action: 'start' });
+    await here.editWorkingTree({
+      sandbox: next,
+      ...revision,
+      edits: [{ path: 'src/New.tsx', expectedSha256: null, content: 'export {};' }],
+    });
+    second.portsFixed = true;
+    await here.stopApps('project-stop');
+    expect(await here.discardedChanges('project-stop')).toBe(true);
+    expect(await here.discardedChanges('project-stop')).toBe(false);
+    expect(await there.discardedChanges('project-stop')).toBe(false);
+    expect(sandbox.id).not.toBe(next.id);
+  });
+
+  it('opens a sandbox with new addresses when an old one gets none back', async () => {
+    const { here, there, start, machine } = await setup();
+    await start();
+    await there.stopApps('project-stop');
+    machine.portsFixed = true;
+    await expect(start({ askedAt: Date.now() + 1_000 })).rejects.toThrow(
+      /whole sandbox was ended/u,
+    );
+    expect(machine.stopped).toBe(true);
+    expect((await here.ensurePrototypeSession(identity)).id).not.toBe(machine.id);
+  });
+
+  it('does not spare the evaluator’s port for ever when a check never finishes', async () => {
+    const { here, there, sandbox, start, machine } = await setup();
+    await start();
+    await here.openAcceptance({ sandbox, ...revision });
+    const [name, until] = machine.labels.purpose!.split('.');
+    expect(name).toBe('prototype-checking');
+    expect(Number(until) - Date.now()).toBeGreaterThan(300_000);
+    expect(Number(until) - Date.now()).toBeLessThan(360_000);
+    await there.stopApps('project-stop');
+    expect(machine.open).toEqual([3001]);
+    // Its server died, and the time passed.
+    machine.labels = { ...machine.labels, purpose: `prototype-checking.${Date.now() - 1}` };
+    machine.squatter = true;
+    await there.stopApps('project-stop');
+    expect(machine.open).toEqual([]);
+  });
+
+  it('ends the sandbox when the evaluator’s copy does not stop, and never keeps its mark', async () => {
+    vi.useFakeTimers();
+    try {
+      const { here, sandbox, machine } = await setup();
+      const target = await here.openAcceptance({ sandbox, ...revision });
+      // Something answers on its port whatever is done.
+      machine.closed = false;
+      const closing = expect(target.close()).rejects.toThrow(/whole sandbox was ended/u);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await closing;
+      expect(machine.stopped).toBe(true);
+      await expect(target.restart()).rejects.toThrow();
+      await expect(target.close()).resolves.toBeUndefined();
+
+      const fine = await setup();
+      const other = await fine.here.openAcceptance({ sandbox: fine.sandbox, ...revision });
+      fine.machine.closed = true;
+      await other.close();
+      expect(fine.machine.labels.purpose).toBe('prototype');
+      expect(fine.machine.open).not.toContain(3001);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('spares the evaluator’s port only while a check uses it', async () => {

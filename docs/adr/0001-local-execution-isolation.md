@@ -99,7 +99,8 @@ back when it ends (a named pipe on Windows, an abstract socket on Linux), so a p
 that another program has now fools nobody. Such a name can be asked for only where it was made,
 so a label says where that is: system, machine, start of the machine and network namespace. An
 owner anywhere else counts as alive, for example another dev container on the same Docker or
-another computer that uses it. The one exception is this machine before it was last started. It
+another computer that uses it. The one exception is this machine before it was last started, and
+only when Docker's current context leads to an engine on this computer. It
 never touches a resource without the label. Resources of older versions have only
 a pid, and are kept while any process has it.
 

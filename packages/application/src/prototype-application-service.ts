@@ -59,6 +59,7 @@ import {
   type RunningAppFailure,
   type RunningAppResult,
   type RunningAppStatus,
+  type StoppedApps,
 } from './running-app-service';
 
 export const PROTOTYPE_RUN_COMPATIBILITY = Object.freeze({
@@ -510,9 +511,7 @@ export class PrototypeApplicationService {
   }
 
   /** Needs only the project: any step may be active, and the caller may be behind. */
-  public async stopRunningApps(
-    projectId: string,
-  ): Promise<RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>> {
+  public async stopRunningApps(projectId: string): Promise<RunningAppResult<StoppedApps>> {
     const starts = [...(this.starting.get(projectId) ?? [])];
     for (const start of starts) start.stopped = true;
     // Written before anything is looked for: a start this stop does not find will find this.
@@ -528,7 +527,11 @@ export class PrototypeApplicationService {
     return second.success
       ? {
           success: true,
-          data: { status: 'stopped', stopped: first.data.stopped + second.data.stopped },
+          data: {
+            ...first.data,
+            ...second.data,
+            stopped: first.data.stopped + second.data.stopped,
+          },
         }
       : second;
   }
@@ -1104,7 +1107,7 @@ export class PrototypeApplicationService {
     input: PrototypePreviewCommand,
   ): Promise<
     | PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>
-    | RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>
+    | RunningAppResult<StoppedApps>
   > {
     return input.action === 'stop'
       ? this.stopRunningApps(input.projectId)

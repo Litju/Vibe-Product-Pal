@@ -488,6 +488,7 @@ export const FullStackPreview = ({
             </div>
           ) : (
             <div className="app-preview-empty">
+              {preview.error !== null ? <p role="status">{preview.error}</p> : null}
               <p>Start the app to try it in a browser. It runs from your current source.</p>
               <button
                 type="button"

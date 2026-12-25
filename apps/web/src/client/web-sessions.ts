@@ -979,6 +979,8 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         }
         this.appPreviewStatus = 'idle';
         this.previewAddress = null;
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        this.previewError = typeof data.note === 'string' ? data.note : null;
         this.outcome = 'App stopped.';
       })
       .catch(() => {

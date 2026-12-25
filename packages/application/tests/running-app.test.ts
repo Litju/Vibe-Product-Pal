@@ -70,6 +70,27 @@ describe('stopping a running app', () => {
     });
   });
 
+  it('tells the person when a prepared change went with the app', async () => {
+    const { service, sandbox } = await createFixture();
+    let discarded = true;
+    Object.assign(sandbox, {
+      discardedChanges: async () => {
+        const answer = discarded;
+        discarded = false;
+        return answer;
+      },
+    });
+    const stopped = await service.stopRunningApps(projectId);
+    expect(stopped).toMatchObject({
+      success: true,
+      data: { status: 'stopped', note: expect.stringMatching(/not approved yet is gone/u) },
+    });
+    expect(await service.stopRunningApps(projectId)).toEqual({
+      success: true,
+      data: { status: 'stopped', stopped: 0 },
+    });
+  });
+
   it('answers unknown, not stopped, when the sandbox does not say', async () => {
     const { service, sandbox } = await createFixture();
     sandbox.runningApps = async () => {

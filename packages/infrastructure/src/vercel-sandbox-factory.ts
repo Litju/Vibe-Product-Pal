@@ -8,8 +8,8 @@ export const MAX_REMOTE_OUTPUT = 64 * 1024;
 
 /** The sandbox has ended or was removed. Nothing in it can run any more. */
 export class RemoteSandboxGoneError extends Error {
-  public constructor() {
-    super('The remote sandbox has ended. Try again to open a new one.');
+  public constructor(message = 'The remote sandbox has ended. Try again to open a new one.') {
+    super(message);
   }
 }
 
@@ -53,7 +53,13 @@ export interface RemoteSandboxMachine {
     readonly signal?: AbortSignal;
   }): Promise<RemoteCommandResult>;
   updateNetworkPolicy(policy: RemoteNetworkPolicy): Promise<void>;
-  domain(port: number): string;
+  /** The public address of every port that has one, as the service knows it now. */
+  routes(): Promise<ReadonlyMap<number, string>>;
+  /**
+   * Gives exactly these ports a public address and takes it away from all others, whatever runs
+   * inside. Fails when that did not happen. An address can differ from an earlier one.
+   */
+  setPorts(ports: readonly number[]): Promise<void>;
   /** Ends the sandbox and removes it. */
   stop(): Promise<void>;
 }
@@ -120,6 +126,10 @@ const machineOf = (
   const file = async (cmd: string, args: readonly string[]): Promise<void> => {
     const done = await guarded(session.runCommand({ cmd, args: [...args], timeoutMs: 60_000 }));
     if (done.exitCode !== 0) throw new Error(`The remote sandbox could not run ${cmd}.`);
+  };
+  const routes = async (): Promise<ReadonlyMap<number, string>> => {
+    const known = await now();
+    return new Map(known.routes.map(({ port }) => [port, new URL(known.domain(port)).origin]));
   };
   return {
     id: sandbox.name,
@@ -200,7 +210,13 @@ const machineOf = (
           networkPolicy: policy === 'deny-all' ? policy : { allow: [...policy.allow] },
         }),
       ),
-    domain: (port) => session.domain(port),
+    routes,
+    setPorts: async (ports) => {
+      await guarded(sandbox.update({ ports: [...ports] }));
+      const known = await routes();
+      if (known.size !== ports.length || ports.some((port) => !known.has(port)))
+        throw new Error('The public addresses of the remote sandbox did not change.');
+    },
     stop: async () => {
       await guarded(session.stop()).catch((caught: unknown) => {
         if (!(caught instanceof RemoteSandboxGoneError)) throw caught;

@@ -20,6 +20,7 @@ import {
   type RemoteCommandResult,
   type RemoteSandboxFactory,
   type RemoteSandboxMachine,
+  type RemoteTags,
 } from './vercel-sandbox-factory';
 import type {
   AcceptanceTarget,
@@ -59,7 +60,15 @@ const portsDuring = (checking: boolean): ServedPorts =>
     ? { app: [STATIC_PREVIEW_PORT, FULLSTACK_PREVIEW_PORT], copy: ACCEPTANCE_PORT }
     : { app: [STATIC_PREVIEW_PORT, FULLSTACK_PREVIEW_PORT, ACCEPTANCE_PORT] };
 const PURPOSE_TAG = 'purpose';
-const CHECKING = 'prototype-checking';
+const CHECKING = 'prototype-checking.';
+/** A little longer than the longest request, so a check whose server died does not go on for ever. */
+const CHECK_LIMIT = 330_000;
+const isChecking = (tags: RemoteTags): boolean => {
+  const purpose = tags[PURPOSE_TAG] ?? '';
+  return purpose.startsWith(CHECKING) && Number(purpose.slice(CHECKING.length)) > Date.now();
+};
+const ENDED_WITH_CHANGES =
+  'The app could not be ended by itself, so its whole sandbox was ended, with any prepared change that was not approved yet. Try again.';
 const sanitizeOutput = (value: string): string =>
   value
     .replace(
@@ -164,8 +173,11 @@ interface RemoteState {
   preview: RemoteCommandResult | null;
   running?: AppRecord | undefined;
   diagnostics: string[];
+  /** Until when the evaluator's own copy may use its port. */
+  checkingUntil: number;
+  /** Whether code of the app ever ran in it. Before that there is nothing to end. */
+  ran: boolean;
   /** The start under way, and how to give it up. */
-  checking: boolean;
   start?: { readonly abort: AbortController; readonly ended: Promise<void> } | undefined;
 }
 
@@ -175,6 +187,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
   private readonly byHandle = new Map<string, RemoteState>();
   /** Projects whose app was found to have ended by itself when last asked. */
   private readonly crashed = new Set<string>();
+  /** Projects of which a sandbox was ended with changes nobody had approved yet. */
+  private readonly discarded = new Set<string>();
 
   public constructor(private readonly factory: RemoteSandboxFactory) {}
 
@@ -212,7 +226,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       files: new Map(),
       installed: false,
       preview: null,
-      checking: false,
+      checkingUntil: 0,
+      ran: false,
       diagnostics: [],
     };
     this.prototypes.set(key, state);
@@ -236,7 +251,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     if (workspaceFingerprintFor(input.files) !== input.workspaceFingerprint)
       throw new Error('Remote sandbox workspace fingerprint is invalid.');
     // An app whose folder is replaced under it would run on, from source nobody has any more.
-    await this.end(state);
+    if (state.ran) await this.end(state);
     await state.machine.remove(PACKAGE_MANAGER_OUTPUT);
     await state.machine.remove(ROOT);
     await state.machine.mkdir(ROOT);
@@ -313,6 +328,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
           output: `The packages could not be installed, so this did not run. ${install.output}`,
         };
     }
+    if (!installing) state.ran = true;
     const projectLockfile =
       installing &&
       (state.base.has('pnpm-lock.yaml') ||
@@ -621,7 +637,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if ((await input.stillWanted?.()) === false) throw new StartStopped();
     };
     try {
-      await this.end(state);
+      if (state.ran) await this.end(state);
       const plan = previewPlanFor([...state.files].map(([path, content]) => ({ path, content })));
       await stillWanted();
       if (!state.installed) {
@@ -630,6 +646,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
           throw new Error(`Preview dependencies failed to install: ${install.output}`);
         await stillWanted();
       }
+      state.ran = true;
       if (plan.buildScript !== null) {
         const build = await machine.run({
           cmd: 'pnpm',
@@ -643,7 +660,7 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
         await stillWanted();
       }
       const port = plan.kind === 'fullstack' ? FULLSTACK_PREVIEW_PORT : STATIC_PREVIEW_PORT;
-      const address = new URL(machine.domain(port));
+      const address = new URL(await this.publish(state, port));
       const record: AppRecord = {
         runId: randomUUID(),
         startedAt: Date.now(),
@@ -691,7 +708,12 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       state.running = record;
       await this.record(state, record);
       // Writing the record may have covered a mark made just now. The app is then gone.
-      if (signal.aborted || (await this.stateOf(machine, record)) === 3) throw new StartStopped();
+      if (
+        signal.aborted ||
+        (await this.stateOf(machine, record)) === 3 ||
+        !(await machine.routes()).has(port)
+      )
+        throw new StartStopped();
       return address.origin;
     } catch (caught) {
       const reason = signal.aborted ? new StartStopped() : caught;
@@ -748,22 +770,27 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     return exitCode;
   }
 
-  /**
-   * Ends the app in this sandbox and makes sure of it. An app that cannot be ended, or that hides
-   * while a port of its own stays open, ends with its whole sandbox, prepared changes included.
-   */
-  private async endAppIn(
-    machine: RemoteSandboxMachine,
-    options: { readonly everything?: boolean; readonly checking?: boolean } = {},
-  ): Promise<'none' | 'app' | 'sandbox'> {
-    const { exitCode } = await machine.run({
-      cmd: 'node',
-      args: ['-e', stopAppScript(ROOT, portsDuring(options.checking === true), options)],
-      cwd: machine.cwd,
-      timeoutMs: 20_000,
-    });
-    if (exitCode === 0) return 'app';
-    if (exitCode === 3) return 'none';
+  /** Gives a port its public address, and answers with it. */
+  private async publish(state: RemoteState, port: number): Promise<string> {
+    const { machine } = state;
+    let routes = await machine.routes();
+    if (!routes.has(port))
+      try {
+        await machine.setPorts([...routes.keys(), port]);
+        routes = await machine.routes();
+      } catch (caught) {
+        if (caught instanceof RemoteSandboxGoneError) throw caught;
+        // A new sandbox has its addresses from the beginning.
+        await this.endSandbox(machine);
+        throw new RemoteSandboxGoneError(ENDED_WITH_CHANGES);
+      }
+    const address = routes.get(port);
+    if (address === undefined) throw new Error('The remote sandbox has no public address.');
+    return address;
+  }
+
+  /** For what cannot be ended by itself. Fails when even this did not work. */
+  private async endSandbox(machine: RemoteSandboxMachine): Promise<'sandbox'> {
     await machine.stop();
     if (await machine.alive())
       throw new Error('The app in the remote sandbox did not stop. Try again.');
@@ -772,12 +799,44 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     return 'sandbox';
   }
 
+  /**
+   * Ends the app in this sandbox. Its public addresses go first, which no process in there can
+   * prevent: one that hides and takes the port over later serves nobody. An app that cannot be
+   * ended, or that hides while its port stays open, ends with its whole sandbox.
+   */
+  private async endAppIn(
+    machine: RemoteSandboxMachine,
+    options: { readonly everything?: boolean; readonly checking?: boolean } = {},
+  ): Promise<'none' | 'app' | 'sandbox'> {
+    const checking = options.checking === true;
+    const open = [...(await machine.routes()).keys()];
+    const kept = open.filter((port) => checking && port === ACCEPTANCE_PORT);
+    if (kept.length < open.length)
+      try {
+        await machine.setPorts(kept);
+      } catch (caught) {
+        if (caught instanceof RemoteSandboxGoneError) throw caught;
+        return this.endSandbox(machine);
+      }
+    const { exitCode } = await machine.run({
+      cmd: 'node',
+      args: ['-e', stopAppScript(ROOT, portsDuring(checking), options)],
+      cwd: machine.cwd,
+      timeoutMs: 20_000,
+    });
+    if (exitCode === 0) return 'app';
+    return exitCode === 3 ? 'none' : this.endSandbox(machine);
+  }
+
   private async end(
     state: RemoteState,
     options: { readonly everything?: boolean } = {},
   ): Promise<void> {
-    const ended = await this.endAppIn(state.machine, { ...options, checking: state.checking });
-    if (ended === 'sandbox') throw new RemoteSandboxGoneError();
+    const ended = await this.endAppIn(state.machine, {
+      ...options,
+      checking: state.checkingUntil > Date.now(),
+    });
+    if (ended === 'sandbox') throw new RemoteSandboxGoneError(ENDED_WITH_CHANGES);
     if (state.preview !== null)
       state.diagnostics.push(sanitizeOutput(await state.preview.output().catch(() => '')));
     state.preview = null;
@@ -831,16 +890,21 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       if (machine.pending === true) return;
       const tags = await machine.tags();
       const record = recordFrom(tags[APP_TAG]);
-      const code = await this.stateOf(machine, record, tags[PURPOSE_TAG] === CHECKING);
+      const checking = isChecking(tags);
+      const routes = await machine.routes();
+      // Without a public address nothing is served, whatever may still run in there.
+      if (!portsDuring(checking).app.some((port) => routes.has(port))) return;
+      const code = await this.stateOf(machine, record, checking);
       if (code === 3)
         crashed ||= record !== null && record.startedAt + PREVIEW_LIFETIME > Date.now();
-      if (code !== 0 && code !== 3) unclear += 1;
-      if (code !== 0 || record === null) return;
+      const url = record === null ? undefined : routes.get(record.port);
+      if ((code !== 0 && code !== 3) || (code === 0 && url === undefined)) unclear += 1;
+      if (code !== 0 || record === null || url === undefined) return;
       apps.push({
         runId: record.runId,
         sandboxId: machine.id,
         sessionId: this.byHandle.get(machine.id)?.handle.sessionId ?? tags[SESSION_TAG] ?? '',
-        url: new URL(machine.domain(record.port)).origin,
+        url,
         // Two looks during one edit must not agree on what they saw.
         sourceFingerprint:
           record.fingerprint === CHANGING ? `${CHANGING}:${randomUUID()}` : record.fingerprint,
@@ -858,6 +922,10 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     return this.crashed.has(projectId);
   }
 
+  public async discardedChanges(projectId: string): Promise<boolean> {
+    return this.discarded.delete(projectId);
+  }
+
   /**
    * A hosted request can reach an instance that did not start the app, so sandboxes other
    * instances opened are asked too. Their prepared changes stay.
@@ -873,10 +941,15 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       await machine.setTags({ ...known, [STOP_TAG]: marker });
       // Nothing can run in it yet, and the mark is seen before anything is launched.
       if (machine.pending === true) return;
-      const ended = await this.endAppIn(machine, { checking: known[PURPOSE_TAG] === CHECKING });
-      if (ended !== 'none') stopped += 1;
-      if (ended === 'sandbox') return;
       const state = this.byHandle.get(machine.id);
+      const ended = await this.endAppIn(machine, { checking: isChecking(known) });
+      if (ended !== 'none') stopped += 1;
+      if (ended === 'sandbox') {
+        // What another instance prepared in its sandbox is not known here, so it may be lost.
+        if (state === undefined || this.fingerprintOf(state) !== state.handle.workspaceFingerprint)
+          this.discarded.add(projectId);
+        return;
+      }
       if (state !== undefined) {
         state.preview = null;
         state.running = undefined;
@@ -911,11 +984,11 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
     });
     if (build.exitCode !== 0)
       throw new Error(`The build failed: ${sanitizeOutput(await build.output())}`);
-    const check = async (checking: boolean): Promise<void> => {
-      state.checking = checking;
+    const check = async (until: number): Promise<void> => {
+      state.checkingUntil = until;
       await state.machine.setTags({
         ...(await state.machine.tags()),
-        [PURPOSE_TAG]: checking ? CHECKING : 'prototype',
+        [PURPOSE_TAG]: until === 0 ? 'prototype' : `${CHECKING}${until}`,
       });
     };
     let started: RemoteCommandResult | null = null;
@@ -930,6 +1003,10 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       }
     };
     const open = async (): Promise<string> => {
+      // The sandbox may have been ended since, and then nothing may start again for this check.
+      this.state(input.sandbox);
+      await check(Date.now() + CHECK_LIMIT);
+      const address = await this.publish(state, ACCEPTANCE_PORT);
       const running = await state.machine.run({
         cmd: 'node',
         args: ['server/index.ts'],
@@ -941,19 +1018,32 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       started = running;
       const deadline = Date.now() + PREVIEW_READY_TIMEOUT;
       while (Date.now() < deadline) {
-        if (await this.answersInside(state, plan, ACCEPTANCE_PORT))
-          return new URL(state.machine.domain(ACCEPTANCE_PORT)).origin;
+        if (await this.answersInside(state, plan, ACCEPTANCE_PORT)) return address;
         await new Promise((resolveWait) => setTimeout(resolveWait, 1_000));
       }
       throw new Error(`The app did not answer. ${sanitizeOutput(await running.output())}`);
     };
     const close = async (): Promise<void> => {
-      await stop();
-      await check(false);
+      if (this.byHandle.get(state.machine.id) !== state) return;
+      try {
+        await stop();
+      } catch (caught) {
+        // Something holds the port that was not started here, or cannot be ended.
+        if (!(caught instanceof RemoteSandboxGoneError)) await this.endSandbox(state.machine);
+        throw new RemoteSandboxGoneError(ENDED_WITH_CHANGES);
+      } finally {
+        // When the service does not take this, the time in the tag ends the exception.
+        await check(0).catch(() => undefined);
+      }
+      const others = [...(await state.machine.routes()).keys()].filter(
+        (port) => port !== ACCEPTANCE_PORT,
+      );
+      // Not worth a person's running app when it fails: Stop takes every address away.
+      await state.machine.setPorts(others).catch(() => undefined);
       await state.machine.remove(ACCEPTANCE_DATA);
     };
+    state.ran = true;
     await state.machine.remove(ACCEPTANCE_DATA);
-    await check(true);
     try {
       return {
         environment: 'vercel-sandbox node24',
@@ -1000,7 +1090,9 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       state.diagnostics.push(sanitizeOutput(await state.preview.output()));
     const { running } = state;
     const code =
-      running === undefined ? 3 : await this.stateOf(state.machine, running, state.checking);
+      running === undefined
+        ? 3
+        : await this.stateOf(state.machine, running, state.checkingUntil > Date.now());
     // Its record is taken away by whoever stops an app, so one that is left has crashed.
     const crashed =
       running !== undefined &&
@@ -1040,7 +1132,8 @@ export class VercelSandboxExecutionAdapter implements ExecutionSandboxPort {
       files: new Map(),
       installed: false,
       preview: null,
-      checking: false,
+      checkingUntil: 0,
+      ran: false,
       diagnostics: [],
     };
     this.byHandle.set(handle.id, state);
