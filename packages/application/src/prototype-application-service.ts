@@ -515,7 +515,10 @@ export class PrototypeApplicationService {
   ): Promise<RunningAppResult<{ readonly status: 'stopped'; readonly stopped: number }>> {
     const starts = [...(this.starting.get(projectId) ?? [])];
     for (const start of starts) start.stopped = true;
+    // Written before anything is looked for: a start this stop does not find will find this.
+    const marked = this.execution.shared === true ? await this.markStop(projectId) : null;
     const first = await this.running.stop(projectId);
+    if (first.success && marked !== null) return marked;
     // One that had not reached the sandbox yet refuses by itself. The others may have finished
     // while the first stop was under way, so what they left is stopped as well.
     const launched = starts.filter(({ launched }) => launched);
@@ -528,6 +531,36 @@ export class PrototypeApplicationService {
           data: { status: 'stopped', stopped: first.data.stopped + second.data.stopped },
         }
       : second;
+  }
+
+  /** Null when it is kept, or when there is no project whose app could start. */
+  private async markStop(projectId: string): Promise<RunningAppFailure | null> {
+    const kept = await this.canonical.recordAppStop(projectId, Date.now());
+    return kept.ok || kept.error.code === 'PROJECT_NOT_FOUND'
+      ? null
+      : {
+          success: false,
+          error: {
+            code: 'PERSISTENCE_FAILED',
+            message:
+              'What runs was stopped, but a start on another server could not be told. Stop it again.',
+          },
+        };
+  }
+
+  /** Whether nobody asked for a stop since. A project that is gone wants no app either. */
+  private async stillWanted(
+    projectId: string,
+    askedAt: number,
+    before: number | undefined,
+  ): Promise<boolean> {
+    const loaded = await this.canonical.read(projectId);
+    if (!loaded.ok) throw new Error(loaded.error.message);
+    const stoppedAt = loaded.value?.appStoppedAt;
+    return (
+      loaded.value !== null &&
+      (stoppedAt === undefined || (stoppedAt === before && stoppedAt < askedAt))
+    );
   }
 
   /** Stops the app and ends every sandbox of a project that is about to be deleted. */
@@ -1090,7 +1123,13 @@ export class PrototypeApplicationService {
       start.launched = true;
       return this.success(
         workspace,
-        await this.execution.preview({ ...bindingOf(workspace), action, askedAt }),
+        await this.execution.preview({
+          ...bindingOf(workspace),
+          action,
+          askedAt,
+          stillWanted: () =>
+            this.stillWanted(input.projectId, askedAt, workspace.record.appStoppedAt),
+        }),
       );
     });
     start.ended = work;

@@ -37,6 +37,7 @@ import {
   SANDBOX_GID,
   SANDBOX_HANDLE_LABEL,
   SANDBOX_INSTANCE_LABEL,
+  SANDBOX_OWNER_HOST_LABEL,
   SANDBOX_OWNER_LOCK_LABEL,
   SANDBOX_OWNER_LABEL,
   SANDBOX_OWNER_PID_LABEL,
@@ -45,7 +46,7 @@ import {
   SANDBOX_UID,
   WORKSPACE_WALK_SCRIPT,
 } from './container-assets';
-import { holdOwnerLock, ownerLockIsHeld } from './owner-lock';
+import { holdOwnerLock, ownerHost, ownerHostIsGone, ownerLockIsHeld } from './owner-lock';
 import {
   previewPlanFor,
   packageScriptsFor,
@@ -166,6 +167,7 @@ export class DockerCliRuntime implements ContainerRuntime {
  * No route out, and with `isolated` no address of this computer on it either, so nothing on it
  * can reach a service that runs here. Docker 28 or newer is needed for that.
  */
+const OLDEST_DOCKER = 28;
 const INTERNAL_NETWORK = [
   '--internal',
   '--opt',
@@ -380,7 +382,7 @@ const runArguments = (spec: RunSpec): string[] => [
   // Ends with nobody left to stop it: this program may be gone by then.
   'timeout',
   '--kill-after=10',
-  String(Math.ceil((spec.lifetimeMs + LIFETIME_MARGIN_MS) / 1_000)),
+  String(Math.ceil((spec.lifetimeMs + Math.min(LIFETIME_MARGIN_MS, spec.lifetimeMs)) / 1_000)),
   ...spec.command,
 ];
 
@@ -413,12 +415,20 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   private readonly queues = new Map<string, Promise<void>>();
   private ownership: Promise<void> | null = null;
   private locked = false;
+  private host = '';
   private closing = false;
 
   public constructor(
     private readonly runtime: ContainerRuntime,
-    private readonly options: { readonly taskTimeoutMs?: number } = {},
+    private readonly options: {
+      readonly taskTimeoutMs?: number;
+      readonly previewLifetimeMs?: number;
+    } = {},
   ) {}
+
+  private get previewLifetimeMs(): number {
+    return this.options.previewLifetimeMs ?? PREVIEW_MAX_LIFETIME_MS;
+  }
 
   /* ---------------------------- engine plumbing --------------------------- */
 
@@ -437,9 +447,12 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
 
   /** Before anything is created, so whatever has the label also had an owner with the lock. */
   private own(): Promise<void> {
-    return (this.ownership ??= holdOwnerLock(this.instance).then((held) => {
-      this.locked = held;
-    }));
+    return (this.ownership ??= Promise.all([holdOwnerLock(this.instance), ownerHost()]).then(
+      ([held, host]) => {
+        this.locked = held;
+        this.host = host;
+      },
+    ));
   }
 
   private labelsFor(handleId: string, role: string): string[] {
@@ -447,7 +460,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       `${SANDBOX_OWNER_LABEL}=${SANDBOX_OWNER_VALUE}`,
       `${SANDBOX_INSTANCE_LABEL}=${this.instance}`,
       `${SANDBOX_OWNER_PID_LABEL}=${process.pid}`,
-      ...(this.locked ? [`${SANDBOX_OWNER_LOCK_LABEL}=${process.platform}`] : []),
+      `${SANDBOX_OWNER_HOST_LABEL}=${this.host}`,
+      ...(this.locked ? [`${SANDBOX_OWNER_LOCK_LABEL}=held`] : []),
       `${SANDBOX_HANDLE_LABEL}=${handleId}`,
       `${SANDBOX_ROLE_LABEL}=${role}`,
     ];
@@ -498,7 +512,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       await this.invoke(['volume', 'rm', '-f', name], { timeoutMs: 30_000 }).catch(() => undefined);
     const left = await this.invoke(['ps', '-aq', '--filter', filter], { timeoutMs: 30_000 });
     if (left.exitCode !== 0 || left.timedOut || left.stdout.trim() !== '')
-      throw new Error('Docker did not remove every container of the sandbox. Try again.');
+      throw new Error(
+        'Docker did not remove every container of the sandbox. If Docker was closed, start it and try again.',
+      );
   }
 
   /**
@@ -549,20 +565,31 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     readonly detail: string;
   }> {
     const backend = 'container-docker-cli';
-    const engine = await this.invoke(['version', '--format', '{{.Server.Os}}'], {
-      timeoutMs: 15_000,
-    });
+    const engine = await this.invoke(
+      ['version', '--format', '{{.Server.Os}} {{.Server.Version}}'],
+      {
+        timeoutMs: 15_000,
+      },
+    );
     if (engine.exitCode !== 0 || engine.timedOut)
       return {
         ok: false,
         backend,
         detail: 'docker-engine-unavailable: start Docker Desktop and retry.',
       };
-    if (engine.stdout.trim() !== 'linux')
+    const [system, version = ''] = engine.stdout.trim().split(' ');
+    if (system !== 'linux')
       return {
         ok: false,
         backend,
         detail: 'docker-engine-not-linux: the sandbox needs Linux containers.',
+      };
+    // An older one ignores or refuses the setting that keeps an app away from this computer.
+    if (!(Number.parseInt(version, 10) >= OLDEST_DOCKER))
+      return {
+        ok: false,
+        backend,
+        detail: `docker-too-old: this computer has Docker ${version === '' ? 'of an unknown version' : version}, and ${OLDEST_DOCKER} is the oldest that can isolate the network of an app.`,
       };
     const image = await this.invoke(
       ['image', 'inspect', '--format', '{{.Id}}', RUNTIME_IMAGE_TAG],
@@ -601,7 +628,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       { timeoutMs: 30_000 },
     );
     if (made.exitCode !== 0 || made.timedOut)
-      return refused('this Docker cannot isolate the network of an app. Update to Docker 28.');
+      return refused('this Docker did not create the isolated network of an app.');
     const joined = await this.selfCheck('network', network, NETWORK_PROBE_SCRIPT).finally(() =>
       this.invoke(['network', 'rm', network], { timeoutMs: 30_000 }).catch(() => undefined),
     );
@@ -723,19 +750,21 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       '--format',
       '{{.Name}}|{{.Labels}}',
     ]);
+    const here = await ownerHost();
     const owners = new Map<string, boolean>();
     for (const { labels } of rows) {
       const instance = labels[SANDBOX_INSTANCE_LABEL];
       const pid = Number(labels[SANDBOX_OWNER_PID_LABEL]);
       if (instance === undefined || owners.has(`${instance}:${pid}`)) continue;
-      const lock = labels[SANDBOX_OWNER_LOCK_LABEL];
-      // An owner on another system, such as inside WSL, cannot be asked from here.
+      const host = labels[SANDBOX_OWNER_HOST_LABEL];
+      const gone = host === undefined ? null : ownerHostIsGone(host, here);
+      // Only a process of this very place can be asked. Up to v1.1.0 there was no such label.
       const held =
-        lock === undefined
-          ? null
-          : lock === process.platform
+        gone !== null
+          ? !gone
+          : labels[SANDBOX_OWNER_LOCK_LABEL] === 'held'
             ? await ownerLockIsHeld(instance)
-            : true;
+            : null;
       owners.set(`${instance}:${pid}`, held ?? pidAlive(pid));
     }
     let reaped = 0;
@@ -890,22 +919,33 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   }
 
   /**
-   * Waits its turn: a step still under way would create containers nobody owns afterwards. The
+   * The app goes first, then whatever step is under way: its containers are taken away until it
+   * has ended, because a step that goes on would create containers nobody owns afterwards. The
    * session is forgotten only when nothing of it is left.
    */
   public async destroy(handle: SandboxHandle): Promise<void> {
     const known = this.sessions.get(handle.id);
-    if (known !== undefined) await this.giveUpStart(known);
-    await this.serialized(handle.id, async () => {
-      const session = this.sessions.get(handle.id);
-      if (session === undefined) return;
-      // Everything the handle owns is removed below, including an app that would not stop.
-      await this.stopPreview(session).catch(() => undefined);
+    if (known === undefined) return;
+    known.stops += 1;
+    if (known.starting !== null) known.starting.stopped = true;
+    // Everything the handle owns is removed below, including an app that would not stop.
+    await this.stopPreview(known).catch(() => undefined);
+    let ended = false;
+    const removed = this.serialized(handle.id, async () => {
+      ended = true;
+      if (!this.sessions.has(handle.id)) return;
+      await this.stopPreview(known).catch(() => undefined);
       await this.removeHandleResources(handle.id);
-      if (session.preview !== null) clearTimeout(session.preview.watchdog);
+      if (known.preview !== null) clearTimeout(known.preview.watchdog);
       this.sessions.delete(handle.id);
       for (const [key, id] of this.prototypes) if (id === handle.id) this.prototypes.delete(key);
     });
+    removed.catch(() => undefined);
+    while (!ended) {
+      await Promise.all([...known.active].map((name) => this.removeContainer(name)));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await removed;
   }
 
   private sessionsOf(projectId: string): readonly ContainerSession[] {
@@ -944,7 +984,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
   public async appCrashed(projectId: string): Promise<boolean> {
     return this.sessionsOf(projectId).some(
       ({ preview }) =>
-        preview !== null && Date.parse(preview.startedAt) + PREVIEW_MAX_LIFETIME_MS > Date.now(),
+        preview !== null && Date.parse(preview.startedAt) + this.previewLifetimeMs > Date.now(),
     );
   }
 
@@ -1227,7 +1267,9 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     });
     // An engine that is slow or away has not said that the container is gone.
     if (state.timedOut || (state.exitCode !== 0 && !/no such/iu.test(state.stderr)))
-      throw new Error('Docker did not say whether the app still runs. Try again.');
+      throw new Error(
+        'Docker did not say whether the app still runs. If Docker was closed, start it and try again.',
+      );
     return state.exitCode === 0 && state.stdout.trim() === 'true';
   }
 
@@ -1257,7 +1299,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
     session.preview = {
       plan,
       ...served,
-      watchdog: this.watch(session.handle.id, PREVIEW_MAX_LIFETIME_MS),
+      watchdog: this.watch(session.handle.id, this.previewLifetimeMs),
       startedAt: new Date().toISOString(),
       sourceFingerprint,
     };
@@ -1355,7 +1397,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           cpus: '1',
           pids: 256,
           detach: true,
-          lifetimeMs: PREVIEW_MAX_LIFETIME_MS,
+          lifetimeMs: this.previewLifetimeMs,
           command,
         }),
       );
@@ -1371,7 +1413,7 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           cpus: '0.25',
           pids: 64,
           detach: true,
-          lifetimeMs: PREVIEW_MAX_LIFETIME_MS,
+          lifetimeMs: this.previewLifetimeMs,
           publish: [`127.0.0.1::${PREVIEW_FORWARDER_PORT}`],
           command: ['node', '-e', PREVIEW_FORWARDER_SCRIPT],
         }),
@@ -1732,6 +1774,8 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
       null,
     );
     const checks: SandboxTaskResult[] = [];
+    let manifestSha256 = '';
+    let destroyed = false;
     try {
       await this.syncCanonicalWorkspace({ sandbox: handle, ...input });
       const revision = {
@@ -1768,18 +1812,22 @@ export class ContainerExecutionSandboxPort implements ExecutionSandboxPort {
           : 'working tree differs from the canonical manifest',
         timedOut: false,
       });
-      return {
-        ok: checks.every((check) => check.ok),
-        canonicalRevision: input.canonicalRevision,
-        workspaceFingerprint: input.workspaceFingerprint,
-        checks,
-        manifestSha256: sha(manifest),
-        destroyed: true,
-      };
+      manifestSha256 = sha(manifest);
     } finally {
       // What Docker did not remove now ends by itself, and is removed at the next start.
-      await this.destroy(handle).catch(() => undefined);
+      destroyed = await this.destroy(handle).then(
+        () => true,
+        () => false,
+      );
     }
+    return {
+      ok: checks.every((check) => check.ok),
+      canonicalRevision: input.canonicalRevision,
+      workspaceFingerprint: input.workspaceFingerprint,
+      checks,
+      manifestSha256,
+      destroyed,
+    };
   }
 
   /* ------------------------------ plumbing ------------------------------- */

@@ -14,7 +14,7 @@ import {
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
 } from '../src';
-import { holdOwnerLock } from '../src/owner-lock';
+import { holdOwnerLock, ownerHost, ownerHostIsGone } from '../src/owner-lock';
 import { readinessProbeScript, waitForHttpReady } from '../src/preview-profile';
 
 /**
@@ -41,7 +41,7 @@ class FakeRuntime implements ContainerRuntime {
 }
 
 const engineAnswers = (args: readonly string[]): Partial<ContainerRuntimeResult> | undefined => {
-  if (args[0] === 'version') return { stdout: 'linux\n' };
+  if (args[0] === 'version') return { stdout: 'linux 29.1.0\n' };
   if (args[0] === 'image') return { stdout: 'sha256:abc\n' };
   if (args[0] === 'run' && args.some((arg) => /^vpp-sbx-\w+-network-/u.test(arg)))
     return { stdout: '{"egressBlocked":true,"hostBlocked":true}\n' };
@@ -296,8 +296,27 @@ describe('containment self-check (probe)', () => {
       ([command, action]) => command === 'network' && action === 'create',
     );
     expect(old.probe).toMatchObject({ ok: false });
-    expect(old.probe.detail).toMatch(/Docker 28/u);
+    expect(old.probe.detail).toMatch(/isolated network/u);
   });
+
+  it.each(['26.1.4', '27.5.1', '5.2.0', ''])(
+    'refuses Docker "%s" before it creates anything',
+    async (version) => {
+      const runtime = new FakeRuntime((args) =>
+        args[0] === 'version' ? { stdout: `linux ${version}\n` } : engineAnswers(args),
+      );
+      const port = new SelectedLocalExecutionSandboxPort({}, () => runtime);
+      const refused = port.ensurePrototypeSession({ projectId: 'p', sessionId: 's' });
+      await expect(refused).rejects.toThrow(/too old for that.*Update Docker Desktop/u);
+      await expect(refused).rejects.not.toThrow(/Install or start/u);
+      expect(runtime.calls.some(([command]) => command === 'run' || command === 'create')).toBe(
+        false,
+      );
+      expect(runtime.calls.some((args) => args[0] === 'network' && args[1] === 'create')).toBe(
+        false,
+      );
+    },
+  );
 
   it('says what to do when the engine is down or the image was never prepared', async () => {
     const down = await new ContainerExecutionSandboxPort(
@@ -384,17 +403,19 @@ describe('orphan reaping', () => {
   });
 
   it('is not fooled by a process number that another program has now', async () => {
-    const label = (instance: string, lock: string) =>
-      `com.vibeproductpal.owner=vpp-sandbox,com.vibeproductpal.instance=${instance},com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerlock=${lock}`;
+    const here = await ownerHost();
+    const label = (instance: string, host: string) =>
+      `com.vibeproductpal.owner=vpp-sandbox,com.vibeproductpal.instance=${instance},com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerhost=${host},com.vibeproductpal.ownerlock=held`;
     const unique = `t${process.pid}`;
     expect(await holdOwnerLock(`${unique}held`)).toBe(true);
     const runtime = new FakeRuntime((args) =>
       args[0] === 'ps'
         ? {
             stdout: [
-              `held|${label(`${unique}held`, process.platform)}`,
-              `reused|${label(`${unique}gone`, process.platform)}`,
-              `elsewhere|${label(`${unique}wsl`, 'another-system')}`,
+              `held|${label(`${unique}held`, here)}`,
+              `reused|${label(`${unique}gone`, here)}`,
+              // Another dev container on the same Docker: its name cannot be seen from here.
+              `elsewhere|${label(`${unique}other`, here.replace(/[^.]+$/u, 'othernetwork'))}`,
             ].join('\n'),
           }
         : undefined,
@@ -403,13 +424,28 @@ describe('orphan reaping', () => {
     expect(runtime.calls.filter(([command]) => command === 'rm')).toEqual([['rm', '-f', 'reused']]);
   });
 
+  it('counts every other host as alive, except this machine before it was started again', () => {
+    const here = 'linux.m1.b2.n1';
+    const verdict = (owner: string, docker = '') => ownerHostIsGone(owner, here, docker);
+    expect(verdict(here)).toBeNull();
+    expect(verdict('linux.m1.b2.n2')).toBe(false);
+    expect(verdict('linux.m2.b1.n1')).toBe(false);
+    expect(verdict('win32.m1.any.any')).toBe(false);
+    expect(verdict('linux')).toBe(false);
+    expect(verdict('linux.m1.b1.n1')).toBe(true);
+    // Machines made from one image share an id, and may share a Docker that is not theirs.
+    expect(verdict('linux.m1.b1.n1', 'tcp://build:2375')).toBe(false);
+    expect(ownerHostIsGone('linux.none.b1.n1', 'linux.none.b2.n1', '')).toBe(false);
+  });
+
   it('labels what it creates with the lock it holds', async () => {
     const runtime = new FakeRuntime(engineAnswers);
     await syncedPort(runtime);
     const volume = runtime.calls.find(
       ([kind, action]) => kind === 'volume' && action === 'create',
     )!;
-    expect(volume).toContain(`com.vibeproductpal.ownerlock=${process.platform}`);
+    expect(volume).toContain('com.vibeproductpal.ownerlock=held');
+    expect(volume).toContain(`com.vibeproductpal.ownerhost=${await ownerHost()}`);
   });
 });
 
