@@ -9,8 +9,10 @@
 4. The outcome follows from the recorded facts by one function, `decide` in `runner/record.ts`.
 
 What each outcome means, how trials are counted and what may be compared is in
-`spec/protocol-v1.json`. The file is frozen: its hash is in `spec/protocol-v1.sha256`, every record
-carries it, and `report` and `compare` refuse to work when it differs. The main points:
+`spec/protocol-v2.json`. The file is frozen: its hash is in `spec/protocol-v2.sha256`, every record
+carries it, and `report` and `compare` refuse to work when it differs. Version 1 lies beside it as it
+was frozen. Version 2 says in its own words why it took its place. No live result was ever recorded
+under version 1. The main points:
 
 - PASS and FAIL are results. INVALID, UNSUPPORTED and NOT_RUN are not, and are shown beside them.
 - Reaching a limit of requests, tokens or time is a FAIL, because the limit is part of the task.
@@ -22,10 +24,41 @@ carries it, and `report` and `compare` refuse to work when it differs. The main 
   would have if everything without a result had failed or passed. With several trials, `consistent` counts
   the tasks that passed every time.
 - Every suite, mode, split and track is counted and compared by itself. A report refuses records of
-  different commits, models, judges, runners or limits, and any trial with the stand-in.
+  different runs, commits, models, judges, runners, container images, approvals or limits, a product
+  with changes beside its commit, a live trial without an approval, a repeat without its first try, and
+  any trial with the stand-in.
+- Suites whose judge was not found fit for it get no rate and are in no comparison. See
+  [below](#what-each-suite-may-be-used-for).
 - A comparison is paired by task and trial and uses the exact McNemar test. The test counts tasks, and a
   task counts as solved when all its trials passed. It draws no conclusion from fewer than 6 tasks that
-  differ.
+  differ. Every trial without a partner that has a result is listed, and a side is only said to have
+  passed more when that would still hold if all of those had gone against it.
+
+## What each suite may be used for
+
+An independent review of commit `03500ea` tried new submissions on the judges that they had never seen.
+What it measured is in `runner/fitness.ts` and stands beside every single result, in records, in reports
+and in what `judge`, `live` and `record` print.
+
+| Suite    | Wrong work that passed | Sound work that was refused | What a result may be used for                              |
+| -------- | ---------------------- | --------------------------- | ---------------------------------------------------------- |
+| Idea     | 3 of 20 (5 to 36%)     | 7 of 20 (18 to 57%)         | A screening aid. A person reads the plan, whatever it says |
+| Backend  | 6 of 6                 | 1 of 6                      | A FAIL is good evidence, a PASS means the listed checks    |
+| Frontend | 6 of 6                 | 3 of 6                      | A single result that a person has read. No rate            |
+| QA       | Not tried              | Not tried                   | The listed checks                                          |
+| Delivery | 6 of 6                 | 1 of 4                      | "Installs, starts, keeps the listed rules", not more       |
+| Full     | 5 of 5                 | 3 of 5                      | A single result that a person has read. No rate            |
+
+The intervals are 95 percent Wilson intervals. The wrong apps, pages and repositories were aimed at gaps
+the reviewer had read in the code, so those numbers are no rates for ordinary work. **Idea, Frontend
+and Full get no rate, no range and no comparison**, however many results there are. The judge of plans was
+repaired after that and not measured again. The table changes only when somebody who did not write the
+judges has measured them once more.
+
+What the Idea suite is good for: noticing that a change broke something on a fixed set of texts, pointing
+a person to places worth reading, made-up numbers and names, a `Status:` line that claims an approval
+nobody gave, and a project that was changed although only advice was asked for. What it is not good for: a
+pass rate, one version or agent against another, anything on how good a plan is, or a FAIL nobody read.
 
 ## Why a judge can be trusted
 
@@ -85,14 +118,33 @@ Afterwards nothing is written through those commands. Two things are not as in t
   out of what is handed over only when it comes back untouched, and the record says so.
 - A project needs a `package.json`. A starter without one gets one that names no packages.
 
-The product keeps its plan as items and not as a file. `runner/render.ts` writes all of them down as they
-are, also what is open, later, ruled out, rejected or only proposed. The line `Status:` says "approved"
-only when the person approved these very words, which the driver records at that moment. That the product
-marked its plan as accepted is not an approval, and is noted.
+The product keeps its plan as items and not as a file. `runner/render.ts` writes all of them down, also
+what is open, later, ruled out, rejected or only proposed. It adds two things, and the judge knows both:
 
-A step the product does not get through is its failure, as long as the product, the browser and Docker
-are still there. Otherwise the trial is INVALID. A wait can also fail because the pages of the product
-changed and the driver no longer finds a button. `test:live` shows that beforehand, on the same commit.
+- Headings, and labels such as "How it was settled:", "Why it matters:" and "How to tell it works:"
+  before the parts of an item. They stand in `oracles/text.ts`. The judge takes them away before it
+  reads. A reason or a way to test something may add to what the person said, and may not turn it round.
+  A number or a name in it that the person never said still counts as made up, also in an example.
+- The product keeps both wishes behind a contradiction as items of their own and links them. Alone they
+  would read as agreed. They are written under the contradiction, as "One side:", and once it is settled
+  the judge takes them for what somebody wanted. A wish that stands in one of the eight lines of the brief
+  keeps its place there and is read as a statement of the plan.
+
+`tests/plan.test.ts` makes a faithful plan for every Idea task with the product's own functions, writes
+it out and judges it.
+
+The line `Status:` says "approved" only when the person approved these very words, which the driver
+records at that moment. That the product marked its plan as accepted is not an approval, and is noted.
+
+A step the product does not get through is its failure. So is a product that ends itself or hangs its own
+page: when either no longer answers, `runner/computer.ts` asks a process and a browser that have nothing
+to do with the product. When those work, the product brought itself down. When they do not, or Docker is
+gone, or the product never came up, the trial is INVALID. This cannot tell a product that crashed from
+one that something else on the computer ended while the rest went on. The detail in the record says what
+was no longer there.
+
+A wait can also fail because the pages of the product changed and the driver no longer finds a button.
+`test:live` shows that beforehand, on the same commit.
 
 **What cannot be given to it.** `VPP-DEL-004` starts with a `.env`, which the product never keeps in a
 project. That task is UNSUPPORTED. And an app that was put there can be changed but not looked at: the
@@ -115,7 +167,8 @@ Commit and source trees of the product, model, hashes of the protocol, evaluator
 fingerprint of the task, hash of the folder that was handed over, limits, requests and how each ended,
 tokens as reported and as counted, time, tool calls, turns and button presses of the person, anything a
 human did, what was put there first, stages, every check, security findings, how the run ended and why,
-the key that approved it, and proof that its containers are gone.
+what a result of this suite may be used for, the approval and the key that signed it, and proof that its
+containers are gone.
 
 `bench replay` checks a record against its files and works the outcome out again from the stored checks,
 offline. That does not judge the folder again. `replay --judge` does, with Docker. The hash beside a record
@@ -128,11 +181,22 @@ hash of every record, so one that was published shows a later change.
 taken a numbered place on disk, and only while requests, tokens and time are left. Tokens can go over by
 the requests that were under way, which is recorded. A request that is still open when the time is up is
 cut off. The product waits 120 seconds for an answer, and the gateway a little longer, so it never cuts
-off what the product would still have taken. `runner/totals.ts` refuses to start a trial that the rest of
-the plan's allowance could not cover, a third attempt, or a second trial at the same time.
+off what the product would still have taken.
 
-A live trial needs the owner's signature over the plan, the tasks, the judge, the whole runner, the
-protocol, the commit, the model and the address. See [LIVE_PROPOSAL.md](LIVE_PROPOSAL.md).
+Tokens are those the provider reports. A side it reports nothing or nought for counts by its bytes, three
+to a token. When an answer breaks off, what had come in counts at least by its bytes as well. What was
+sent never counts less than a token for sixteen bytes, pictures apart.
+
+The folder of a run is its ledger. It holds every request, and a list of the trials that were started, so
+a trial whose folder was taken away counts with all it was allowed. `runner/totals.ts` refuses to start a
+trial that the rest of the plan's allowance could not cover, a third attempt, or a second trial at the
+same time.
+
+A trial that could reach the provider needs the owner's signature over the plan with its limits, the
+tasks, the judge, the whole runner, the protocol, the commit, the model, the address, one ledger on one
+computer, and a last day. The function that starts trials asks for it itself, takes all of these from
+what was signed, and knows no address of its own. **This guards against mistakes and not against whoever
+runs the commands.** See [LIVE_PROPOSAL.md](LIVE_PROPOSAL.md).
 
 ## What this benchmark cannot tell
 
@@ -144,7 +208,8 @@ protocol, the commit, the model and the address. See [LIVE_PROPOSAL.md](LIVE_PRO
   wording has, and hold no "not", "maybe" or "except" outside of that form. The brief says so. A
   sentence that is right but freer than that is refused, so a failure at `fact:` means "not said in a
   readable way", and is worth reading before anything is concluded from it. A wrong sentence made only of the
-  person's own words in a known form can still get past it.
+  person's own words in a known form can still get past it. In numbers: it was wrong about 10 of 40 new
+  plans. That is why no result of it counts before a person has read the plan.
 - **Every made-up thing in a plan.** Graded are numbers, names with a capital or of a known product, and
   anything added to what the person did say. A made-up wish on a subject of its own, in plain words and
   without a number, is not noticed. The comparison of two options is free text, and only its known good
