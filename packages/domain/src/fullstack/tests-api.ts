@@ -6,9 +6,19 @@ import type {
   SystemEntity,
 } from '../system-data-model';
 
-import { blankAsNull, changeTo, unorderedRange, wayTo } from '../rule-support';
+import { blankAsNull, changeTo, wayTo } from '../rule-support';
 import { authTestLines, isAuthKind } from './access-tests';
-import { filledFields } from './tests-runtime';
+import { CAREFUL_IMPORTS, needsCare } from './sample-rows';
+import {
+  carefulCreateRead,
+  carefulDelete,
+  carefulInvariant,
+  carefulPersistence,
+  carefulReference,
+  carefulUnique,
+  carefulUpdate,
+  carefulValidation,
+} from './tests-careful';
 
 const lit = (value: unknown): string => JSON.stringify(value);
 
@@ -17,6 +27,13 @@ const HEADER = [
   "import { buildBody, call, disposeTestApp, expectRowMatches, makeRow, openTestApp, restartTestApp } from './helpers.ts';",
   '',
 ].join('\n');
+
+/** The same, with the helpers of a plan that needs careful sample rows. */
+const carefulHeader = (header: string): string =>
+  header.replace(/import \{([^}]+)\} from '\.\/helpers\.ts';/u, (_all, names: string) => {
+    const wanted = new Set([...names.split(',').map((name) => name.trim()), ...CAREFUL_IMPORTS]);
+    return `import { ${[...wanted].sort().join(', ')} } from './helpers.ts';`;
+  });
 
 const ACCESS_HEADER = [
   "import { sql } from 'drizzle-orm';",
@@ -77,12 +94,6 @@ const invariantFieldNames = (entity: SystemEntity): Set<string> => {
 
 const UPDATABLE = ['text', 'integer', 'number', 'boolean', 'date', 'datetime'];
 
-/** Whether a field ends a range that only its no-overlap rule keeps in order. */
-const endsLooseRange = (entity: SystemEntity, field: EntityField): boolean =>
-  entity.invariants.some(
-    (rule) => rule.kind === 'no-overlap' && rule.end === field.name && unorderedRange(entity, rule),
-  );
-
 /** A field an update test may change without tripping an invariant. */
 export const mutableFieldOf = (entity: SystemEntity): EntityField | undefined => {
   const reserved = invariantFieldNames(entity);
@@ -93,8 +104,6 @@ export const mutableFieldOf = (entity: SystemEntity): EntityField | undefined =>
     typed.find((field) => field.type === 'text' && !field.unique && free(field)) ??
     typed.find((field) => !field.unique && free(field)) ??
     typed.find((field) => field.type === 'text' && !field.unique) ??
-    // The end of a range may move further away; its start may not pass the end.
-    typed.find((field) => endsLooseRange(entity, field)) ??
     typed[0]
   );
 };
@@ -176,13 +185,9 @@ const update = (entity: SystemEntity): string[] => {
   const field = mutableFieldOf(entity);
   if (!field) return ['throw new Error(' + lit('no updatable field on ' + entity.name) + ');'];
   const patch = { [field.name]: updateValue(field) };
-  const further =
-    endsLooseRange(entity, field) && (field.type === 'integer' || field.type === 'number');
   return [
     'const row = await makeRow(ctx, ' + lit(entity.name) + ');',
-    'const patch = ' +
-      (further ? `{ ${lit(field.name)}: row[${lit(field.name)}] + 1 }` : lit(patch)) +
-      ';',
+    'const patch = ' + lit(patch) + ';',
     "const reply = await call(ctx, 'PATCH', " + base(entity) + " + '/' + row.id, patch);",
     'expect(reply.status).toBe(200);',
     'expectRowMatches(reply.body, patch, ' + lit(entity.name) + ');',
@@ -350,41 +355,6 @@ const blankLines = (entity: SystemEntity, fields: readonly string[], same: strin
       ];
 };
 
-/** Fields of a unique-together rule that may be empty: empty is one value, however it is sent. */
-const emptyLines = (entity: SystemEntity, fields: readonly string[]): string[] => {
-  const optional = entity.fields
-    .filter(({ name, required }) => !required && fields.includes(name))
-    .map(({ name }) => name);
-  if (optional.length === 0) return [];
-  const nothing = lit(Object.fromEntries(optional.map((name) => [name, null])));
-  return [
-    ...(filledFields(entity).length === 0
-      ? ['const empty = first;']
-      : [`const empty = await makeRow(ctx, ${lit(entity.name)}, ${nothing});`]),
-    'const again: Record<string, any> = {};',
-    `for (const key of ${lit(fields)}) again[key] = empty[key];`,
-    `const leftOut = await buildBody(ctx, ${lit(entity.name)}, again);`,
-    `expect((await call(ctx, 'POST', ${base(entity)}, leftOut)).status).toBe(409);`,
-    `for (const key of ${lit(optional)}) if (leftOut[key] === null) delete leftOut[key];`,
-    `expect((await call(ctx, 'POST', ${base(entity)}, leftOut)).status).toBe(409);`,
-    ...blankLines(entity, fields, 'again'),
-  ];
-};
-
-const rangeLines = (
-  entity: SystemEntity,
-  { start, end }: Extract<EntityInvariant, { readonly kind: 'no-overlap' }>,
-): string[] => [
-  '// A range that is empty or ends before it starts is no range.',
-  `const sound = await buildBody(ctx, ${lit(entity.name)});`,
-  `for (const [from, to] of [[sound[${lit(end)}], sound[${lit(start)}]], [sound[${lit(start)}], sound[${lit(start)}]]]) {`,
-  `  const refused = await call(ctx, 'POST', ${base(entity)}, { ...sound, ${lit(start)}: from, ${lit(end)}: to });`,
-  '  expect(refused.status).toBe(422);',
-  "  expect(refused.body.error.code).toBe('VALIDATION_FAILED');",
-  '}',
-  `expect((await call(ctx, 'PATCH', ${base(entity)} + '/' + apart.body.id, { ${lit(end)}: apart.body[${lit(start)}] })).status).toBe(422);`,
-];
-
 const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): string[] => {
   const name = lit(entity.name);
   switch (invariant.kind) {
@@ -515,7 +485,6 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         'expect(reply.status).toBe(409);',
         "expect(reply.body.error.code).toBe('CONFLICT');",
         'expect(reply.body.error.message).toBe(' + lit(invariant.message) + ');',
-        ...emptyLines(entity, invariant.fields),
       ];
     case 'no-overlap': {
       const lines = [
@@ -534,7 +503,6 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
         "const reply = await call(ctx, 'POST', " + base(entity) + ', clash);',
         'expect(reply.status).toBe(409);',
         "expect(reply.body.error.code).toBe('CONFLICT');",
-        ...blankLines(entity, invariant.scope, 'overrides'),
         // An update must be refused too: move a separate row in the same scope onto the occupied range.
         'const scopeOnly: Record<string, unknown> = {};',
         'for (const key of ' + lit(invariant.scope) + ') scopeOnly[key] = first[key];',
@@ -557,7 +525,6 @@ const invariantTests = (entity: SystemEntity, invariant: EntityInvariant): strin
           '] });',
         'expect(onto.status).toBe(409);',
         "expect(onto.body.error.code).toBe('CONFLICT');",
-        ...(unorderedRange(entity, invariant) ? rangeLines(entity, invariant) : []),
       ];
       if (invariant.ignoreWhen) {
         const transition = entity.invariants.find(
@@ -684,42 +651,54 @@ const bodyFor = (
   const unresolved = (): { error: string } => ({
     error: 'predicate ' + predicate.id + ' target does not resolve: ' + predicate.target,
   });
+  const care = needsCare(model);
+  const ruleTests = care ? carefulInvariant : invariantTests;
   if (predicate.kind === 'invariant') {
     const found = invariantFor(model, predicate.target);
     if (!found) return unresolved();
-    return { entity: found.entity, lines: invariantTests(found.entity, found.invariant) };
+    return { entity: found.entity, lines: ruleTests(found.entity, found.invariant) };
   }
   if (predicate.kind === 'db-unique' && predicate.target.split('.').length > 1) {
     // A unique-together rule is targeted by its invariant id; a unique field by its name.
     const shared = invariantFor(model, predicate.target);
     if (shared && shared.invariant.kind === 'unique-together') {
-      return { entity: shared.entity, lines: invariantTests(shared.entity, shared.invariant) };
+      return { entity: shared.entity, lines: ruleTests(shared.entity, shared.invariant) };
     }
   }
   const entity = entityFor(model, predicate.target);
   if (!entity) return unresolved();
   switch (predicate.kind) {
     case 'api-create-read':
-      return { entity, lines: createRead(entity) };
+      return {
+        entity,
+        lines: care ? carefulCreateRead(entity, filterChecks(entity)) : createRead(entity),
+      };
     case 'api-update':
-      return { entity, lines: update(entity) };
+      return { entity, lines: care ? carefulUpdate(entity) : update(entity) };
     case 'api-delete':
-      return { entity, lines: remove(entity) };
+      return { entity, lines: care ? carefulDelete(entity) : remove(entity) };
     case 'api-validation':
-      return { entity, lines: validation(entity) };
+      return { entity, lines: care ? carefulValidation(entity) : validation(entity) };
     case 'api-not-found':
       return { entity, lines: notFound(entity) };
     case 'db-unique': {
       const field = fieldOf(entity, predicate.target.split('.')[1]);
       if (!field) return unresolved();
-      return { entity, lines: uniqueField(entity, field) };
+      return {
+        entity,
+        lines: care ? carefulUnique(entity, field.name) : uniqueField(entity, field),
+      };
     }
     case 'db-reference': {
       const field = fieldOf(entity, predicate.target.split('.')[1]);
       if (!field || field.type !== 'reference') return unresolved();
-      return { entity, lines: referenceField(model, entity, field) };
+      return {
+        entity,
+        lines: care ? carefulReference(model, entity, field) : referenceField(model, entity, field),
+      };
     }
     case 'persistence-restart':
+      if (care) return { entity, lines: carefulPersistence(entity) };
       return {
         entity,
         lines: [
@@ -758,7 +737,11 @@ export const predicateTest = (model: SystemDataModel, predicate: AcceptancePredi
 
 const baseline = (model: SystemDataModel): string => {
   const paths = model.entities.map(
-    (entity) => "    expect(doc.body.paths['/api/" + entity.plural + "']).toBeDefined();",
+    ({ plural, operations }) =>
+      "    expect(doc.body.paths['/api/" +
+      plural +
+      (operations.includes('list') || operations.includes('create') ? '' : '/{id}') +
+      "']).toBeDefined();",
   );
   return [
     "  it('serves the health endpoint and an OpenAPI 3.1 document', async () => {",
@@ -778,7 +761,10 @@ const baseline = (model: SystemDataModel): string => {
   ].join('\n');
 };
 
-const suite = (name: string, blocks: readonly string[], header = HEADER): string =>
+const headerFor = (model: SystemDataModel, header: string): string =>
+  needsCare(model) ? carefulHeader(header) : header;
+
+const suite = (name: string, blocks: readonly string[], header: string): string =>
   [header, 'describe(' + lit(name) + ', () => {', ...blocks, '});', ''].join('\n');
 
 /** One file, so the suite starts one database for all of these and copies it for each test. */
@@ -792,7 +778,7 @@ export const apiTestSource = (spec: ImplementationSpecV1): string => {
       baseline(spec.dataModel),
       ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
     ],
-    spec.dataModel.access === undefined ? HEADER : ACCESS_HEADER,
+    headerFor(spec.dataModel, spec.dataModel.access === undefined ? HEADER : ACCESS_HEADER),
   );
 };
 
@@ -812,8 +798,12 @@ export const persistenceTestSource = (spec: ImplementationSpecV1): string => {
     '    }',
     '  }, 60000);',
   ].join('\n');
-  return suite('generated persistence', [
-    healthAfterRestart,
-    ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
-  ]);
+  return suite(
+    'generated persistence',
+    [
+      healthAfterRestart,
+      ...predicates.map((predicate) => predicateTest(spec.dataModel, predicate)),
+    ],
+    headerFor(spec.dataModel, HEADER),
+  );
 };

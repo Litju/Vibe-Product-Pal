@@ -9,6 +9,7 @@ import {
 } from '../system-access';
 import type { SystemDataModel, SystemEntity } from '../system-data-model';
 import { swap } from './access-server';
+import { isTight, needsCare } from './sample-rows';
 import { mutableFieldOf, updateValue } from './tests-api';
 
 /** The generated tests of an app with an access contract: one for each auth predicate. */
@@ -96,12 +97,12 @@ export const addMember = async (admin: TestContext, name: string, role: string):
 `;
 
 /** tests/helpers.ts where every request has a person behind it. */
-export const accessHelpers = (source: string, access: SystemAccess): string => {
+export const accessHelpers = (source: string, access: SystemAccess, care: boolean): string => {
   const start = source.indexOf('const open = async');
   const end = source.indexOf('export interface Reply {');
   if (start < 0 || end < start) throw new Error('tests/helpers.ts has another shape.');
   const helpers = source.slice(0, start) + ACCOUNT_HELPERS + source.slice(end);
-  return adaptHelpers(helpers) + actorHelpers(access);
+  return adaptHelpers(helpers) + actorHelpers(access, care);
 };
 
 const adaptHelpers = (helpers: string): string =>
@@ -150,7 +151,7 @@ const adaptHelpers = (helpers: string): string =>
     ] as const
   ).reduce((text, [from, to]) => swap(text, from, to), helpers);
 
-const actorHelpers = (access: SystemAccess): string =>
+const actorHelpers = (access: SystemAccess, care: boolean): string =>
   [
     '/**',
     ' * A body that actor may send. The rows it points at come from the administrator, except where',
@@ -162,7 +163,7 @@ const actorHelpers = (access: SystemAccess): string =>
     "    if (field.type !== 'reference' || !field.required) continue;",
     "    const target = field.references ?? '';",
     '    const maker = entityNamed(target).ownReadRoles.includes(actor.role) ? actor : admin;',
-    '    parents[field.name] = (await makeRow(maker, target)).id;',
+    '    parents[field.name] = (await ' + (care ? 'anyRow' : 'makeRow') + '(maker, target)).id;',
     '  }',
     '  return buildBody(actor, entityName, parents);',
     '};',
@@ -185,7 +186,9 @@ export const ownReadRoles = (access: SystemAccess, entity: string): string[] =>
 const path = (entity: SystemEntity): string => lit('/api/' + entity.plural);
 const one = (entity: SystemEntity, row: string): string => `${path(entity)} + '/' + ${row}.id`;
 
-const patchFor = (entity: SystemEntity): string | null => {
+/** A change of `row`, written out, or null. Careful helpers work it out from the row itself. */
+const patchFor = (entity: SystemEntity, care: boolean): string | null => {
+  if (care) return `await changeOf(ctx, ${lit(entity.name)}, row, false)`;
   const field = mutableFieldOf(entity);
   return field === undefined ? null : lit({ [field.name]: updateValue(field) });
 };
@@ -208,14 +211,23 @@ const canCreate = (
     );
   });
 
-const tenantTest = (entity: SystemEntity): string[] => {
-  const patch = patchFor(entity);
+const tenantTest = (entity: SystemEntity, care: boolean): string[] => {
+  const patch = patchFor(entity, care);
   const has = (operation: SystemEntity['operations'][number]) =>
     entity.operations.includes(operation);
   const unique = entity.fields.find((field) => field.unique && field.type !== 'reference');
   const reference = entity.fields.find((field) => field.type === 'reference');
+  const writes = !care || has('create') || has('update');
+  /** Sends a body of the other organization. An entity without `create` takes it as a change. */
+  const sends = (body: string): string =>
+    care
+      ? 'await submit(other, ' + lit(entity.name) + ', ' + body + ')'
+      : "await call(other, 'POST', " + path(entity) + ', ' + body + ')';
   return [
-    'const row = await makeRow(ctx, ' + lit(entity.name) + ');',
+    'const row = await makeRow(ctx, ' +
+      lit(entity.name) +
+      (care && unique !== undefined ? ', {}, [' + lit(unique.name) + ']' : '') +
+      ');',
     "const other = await signUp(ctx, 'other');",
     ...(has('read')
       ? [
@@ -244,20 +256,24 @@ const tenantTest = (entity: SystemEntity): string[] => {
     ...(has('read')
       ? ["expect((await call(ctx, 'GET', " + one(entity, 'row') + ')).body).toEqual(row);']
       : []),
-    ...(reference === undefined
+    ...(reference === undefined || !writes
       ? []
       : [
-          'const foreign = await makeRow(ctx, ' + lit(reference.references) + ');',
+          'const foreign = await ' +
+            (care ? 'anyRow' : 'makeRow') +
+            '(ctx, ' +
+            lit(reference.references) +
+            ');',
           'const pointing = await buildBody(other, ' +
             lit(entity.name) +
             ', { ' +
             lit(reference.name) +
             ': foreign.id });',
-          "const refused = await call(other, 'POST', " + path(entity) + ', pointing);',
+          'const refused = ' + sends('pointing') + ';',
           'expect(refused.status).toBe(422);',
           'expect(typeof refused.body.error.fields[' + lit(reference.name) + "]).toBe('string');",
         ]),
-    ...(unique === undefined
+    ...(unique === undefined || !writes
       ? []
       : [
           '// A value that must be unique is unique in one organization, not in all of them.',
@@ -268,28 +284,46 @@ const tenantTest = (entity: SystemEntity): string[] => {
             ': row[' +
             lit(unique.name) +
             '] });',
-          "expect((await call(other, 'POST', " + path(entity) + ', same)).status).toBe(201);',
+          'expect((' + sends('same') + ').status).toBe(201);',
         ]),
   ];
 };
 
-const roleTest = (model: SystemDataModel, access: SystemAccess, entity: SystemEntity): string[] => {
+const roleTest = (
+  model: SystemDataModel,
+  access: SystemAccess,
+  entity: SystemEntity,
+  care: boolean,
+): string[] => {
   const rule = entityAccessFor(access, entity.name);
-  const patch = patchFor(entity);
+  const patch = patchFor(entity, care);
+  // The plan may name the operations in any order, but a deleted row can no longer be changed.
+  const last = (operation: string): number => (operation === 'delete' ? 1 : 0);
+  const operations = [...entity.operations].sort((left, right) => last(left) - last(right));
   const lines: string[] = [];
   for (const { name: role } of access.roles.filter(({ name }) => name !== 'admin')) {
     const allowed = (operation: SystemEntity['operations'][number]) =>
       rolesFor(rule, operation).includes(role);
     lines.push('{', `  const actor = await addMember(ctx, ${lit(role)}, ${lit(role)});`);
-    lines.push('  const row = await makeRow(ctx, ' + lit(entity.name) + ');');
+    const tight = care && isTight(entity);
+    // Where only a few rows fit, one of an earlier role serves as well.
+    lines.push(
+      tight
+        ? `  const row = await anyRow(ctx, ${lit(entity.name)});`
+        : '  const row = await makeRow(ctx, ' + lit(entity.name) + ');',
+    );
     const expects = (request: string, status: number) =>
       lines.push(`  expect((await call(actor, ${request})).status).toBe(${status});`);
-    for (const operation of entity.operations) {
+    for (const operation of operations) {
       const refused = !allowed(operation);
       if (operation === 'list') expects(`'GET', ${path(entity)}`, refused ? 403 : 200);
       if (operation === 'create') {
         if (refused)
           expects(`'POST', ${path(entity)}, await buildBody(ctx, ${lit(entity.name)})`, 403);
+        else if (canCreate(model, access, entity, role) && tight)
+          lines.push(
+            `  expect([201, 409]).toContain((await call(actor, 'POST', ${path(entity)}, await bodyFor(actor, ctx, ${lit(entity.name)}))).status);`,
+          );
         else if (canCreate(model, access, entity, role))
           expects(`'POST', ${path(entity)}, await bodyFor(actor, ctx, ${lit(entity.name)})`, 201);
       }
@@ -316,9 +350,14 @@ export const ownRowsActor = (
     canCreate(model, access, entity, role),
   );
 
-const ownRowsTest = (access: SystemAccess, entity: SystemEntity, role: string): string[] => {
+const ownRowsTest = (
+  access: SystemAccess,
+  entity: SystemEntity,
+  role: string,
+  care: boolean,
+): string[] => {
   const rule = entityAccessFor(access, entity.name);
-  const patch = patchFor(entity);
+  const patch = patchFor(entity, care);
   const hidden = limitedToOwnRows(rule, role, 'read');
   const allowed = (operation: SystemEntity['operations'][number]) =>
     entity.operations.includes(operation) && rolesFor(rule, operation).includes(role);
@@ -359,6 +398,7 @@ const guardTest = (
   access: SystemAccess,
   entity: SystemEntity,
   guard: AccessGuard,
+  care: boolean,
 ): string[] => {
   const rule = entityAccessFor(access, entity.name);
   const refusedRoles = access.roles.map(({ name }) => name).filter((r) => !guard.roles.includes(r));
@@ -369,19 +409,48 @@ const guardTest = (
   if (role === undefined)
     return ['expect(ROLES.length).toBeGreaterThan(0); // Every role may do this.'];
   const actor = `const actor = await addMember(ctx, 'outsider', ${lit(role)});`;
+  const name = lit(entity.name);
+  if (care && !entity.operations.includes('create') && steps === null)
+    return [
+      actor,
+      `const row = await makeRow(ctx, ${name});`,
+      `expect([403, 404]).toContain((await call(actor, 'PATCH', ${one(entity, 'row')}, { ${lit(guard.field)}: ${lit(guard.values[0])} })).status);`,
+    ];
+  if (care && (!entity.operations.includes('update') || steps === null))
+    return [
+      actor,
+      `const body = await buildBody(ctx, ${name}, { ${lit(guard.field)}: ${lit(guard.values[0])} });`,
+      `expect((await call(actor, 'POST', ${path(entity)}, body)).status).toBe(403);`,
+    ];
   if (!entity.operations.includes('update') || steps === null)
     return [
       actor,
       `const body = { ...(await buildBody(ctx, ${lit(entity.name)})), ...${change(guard.values[0]!)} };`,
       `expect((await call(actor, 'POST', ${path(entity)}, body)).status).toBe(403);`,
     ];
-  const patch = patchFor(entity);
+  const patch = patchFor(entity, care);
   const last = steps.at(-1)!;
   const maker = canCreate(model, access, entity, role)
     ? `await makeRowAs(actor, ctx, ${lit(entity.name)})`
     : `await makeRow(ctx, ${lit(entity.name)})`;
   // A role that cannot see the row at all is told that it does not exist.
   const refused = '.toSatisfy((status: number) => status === 403 || status === 404)';
+  if (care)
+    return [
+      actor,
+      `const start = ${maker};`,
+      `let row = await advance(ctx, ${name}, start, ${lit(guard.field)}, ${lit(steps.slice(0, -1))});`,
+      `const change = await stateChange(ctx, ${name}, row, ${lit(guard.field)}, ${lit(last)});`,
+      `expect((await call(actor, 'PATCH', ${one(entity, 'row')}, change)).status)${refused};`,
+      `const reply = await call(ctx, 'PATCH', ${one(entity, 'row')}, change);`,
+      'expect(reply.status).toBe(200);',
+      'row = reply.body;',
+      `expect((await call(actor, 'PATCH', ${one(entity, 'row')}, ${patch!})).status)${refused};`,
+      ...(entity.operations.includes('delete')
+        ? [`expect((await call(actor, 'DELETE', ${one(entity, 'row')})).status)${refused};`]
+        : []),
+      `expect((await readBack(ctx, ${name}, row.id)).body).toEqual(row);`,
+    ];
   return [
     actor,
     `const row = ${maker};`,
@@ -587,15 +656,16 @@ export const authTestLines = (
   const [name, guardId] = predicate.target.split('.');
   const entity = model.entities.find((candidate) => candidate.name === name);
   if (entity === undefined || access === undefined) return null;
-  if (predicate.kind === 'auth-tenant') return tenantTest(entity);
-  if (predicate.kind === 'auth-role') return roleTest(model, access, entity);
+  const care = needsCare(model);
+  if (predicate.kind === 'auth-tenant') return tenantTest(entity, care);
+  if (predicate.kind === 'auth-role') return roleTest(model, access, entity, care);
   if (predicate.kind === 'auth-own-rows') {
     const role = ownRowsActor(model, access, entity);
-    return role === undefined ? null : ownRowsTest(access, entity, role);
+    return role === undefined ? null : ownRowsTest(access, entity, role, care);
   }
   const guard = entityAccessFor(access, entity.name).guards?.find(({ id }) => id === guardId);
   return predicate.kind === 'auth-guard' && guard !== undefined
-    ? guardTest(model, access, entity, guard)
+    ? guardTest(model, access, entity, guard, care)
     : null;
 };
 

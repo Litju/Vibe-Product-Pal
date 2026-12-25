@@ -90,6 +90,9 @@ const SIGNED_IN_HEADER =
   '\n' +
   UI_SESSION;
 
+/** An address in single quotes. Entity plurals are snake_case, so nothing needs escaping. */
+const quoted = (address: string): string => "'" + address + "'";
+
 /** The route a screen or navigation predicate names in its statement, or null. */
 export const routeOf = (predicate: AcceptancePredicate): string | null => {
   const match = / at (\/\S*?)\.?$/.exec(predicate.statement);
@@ -112,11 +115,11 @@ const screenTest = (predicate: AcceptancePredicate, plural: string): string =>
     '  }, 60000);',
   ].join('\n');
 
-const rootTest = (predicate: AcceptancePredicate): string =>
+const shownTest = (predicate: AcceptancePredicate, address: string): string =>
   [
     '  it(' + titled(predicate) + ', () => {',
     "    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ items: [], total: 0 })));",
-    "    window.history.pushState({}, '', '/');",
+    "    window.history.pushState({}, '', " + quoted(address) + ');',
     '    const { container } = render(<App />);',
     // The shell or an error message also has text; only this screen carries its own id.
     '    const shown = container.querySelector(' +
@@ -136,13 +139,18 @@ export const assertableScreens = (
     if (predicate.kind !== 'ui-screen') continue;
     const route = routeOf(predicate);
     if (route === '/') {
-      out.push({ predicate, test: rootTest(predicate) });
+      out.push({ predicate, test: shownTest(predicate, '/') });
       continue;
     }
     const entity = model.entities.find(
       (candidate) => route !== null && route === '/' + candidate.plural,
     );
-    if (entity) out.push({ predicate, test: screenTest(predicate, entity.plural) });
+    if (entity === undefined) continue;
+    // Rows that the API does not list cannot be asked for, so the screen itself has to do.
+    const test = entity.operations.includes('list')
+      ? screenTest(predicate, entity.plural)
+      : shownTest(predicate, '/' + entity.plural);
+    out.push({ predicate, test });
   }
   return out;
 };
@@ -256,8 +264,19 @@ const formTest = (
   const fields = form.fields.flatMap(
     (name) => entity.fields.find((field) => field.name === name) ?? [],
   );
+  // A label is read as a person sees it: with single spaces.
+  const seen = fields.map((field) =>
+    (field.required ? field.label + ' (required)' : field.label).trim().replace(/\s+/gu, ' '),
+  );
+  const control = (index: number, type = ''): string => {
+    const nth = seen.slice(0, index).filter((label) => label === seen[index]).length;
+    return seen.filter((label) => label === seen[index]).length === 1
+      ? 'within(form).getByLabelText' + type + '(' + lit(seen[index]) + ')'
+      : 'within(form).getAllByLabelText' + type + '(' + lit(seen[index]) + ')[' + nth + ']!';
+  };
   const entries = fields.map((field, index) => ({
-    label: field.required ? field.label + ' (required)' : field.label,
+    control: control(index),
+    select: control(index, '<HTMLSelectElement>'),
     choice: field.type === 'enum' || field.type === 'reference',
     skip: field.type === 'boolean',
     name: field.name,
@@ -283,19 +302,19 @@ const formTest = (
       .flatMap((entry) =>
         entry.choice
           ? [
-              '    await waitFor(() => expect(within(form).getByLabelText<HTMLSelectElement>(' +
-                lit(entry.label) +
-                ').options.length).toBeGreaterThan(1));',
-              '    fireEvent.change(within(form).getByLabelText(' +
-                lit(entry.label) +
-                '), { target: { value: within(form).getByLabelText<HTMLSelectElement>(' +
-                lit(entry.label) +
-                ').options[1]?.value } });',
+              '    await waitFor(() => expect(' +
+                entry.select +
+                '.options.length).toBeGreaterThan(1));',
+              '    fireEvent.change(' +
+                entry.control +
+                ', { target: { value: ' +
+                entry.select +
+                '.options[1]?.value } });',
             ]
           : [
-              '    fireEvent.change(within(form).getByLabelText(' +
-                lit(entry.label) +
-                '), { target: { value: ' +
+              '    fireEvent.change(' +
+                entry.control +
+                ', { target: { value: ' +
                 lit(entry.type) +
                 ' } });',
             ],
