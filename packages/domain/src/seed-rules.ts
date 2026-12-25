@@ -1,4 +1,4 @@
-import { blankAsNull } from './rule-support';
+import { blankAsNull, contradiction } from './rule-support';
 import {
   parseSystemDataModel,
   type DataModelResult,
@@ -144,11 +144,17 @@ export const seedRuleProblem = (
 
 /**
  * Parses a data model that is being written now. Its seed rows go into the database directly, so
- * they are held to the model's own rules here. A saved model is read with parseSystemDataModel,
+ * they are held to the model's own rules here, and rules that no row can keep are refused. A saved model is read with parseSystemDataModel,
  * which does not look at this: a project saved before the check existed must still open.
  */
 export const parseNewSystemDataModel = (value: unknown): DataModelResult => {
   const parsed = parseSystemDataModel(value);
-  const problem = parsed.ok ? seedRuleProblem(parsed.value) : null;
+  if (!parsed.ok) return parsed;
+  for (const [index, entity] of parsed.value.entities.entries()) {
+    const message = contradiction(entity);
+    if (message !== null)
+      return { ok: false, path: `dataModel.entities[${index}].invariants`, message };
+  }
+  const problem = seedRuleProblem(parsed.value);
   return problem === null ? parsed : { ok: false, ...problem };
 };

@@ -173,7 +173,7 @@ const dataModelEntity = z.object({
     .max(20)
     .optional()
     .describe(
-      'Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row.',
+      'Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row. The rows must keep every rule of this data model, for example no more open rows than a limit allows and every field a state requires; otherwise the proposal is refused.',
     ),
   traceIds: trace,
 });
