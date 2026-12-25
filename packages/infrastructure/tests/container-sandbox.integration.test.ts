@@ -6,10 +6,20 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   workspaceFingerprintFor,
   type CanonicalSourceFile,
+  type ExecutionSandboxPort,
   type SandboxHandle,
 } from '@vibeproductpal/application';
-import { ContainerExecutionSandboxPort, DockerCliRuntime } from '../src';
-import { EGRESS_GATE_ALIAS, EGRESS_GATE_SCRIPT, RUNTIME_IMAGE_TAG } from '../src/container-assets';
+import {
+  ContainerExecutionSandboxPort,
+  DockerCliRuntime,
+  SelectedLocalExecutionSandboxPort,
+} from '../src';
+import {
+  EGRESS_GATE_ALIAS,
+  EGRESS_GATE_SCRIPT,
+  NETWORK_PROBE_SCRIPT,
+  RUNTIME_IMAGE_TAG,
+} from '../src/container-assets';
 
 /**
  * Real-engine canaries. Skipped unless VPP_CONTAINER_TESTS=1, because they pull and
@@ -39,9 +49,12 @@ const BASE_PACKAGE = {
 const LOCKFILE =
   "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n";
 
-const owners = new Map<string, ContainerExecutionSandboxPort>();
+const owners = new Map<string, ExecutionSandboxPort>();
 /** A session belongs to the port instance that created it. */
-const newHandle = async (name: string, owner = port): Promise<SandboxHandle> => {
+const newHandle = async (
+  name: string,
+  owner: ExecutionSandboxPort = port,
+): Promise<SandboxHandle> => {
   const handle = await owner.ensurePrototypeSession({
     projectId: `canary-${name}`,
     sessionId: randomUUID(),
@@ -165,6 +178,29 @@ afterAll(async () => {
 }, 300_000);
 
 describe.skipIf(!enabled)('container sandbox canaries (real Docker)', { timeout: 900_000 }, () => {
+  it('is checked by a probe that can tell a closed network from one that leads to the host', async () => {
+    const seen = async (...options: string[]) => {
+      const name = `vpp-canary-net-${randomUUID().slice(0, 8)}`;
+      expect((await runtime.invoke(['network', 'create', ...options, name])).exitCode).toBe(0);
+      try {
+        const { stdout } = await runtime.invoke(
+          ['run', '--rm', '--network', name, RUNTIME_IMAGE_TAG, 'node', '-e', NETWORK_PROBE_SCRIPT],
+          { timeoutMs: 60_000 },
+        );
+        return JSON.parse(stdout) as unknown;
+      } finally {
+        await runtime.invoke(['network', 'rm', name]);
+      }
+    };
+    const isolated = ['--opt', 'com.docker.network.bridge.gateway_mode_ipv4=isolated'];
+    expect(await seen('--internal', ...isolated)).toEqual({
+      egressBlocked: true,
+      hostBlocked: true,
+    });
+    expect(await seen('--internal')).toEqual({ egressBlocked: true, hostBlocked: false });
+    expect(await seen()).toEqual({ egressBlocked: false, hostBlocked: false });
+  });
+
   it('cannot read a file that lives in a host temp directory', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'vpp-canary-host-'));
     hostDirectories.push(directory);
@@ -569,6 +605,31 @@ const direct = new Promise((resolve) => {
         .invoke(['network', 'rm', network], { timeoutMs: 30_000 })
         .catch(() => undefined);
     }
+  });
+
+  it('keeps a running app through another setup of the computer, then stops it by project alone', async () => {
+    const selected = new SelectedLocalExecutionSandboxPort();
+    const sandbox = await newHandle('setup-again', selected);
+    const revision = await load(sandbox, fullstackFiles(), fullstackBase);
+    const preview = await selected.preview({ sandbox, ...revision, action: 'start' });
+    const before = await selected.runningApps(sandbox.projectId);
+    expect(before).toMatchObject([
+      { url: preview.url, sourceFingerprint: revision.workspaceFingerprint },
+    ]);
+
+    expect((await selected.prepare()).ok).toBe(true);
+    expect(await selected.runningApps(sandbox.projectId)).toEqual(before);
+    expect((await fetch(`${preview.url}/api/health`)).status).toBe(200);
+
+    expect(await selected.stopApps(sandbox.projectId)).toBe(1);
+    expect(await selected.stopApps(sandbox.projectId)).toBe(0);
+    await expect(
+      fetch(`${preview.url}/api/health`, { signal: AbortSignal.timeout(3_000) }),
+    ).rejects.toBeDefined();
+    // The sandbox is still there for the next start, and goes as a whole when it ends.
+    expect((await labelledLeftovers(sandbox.id)).length).toBeGreaterThan(0);
+    await selected.stopPrototypeSession(sandbox.projectId);
+    expect(await labelledLeftovers(sandbox.id)).toEqual([]);
   });
 
   it('leaves no labelled container, network or volume after destroy', async () => {

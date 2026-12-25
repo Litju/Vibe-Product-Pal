@@ -4,6 +4,8 @@ import type {
   ImplementationGap,
   ImplementationSpecV1,
 } from '../implementation-spec';
+import { ACCESS_CSS, accessClientFiles } from './access-client';
+import { swap } from './access-server';
 import { apiModule } from './client-entity';
 import {
   APP_ERROR_BOUNDARY_TSX,
@@ -395,7 +397,7 @@ const compile = (spec: ImplementationSpecV1, design: DesignSceneArtifactV1) => {
   return { compiled, gaps: gaps.gaps };
 };
 
-const appSource = (productName: string, compiled: ScreenCompilation): string => {
+const openAppSource = (productName: string, compiled: ScreenCompilation): string => {
   const screenImports = compiled.routes.map(
     (route) =>
       'import { ' +
@@ -495,6 +497,29 @@ const appSource = (productName: string, compiled: ScreenCompilation): string => 
   ].join('\n');
 };
 
+/** The same app behind the sign-in gate, with the pages for members and the account. */
+const signedInAppSource = (source: string): string =>
+  (
+    [
+      [
+        "import { AppLink } from './components/AppLink';\n",
+        "import { AccountPage } from './auth/Account';\nimport { AccountNav, Gate } from './auth/Gate';\nimport { MembersPage } from './auth/Members';\nimport { AppLink } from './components/AppLink';\n",
+      ],
+      [
+        'const ROUTES: readonly Route[] = [\n',
+        'const ROUTES: readonly Route[] = [\n  { path: "/auth/members", title: "Members", Screen: MembersPage },\n  { path: "/auth/account", title: "Account", Screen: AccountPage },\n',
+      ],
+      [
+        'export default function App() {\n',
+        'export default function App() {\n  return (\n    <Gate product={PRODUCT_NAME}>\n      <Screens />\n    </Gate>\n  );\n}\n\nfunction Screens() {\n',
+      ],
+      [
+        '        <button type="button" className="button" onClick={goBack}>Back</button>\n',
+        '        <AccountNav />\n        <button type="button" className="button" onClick={goBack}>Back</button>\n',
+      ],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), source);
+
 /** The design gaps a generated client cannot honour, with the reason for each. */
 export function collectDesignGaps(
   spec: ImplementationSpecV1,
@@ -513,6 +538,8 @@ export function generateClientFiles(
 ): readonly GeneratedFile[] {
   const { compiled } = compile(spec, design);
   const productName = spec.productName;
+  const { access } = spec.dataModel;
+  const app = openAppSource(productName, compiled);
   const files: GeneratedFile[] = [
     {
       path: 'index.html',
@@ -534,12 +561,18 @@ export function generateClientFiles(
       ].join('\n'),
     },
     { path: 'src/main.tsx', content: MAIN_TSX },
-    { path: 'src/App.tsx', content: appSource(productName, compiled) },
+    { path: 'src/App.tsx', content: access === undefined ? app : signedInAppSource(app) },
     { path: 'src/router.ts', content: ROUTER_TS },
     { path: 'src/api.ts', content: apiModule(spec.dataModel) },
     {
       path: 'src/styles.css',
-      content: compiled.tokensCss + '\n' + BASE_CSS + '\n' + compiled.nodeCss,
+      content:
+        compiled.tokensCss +
+        '\n' +
+        BASE_CSS +
+        (access === undefined ? '' : ACCESS_CSS) +
+        '\n' +
+        compiled.nodeCss,
     },
     { path: 'src/components/forms.ts', content: FORMS_TS },
     { path: 'src/components/FieldInput.tsx', content: FIELD_INPUT_TSX },
@@ -548,6 +581,7 @@ export function generateClientFiles(
     { path: 'src/components/Feedback.tsx', content: FEEDBACK_TSX },
     { path: 'src/components/AppLink.tsx', content: APP_LINK_TSX },
     { path: 'src/components/NotFound.tsx', content: NOT_FOUND_TSX },
+    ...(access === undefined ? [] : accessClientFiles(access)),
     ...compiled.files.map((file) => ({ path: file.path, content: file.content })),
   ];
   return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

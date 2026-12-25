@@ -10,6 +10,7 @@ import type { CheckProfile, CheckStep } from './app-status';
 import type {
   AcceptedSnapshot,
   Arena,
+  ProductDiscovery,
   ProductPalSuggestion,
   ProductProject,
   SystemPayloadV1,
@@ -41,7 +42,13 @@ export const BRAINSTORM_CATEGORIES = [
 export type BrainstormCategory = (typeof BRAINSTORM_CATEGORIES)[number];
 
 /** The states a brief field can actually be in. */
-export const DECISION_STATES = ['Not discussed', 'Confirmed', 'Rejected', 'Unresolved'] as const;
+export const DECISION_STATES = [
+  'Not discussed',
+  'Proposed',
+  'Confirmed',
+  'Rejected',
+  'Unresolved',
+] as const;
 
 export type BrainstormDecisionState = (typeof DECISION_STATES)[number];
 
@@ -74,6 +81,8 @@ export interface BrainstormPayload {
   readonly directions: readonly BrainstormDirection[];
   readonly unresolvedItems: readonly string[];
   readonly contradictions: readonly string[];
+  /** Requirements and everything behind them. Absent in plans saved before it existed. */
+  readonly discovery?: ProductDiscovery;
 }
 
 export interface ProductRuntimeView {
@@ -123,7 +132,10 @@ export interface DesignSessionSnapshot extends ArenaSnapshotBase {
 
 export type PrototypeVerification = 'not-checked' | 'running' | 'passed' | 'failed' | 'stale';
 
-/** `ended` is an app that was running and no longer is, without anyone pressing Stop. */
+/**
+ * `ended` is an app that was running and no longer is, without anyone pressing Stop. `unknown`
+ * is when the server cannot say whether one runs, so stopping it is still offered.
+ */
 export type AppPreviewStatus =
   | 'idle'
   | 'preparing'
@@ -131,6 +143,7 @@ export type AppPreviewStatus =
   | 'running'
   | 'stopping'
   | 'failed'
+  | 'unknown'
   | 'ended';
 
 /** The running app, as the server reported it. `outOfDate` once the source changed under it. */
@@ -198,11 +211,18 @@ export interface ArenaSessionBase<TSnapshot> {
 
 export interface BrainstormArenaSession extends ArenaSessionBase<BrainstormSessionSnapshot> {
   readonly applyBrainstorm: (decisionId: string, value: string) => SessionOutcome;
+  /** The person adds or changes what is behind the brief. */
+  readonly applyDiscovery: (request: {
+    readonly add?: readonly Readonly<Record<string, unknown>>[];
+    readonly change?: readonly Readonly<Record<string, unknown>>[];
+  }) => SessionOutcome;
   readonly continueToSystem: () => boolean;
 }
 
 export interface SystemArenaSession extends ArenaSessionBase<SystemSessionSnapshot> {
   readonly reopenBrainstorm: () => SessionOutcome;
+  /** The person looked at parts the changed plan put in doubt, and they still fit. */
+  readonly keepParts: (partIds: readonly string[]) => SessionOutcome;
   readonly continueToDesign: () => boolean;
 }
 
@@ -219,6 +239,8 @@ export interface ProductArenaSession extends ArenaSessionBase<ProductSessionSnap
   readonly setUpComputer: () => SessionOutcome;
   /** Asks the server whether the app shown as running still is. */
   readonly checkAppPreview: () => Promise<void>;
+  /** Asks the server whether this project runs an app, also one this page did not start. */
+  readonly findRunningApp: () => Promise<void>;
   /** Rebuilds the app from the approved System and Design, keeping hand edits that conflict. */
   readonly regenerateProduct: () => Promise<SessionOutcome>;
   readonly stageSourceEdit: (path: string, content: string) => void;

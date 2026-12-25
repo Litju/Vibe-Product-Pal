@@ -4,6 +4,8 @@ import type {
   SystemDataModel,
   SystemEntity,
 } from '../system-data-model';
+import { blankAsNull, unorderedRange } from '../rule-support';
+import { entityAccessFor, type EntityAccess } from '../system-access';
 import { jsLiteral, jsString, pascalCase } from './naming';
 
 type Op = SystemEntity['operations'][number];
@@ -51,7 +53,11 @@ const zodBase = (field: EntityField): string => {
 
 /** A body field: create accepts an omitted field only with a default; nullable fields accept null. */
 const bodyField = (field: EntityField): string => {
-  const base = zodBase(field);
+  const base =
+    zodBase(field) +
+    (field.required && field.type === 'text'
+      ? '.regex(/\\S/u, { message: ' + jsString('must not be blank') + ' })'
+      : '');
   if (field.required) return field.defaultValue === undefined ? base : base + '.optional()';
   return base + '.nullable().optional()';
 };
@@ -84,6 +90,11 @@ const invariantFields = (entity: SystemEntity): string[] => {
       if (invariant.ignoreWhen !== undefined) names.add(invariant.ignoreWhen.field);
     }
     if (invariant.kind === 'transitions') names.add(invariant.field);
+    if (invariant.kind === 'required-when') names.add(invariant.field).add(invariant.when.field);
+    if (invariant.kind === 'limit') {
+      invariant.scope.forEach((name) => names.add(name));
+      if (invariant.ignoreWhen !== undefined) names.add(invariant.ignoreWhen.field);
+    }
   }
   names.delete('id');
   return [...names];
@@ -93,10 +104,51 @@ const ruleBlock = (
   entity: SystemEntity,
   invariant: EntityInvariant,
   table: string,
+  scoped: boolean,
 ): string | null => {
   switch (invariant.kind) {
     case 'unique-together':
+    // Checked where the whole change is known: see lockedCheck.
+    case 'locked-when':
       return null;
+    case 'required-when': {
+      const { field, when, message } = invariant;
+      const isText = entity.fields.find(({ name }) => name === field)?.type === 'text';
+      // Blank text says no more than nothing.
+      const missing = isText
+        ? `(merged.${field} ?? "").trim() === ""`
+        : `(merged.${field} === null || merged.${field} === undefined)`;
+      return [
+        `  if ((${jsLiteral(when.values)} as unknown[]).includes(merged.${when.field}) && ${missing})`,
+        `    throw new ApiError(422, "VALIDATION_FAILED", ${jsString(message)}, { ${field}: ${jsString(message)} });`,
+      ].join('\n');
+    }
+    case 'limit': {
+      const { scope, ignoreWhen: ignore, max } = invariant;
+      const message = jsString(invariant.message);
+      const same = (name: string) =>
+        `merged.${name} === null ? isNull(${table}.${name}) : eq(${table}.${name}, merged.${name})`;
+      const body = [
+        `await tx.execute(sql.raw(${jsString(`LOCK TABLE "${entity.plural}" IN SHARE ROW EXCLUSIVE MODE`)}));`,
+        'const counted: (SQL | undefined)[] = [',
+        ...(scoped ? [`  eq(${table}.organization_id, merged.organization_id),`] : []),
+        ...scope.map((name) => `  ${same(name)},`),
+        ...(ignore === undefined
+          ? []
+          : [
+              `  or(isNull(${table}.${ignore.field}), not(inArray(${table}.${ignore.field}, ${jsLiteral(ignore.values)}))),`,
+            ]),
+        '];',
+        `if (selfId !== null) counted.push(ne(${table}.id, selfId));`,
+        `const [others] = await tx.select({ total: count() }).from(${table}).where(and(...counted));`,
+        `if (Number(others?.total ?? 0) >= ${max}) throw new ApiError(409, "CONFLICT", ${message}, { ${scope[0]}: ${message} });`,
+      ];
+      const applies =
+        ignore === undefined
+          ? '  {'
+          : `  if (!(${jsLiteral(ignore.values)} as unknown[]).includes(merged.${ignore.field})) {`;
+      return [applies, ...body.map((line) => `    ${line}`), '  }'].join('\n');
+    }
     case 'ordered':
       return [
         '  if (merged.' +
@@ -136,6 +188,9 @@ const ruleBlock = (
           name +
           '),',
       );
+      const label = (name: string) =>
+        entity.fields.find((field) => field.name === name)?.label ?? name;
+      const inverted = jsString(`${label(end)} must be after ${label(start)}.`);
       const ignore = invariant.ignoreWhen;
       const ignoreLine =
         ignore === undefined
@@ -154,6 +209,13 @@ const ruleBlock = (
                 '))),',
             ];
       return [
+        // An empty or inverted range overlaps nothing, so it would pass the check below.
+        ...(unorderedRange(entity, invariant)
+          ? [
+              `  if (merged.${start} !== null && merged.${end} !== null && !before(merged.${start}, merged.${end}))`,
+              `    throw new ApiError(422, "VALIDATION_FAILED", ${inverted}, { ${end}: ${inverted} });`,
+            ]
+          : []),
         // A row that is itself ignored, such as a cancelled booking, takes no slot.
         '  if (merged.' +
           start +
@@ -170,6 +232,7 @@ const ruleBlock = (
           ') {',
         '    await tx.execute(sql.raw(' + jsString(lock) + '));',
         '    const clashes: (SQL | undefined)[] = [',
+        ...(scoped ? ['    eq(' + table + '.organization_id, merged.organization_id),'] : []),
         ...scope,
         '    lt(' + table + '.' + start + ', merged.' + end + '),',
         '    gt(' + table + '.' + end + ', merged.' + start + '),',
@@ -224,9 +287,99 @@ const ruleBlock = (
   }
 };
 
+/**
+ * What one entity's routes check about a row once the guard has let the request in: whose row
+ * it is, and whether the role may give it, or take it out of, a guarded value.
+ */
+const rowAccess = (
+  entity: SystemEntity,
+  rule: EntityAccess,
+  table: string,
+): { readonly lines: readonly string[]; readonly guarded: boolean; readonly owned: boolean } => {
+  const name = jsString(entity.name);
+  const guards = rule.guards ?? [];
+  const lines = [
+    '/** The rows this person can know about. A row outside them answers 404, as if it did not exist. */',
+    'const visible = (auth: Auth): SQL | undefined =>',
+    '  and(',
+    '    eq(' + table + '.organization_id, auth.organizationId),',
+    ...(rule.ownRows === undefined
+      ? []
+      : [
+          '    limitedToOwnRows(auth.role, ' +
+            name +
+            ", 'read') ? eq(" +
+            table +
+            '.created_by, auth.userId) : undefined,',
+        ]),
+    '  );',
+    '',
+  ];
+  if (rule.ownRows !== undefined)
+    lines.push(
+      "const checkOwner = (auth: Auth, operation: 'update' | 'delete', row: Row): void => {",
+      '  if (limitedToOwnRows(auth.role, ' +
+        name +
+        ', operation) && row.created_by !== auth.userId)',
+      "    throw new ApiError(403, 'FORBIDDEN', 'Your role can change only what you created.');",
+      '};',
+      '',
+    );
+  if (guards.length > 0)
+    lines.push(
+      '/** Values that only some roles may give a row. A row that holds one is theirs to change or delete. */',
+      'const GUARDS: readonly { field: keyof Row; values: readonly unknown[]; roles: readonly Role[]; message: string }[] = [',
+      ...guards.map(
+        ({ field, values, roles, message }) =>
+          '  { field: ' +
+          jsString(field) +
+          ', values: ' +
+          jsLiteral(values) +
+          ', roles: ' +
+          jsLiteral(roles) +
+          ', message: ' +
+          jsString(message) +
+          ' },',
+      ),
+      '];',
+      '',
+      'const checkGuards = (auth: Auth, ...states: readonly Partial<Row>[]): void => {',
+      '  for (const { field, values, roles, message } of GUARDS)',
+      '    if (!roles.includes(auth.role) && states.some((state) => values.includes(state[field])))',
+      "      throw new ApiError(403, 'FORBIDDEN', message, { [field]: message });",
+      '};',
+      '',
+    );
+  return { lines, guarded: guards.length > 0, owned: rule.ownRows !== undefined };
+};
+
+/** Someone who sees only their own rows of a kind may not point at another one either. */
+const referenceChecks = (entity: SystemEntity, model: SystemDataModel): string[] =>
+  entity.fields.flatMap((field) => {
+    const target = model.entities.find(({ name }) => name === field.references);
+    if (field.type !== 'reference' || target === undefined || model.access === undefined) return [];
+    if (entityAccessFor(model.access, target.name).ownRows === undefined) return [];
+    const table = target.plural + 'Table';
+    return [
+      '  if (typeof input.' +
+        field.name +
+        " === 'number' && limitedToOwnRows(auth.role, " +
+        jsString(target.name) +
+        ", 'read')) {",
+      '    const [own] = await tx.select({ id: ' + table + '.id }).from(' + table + ').where(and(',
+      '      eq(' + table + '.organization_id, auth.organizationId),',
+      '      eq(' + table + '.created_by, auth.userId),',
+      '      eq(' + table + '.id, input.' + field.name + '),',
+      '    )).limit(1);',
+      "    if (own === undefined) throw new ApiError(422, 'VALIDATION_FAILED', 'A referenced row does not exist.', { " +
+        field.name +
+        ": 'must reference an existing row' });",
+      '  }',
+    ];
+  });
+
 /** The route module for one entity. Routes exist only for the operations the entity declares. */
 export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): string => {
-  void model;
   const ops = new Set<Op>(entity.operations);
   const table = entity.plural + 'Table';
   const type = pascalCase(entity.name);
@@ -235,17 +388,69 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   const createFields = fields.map((field) => '  ' + field.name + ': ' + bodyField(field) + ',');
   const filters = filterable(entity);
   const datetimes = datetimeFields(entity);
+  const blanks = blankAsNull(entity);
   const defaultValues = new Map<string, string>();
   for (const field of fields)
     if (field.defaultValue !== undefined)
-      defaultValues.set(field.name, jsLiteral(field.defaultValue));
+      defaultValues.set(
+        field.name,
+        field.type === 'datetime'
+          ? 'new Date(' + jsLiteral(field.defaultValue) + ')'
+          : jsLiteral(field.defaultValue),
+      );
   for (const invariant of entity.invariants)
     if (invariant.kind === 'transitions')
       defaultValues.set(invariant.field, jsString(invariant.initial));
-  const defaults = [...defaultValues].map(([name, literal]) => name + ': ' + literal);
-  const hasRules = entity.invariants.some((invariant) => invariant.kind !== 'unique-together');
+  for (const { name, defaultValue } of blanks)
+    if (typeof defaultValue === 'string' && defaultValue.trim() === '')
+      defaultValues.set(name, 'null');
+  // An optional field left out of a new row is null, not undefined, so every rule sees it.
+  const leftOut = fields.filter(
+    ({ name, required }) =>
+      !required && !defaultValues.has(name) && invariantFields(entity).includes(name),
+  );
+  const defaults = [
+    ...leftOut.map(({ name }) => name + ': null'),
+    ...[...defaultValues].map(([name, literal]) => name + ': ' + literal),
+  ];
+  const hasRules = entity.invariants.some(
+    ({ kind }) => kind !== 'unique-together' && kind !== 'locked-when',
+  );
+  const locks = entity.invariants.filter((invariant) => invariant.kind === 'locked-when');
   const merged = invariantFields(entity);
   const rowFields = fields.map((field) => '  ' + field.name + ': ' + rowField(field) + ',');
+
+  const access =
+    model.access === undefined
+      ? undefined
+      : rowAccess(entity, entityAccessFor(model.access, entity.name), table);
+  const pointed = referenceChecks(entity, model);
+  const schemaImports = [
+    table,
+    ...(pointed.length === 0
+      ? []
+      : model.entities
+          .map(({ plural }) => plural + 'Table')
+          .filter((name) => name !== table && pointed.some((line) => line.includes(name + '.')))),
+  ];
+  /** The condition that finds one row by its id. */
+  const byId =
+    access === undefined
+      ? 'eq(' + table + '.id, id)'
+      : 'and(visible(auth), eq(' + table + '.id, id))';
+  /**
+   * Deleting a row and changing one that points at it lock the same two rows from both ends, so
+   * the database may have to stop one of the two.
+   */
+  const contended = model.entities.some(({ name, fields: columns }) =>
+    columns.some(
+      ({ references }) =>
+        references !== undefined && (name === entity.name || references === entity.name),
+    ),
+  );
+  const retry = (work: string): string => (contended ? 'retried(() => ' + work : work);
+  const retryEnd = contended ? ')' : '';
+  const signedIn = access === undefined ? [] : ["    const auth = c.get('auth');"];
 
   const lines: string[] = [];
   lines.push("import { createRoute, z } from '@hono/zod-openapi';");
@@ -255,21 +460,42 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   );
   lines.push("import type { SQL } from 'drizzle-orm';");
   lines.push("import type { Database } from '../db.ts';");
-  lines.push("import { ApiError, ErrorEnvelope, notFound, parseId } from '../errors.ts';");
+  lines.push(
+    'import { ApiError, ErrorEnvelope, notFound, parseId' +
+      (contended && (ops.has('create') || ops.has('update') || ops.has('delete'))
+        ? ', retried'
+        : '') +
+      " } from '../errors.ts';",
+  );
   lines.push("import { before, isCalendarDate } from '../values.ts';");
-  lines.push('import { ' + table + " } from '../schema.ts';");
+  lines.push('import { ' + schemaImports.join(', ') + " } from '../schema.ts';");
+  if (access !== undefined) {
+    const policy = [
+      ...(access.owned || pointed.length > 0 ? ['limitedToOwnRows'] : []),
+      ...(access.guarded ? ['type Role'] : []),
+    ];
+    lines.push("import type { AppEnv } from '../auth/guard.ts';");
+    if (policy.length > 0)
+      lines.push('import { ' + policy.join(', ') + " } from '../auth/policy.ts';");
+    lines.push("import type { Auth } from '../auth/sessions.ts';");
+  }
   lines.push('');
   lines.push('type Row = typeof ' + table + '.$inferSelect;');
   lines.push('type Insert = typeof ' + table + '.$inferInsert;');
   lines.push("type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];");
   if (hasRules) {
     lines.push(
-      'type Merged = Pick<Row, ' + merged.map((name) => jsString(name)).join(' | ') + '>;',
+      'type Merged = Pick<Row, ' +
+        (access === undefined ? merged : ['organization_id', ...merged])
+          .map((name) => jsString(name))
+          .join(' | ') +
+        '>;',
     );
   }
   lines.push('');
   lines.push('export const ' + type + 'Row = z.object({');
   lines.push('  id: z.number().int(),');
+  if (access !== undefined) lines.push('  created_by: z.number().int(),');
   lines.push(...rowFields);
   lines.push('  created_at: z.string(),');
   lines.push('  updated_at: z.string(),');
@@ -279,6 +505,7 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
   lines.push('');
   lines.push('const serialize = (row: Row): ' + type + 'Json => ({');
   lines.push('  id: row.id,');
+  if (access !== undefined) lines.push('  created_by: row.created_by,');
   for (const field of fields) {
     const nullable = field.required ? '' : ' | null';
     if (field.type === 'datetime')
@@ -322,6 +549,10 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
         field.name +
         ');',
     );
+  for (const { name } of blanks)
+    lines.push(
+      `  if (typeof body.${name} === 'string' && body.${name}.trim() === '') input.${name} = null;`,
+    );
   lines.push('  return input as Partial<Insert>;');
   lines.push('};');
   lines.push('');
@@ -353,16 +584,20 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     schema +
     ' } } },';
   const errors = (codes: number[]) =>
-    codes.map((code) =>
+    (access === undefined ? codes : [401, 403, ...codes].sort((a, b) => a - b)).map((code) =>
       response(
         code,
         code === 400
           ? 'The body is not valid JSON'
-          : code === 404
-            ? 'No such row'
-            : code === 409
-              ? 'A business rule or uniqueness check failed'
-              : 'A field is invalid',
+          : code === 401
+            ? 'Not signed in'
+            : code === 403
+              ? 'The role does not allow it'
+              : code === 404
+                ? 'No such row'
+                : code === 409
+                  ? 'A business rule or uniqueness check failed'
+                  : 'A field is invalid',
         'ErrorEnvelope',
       ),
     );
@@ -440,27 +675,58 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
       '',
     );
 
+  if (access !== undefined) {
+    lines.push(...access.lines);
+    if (pointed.length > 0)
+      lines.push(
+        'const checkReferences = async (tx: Tx, auth: Auth, input: Partial<Insert>): Promise<void> => {',
+        ...pointed,
+        '};',
+        '',
+      );
+  }
+
   if (hasRules) {
     lines.push(
       'const checkRules = async (tx: Tx, selfId: number | null, merged: Merged, previous: Merged | null): Promise<void> => {',
     );
     for (const invariant of entity.invariants) {
-      const block = ruleBlock(entity, invariant, table);
+      const block = ruleBlock(entity, invariant, table, access !== undefined);
       if (block !== null) lines.push(block);
     }
     lines.push('};');
     lines.push('');
   }
 
+  if (locks.length > 0)
+    lines.push(
+      '/** Rows that are closed. Only the field that closed one may still change, to open it again. */',
+      'const checkLocked = (current: Row, changes: Partial<Insert> | null): void => {',
+      ...locks.flatMap(({ when, message }) => [
+        `  if ((${jsLiteral(when.values)} as unknown[]).includes(current.${when.field}) &&`,
+        `    (changes === null || Object.keys(changes).join() !== ${jsString(when.field)}))`,
+        `    throw new ApiError(409, "CONFLICT", ${jsString(message)}, { ${when.field}: ${jsString(message)} });`,
+      ]),
+      '};',
+      '',
+    );
+
   lines.push(
     'export const register' +
       pascalCase(entity.plural) +
-      ' = (app: OpenAPIHono, db: Database): void => {',
+      ' = (app: OpenAPIHono' +
+      (access === undefined ? '' : '<AppEnv>') +
+      ', db: Database): void => {',
   );
   if (ops.has('list')) {
     lines.push('  app.openapi(listRoute, async (c) => {');
+    lines.push(...signedIn);
     lines.push('    const query = c.req.valid("query");');
-    lines.push('    const filters: (SQL | undefined)[] = [];');
+    lines.push(
+      '    const filters: (SQL | undefined)[] = [' +
+        (access === undefined ? '' : 'visible(auth)') +
+        '];',
+    );
     for (const field of filters)
       lines.push(
         '    filters.push(query.' +
@@ -490,29 +756,31 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     lines.push('  });');
   }
   if (ops.has('read')) {
-    lines.push('  app.openapi(readRoute, async (c) => {');
+    lines.push('  app.openapi(readRoute, async (c) => {', ...signedIn);
     lines.push('    const id = parseId(c.req.valid("param").id, ' + jsString(type) + ');');
     lines.push(
-      '    const [row] = await db.select().from(' +
-        table +
-        ').where(eq(' +
-        table +
-        '.id, id)).limit(1);',
+      '    const [row] = await db.select().from(' + table + ').where(' + byId + ').limit(1);',
     );
     lines.push('    if (row === undefined) throw notFound(' + jsString(type) + ');');
     lines.push('    return c.json(serialize(row), 200);');
     lines.push('  });');
   }
   if (ops.has('create')) {
-    lines.push('  app.openapi(createRouteDef, async (c) => {');
+    lines.push('  app.openapi(createRouteDef, async (c) => {', ...signedIn);
     lines.push('    const body = c.req.valid("json");');
     lines.push(
       '    const values = { ' +
         defaults.map((entry) => entry).join(', ') +
         (defaults.length > 0 ? ', ' : '') +
-        '...toInput(body) } as Insert;',
+        '...toInput(body)' +
+        (access === undefined
+          ? ''
+          : ', organization_id: auth.organizationId, created_by: auth.userId') +
+        ' } as Insert;',
     );
-    lines.push('    const row = await db.transaction(async (tx) => {');
+    if (access?.guarded) lines.push('    checkGuards(auth, values);');
+    lines.push('    const row = await ' + retry('db.transaction(async (tx) => {'));
+    if (pointed.length > 0) lines.push('      await checkReferences(tx, auth, values);');
     if (hasRules)
       lines.push('      await checkRules(tx, null, values as unknown as Merged, null);');
     lines.push(
@@ -520,51 +788,76 @@ export const routeFileTs = (entity: SystemEntity, model: SystemDataModel): strin
     );
     lines.push('      if (inserted === undefined) throw new Error("The insert returned no row.");');
     lines.push('      return inserted;');
-    lines.push('    });');
+    lines.push('    })' + retryEnd + ';');
     lines.push('    return c.json(serialize(row), 201);');
     lines.push('  });');
   }
   if (ops.has('update')) {
-    lines.push('  app.openapi(updateRoute, async (c) => {');
+    lines.push('  app.openapi(updateRoute, async (c) => {', ...signedIn);
     lines.push('    const id = parseId(c.req.valid("param").id, ' + jsString(type) + ');');
     lines.push('    const changes = toInput(c.req.valid("json"));');
-    lines.push('    const row = await db.transaction(async (tx) => {');
+    lines.push('    const row = await ' + retry('db.transaction(async (tx) => {'));
     lines.push(
       '      const [current] = await tx.select().from(' +
         table +
-        ').where(eq(' +
-        table +
-        '.id, id)).limit(1).for("update");',
+        ').where(' +
+        byId +
+        ').limit(1).for("update");',
     );
     lines.push('      if (current === undefined) throw notFound(' + jsString(type) + ');');
+    if (access?.owned) lines.push("      checkOwner(auth, 'update', current);");
+    if (access?.guarded) lines.push('      checkGuards(auth, current, changes);');
+    if (pointed.length > 0) lines.push('      await checkReferences(tx, auth, changes);');
+    if (locks.length > 0) lines.push('      checkLocked(current, changes);');
     if (hasRules)
       lines.push('      await checkRules(tx, id, { ...current, ...changes } as Merged, current);');
     lines.push(
       '      const [updated] = await tx.update(' +
         table +
-        ').set({ ...changes, updated_at: new Date() }).where(eq(' +
-        table +
-        '.id, id)).returning();',
+        ').set({ ...changes, updated_at: new Date() }).where(' +
+        byId +
+        ').returning();',
     );
     lines.push('      if (updated === undefined) throw notFound(' + jsString(type) + ');');
     lines.push('      return updated;');
-    lines.push('    });');
+    lines.push('    })' + retryEnd + ';');
     lines.push('    return c.json(serialize(row), 200);');
     lines.push('  });');
   }
   if (ops.has('delete')) {
-    lines.push('  app.openapi(deleteRoute, async (c) => {');
+    lines.push('  app.openapi(deleteRoute, async (c) => {', ...signedIn);
     lines.push('    const id = parseId(c.req.valid("param").id, ' + jsString(type) + ');');
-    lines.push(
-      '    const [deleted] = await db.delete(' +
-        table +
-        ').where(eq(' +
-        table +
-        '.id, id)).returning({ id: ' +
-        table +
-        '.id });',
-    );
-    lines.push('    if (deleted === undefined) throw notFound(' + jsString(type) + ');');
+    if (access?.owned || access?.guarded || locks.length > 0) {
+      // The row is read and locked first, because who may delete it depends on what it holds.
+      lines.push(
+        '    await ' + retry('db.transaction(async (tx) => {'),
+        '      const [current] = await tx.select().from(' +
+          table +
+          ').where(' +
+          byId +
+          ').limit(1).for("update");',
+        '      if (current === undefined) throw notFound(' + jsString(type) + ');',
+        ...(access?.owned ? ["      checkOwner(auth, 'delete', current);"] : []),
+        ...(access?.guarded ? ['      checkGuards(auth, current);'] : []),
+        ...(locks.length > 0 ? ['      checkLocked(current, null);'] : []),
+        '      await tx.delete(' + table + ').where(' + byId + ');',
+        '    })' + retryEnd + ';',
+      );
+    } else {
+      lines.push(
+        '    const [deleted] = await ' +
+          retry('db.delete(') +
+          table +
+          ').where(' +
+          byId +
+          ').returning({ id: ' +
+          table +
+          '.id })' +
+          retryEnd +
+          ';',
+      );
+      lines.push('    if (deleted === undefined) throw notFound(' + jsString(type) + ');');
+    }
     lines.push('    return c.body(null, 204);');
     lines.push('  });');
   }

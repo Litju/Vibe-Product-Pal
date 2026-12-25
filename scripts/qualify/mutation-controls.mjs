@@ -1,248 +1,78 @@
 #!/usr/bin/env node
 /**
- * Mutation controls: named defects applied to a known-good repository.
+ * Mutation controls: named defects planted in a known-good export, to show that the qualifier
+ * sees each of them and does not reject the original.
  *
- *   node scripts/qualify/mutation-controls.mjs --repo <clean export> --spec <spec.json>
- *        --deps <dir with node_modules> --pnpm <pnpm.cjs> [--only <name>] [--json out.json]
+ *   node scripts/qualify/mutation-controls.mjs --repo <export> --spec <spec.json>
+ *        --mutations <defects.json> [--only <name,name>] [--shard 3/8] [--json out.json] [--keep <folder>]
  *
- * A mutation must apply exactly once and typecheck; otherwise it is `invalid` and
- * never counted as killed. Each valid mutant is judged twice: by the generated
- * test suite (vitest, in a copy that has the repo's dependencies linked) and by
- * the external qualifier run as a child process.
+ * Every mutant is judged by the qualifier alone, so its code runs only in containers. A defect
+ * must apply exactly once and still compile; otherwise it is `invalid`, never "killed". Each names
+ * the predicate or receipt it `breaks`, and counts as killed only when that one was tried and failed. The repository's own tests
+ * are reported next to it: a defect they miss is a gap in the generated suite.
  */
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isTrouble } from './outcome.mjs';
+import { quoted } from './process.mjs';
+import { resealExport } from './scan.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, '..', '..');
-const esbuildBin = join(repoRoot, 'node_modules', 'esbuild', 'bin', 'esbuild');
-const generatorSource = join(repoRoot, 'packages', 'domain', 'src', 'fullstack', 'tests.ts');
 
-/**
- * Each mutation names one file and an exact snippet that occurs once in it.
- * `replacement` is what the defective build contains instead.
- */
-export const MUTATIONS = [
-  {
-    name: 'unique-not-mapped-to-409',
-    file: 'server/errors.ts',
-    from: 'if (code === "23505") return new ApiError(409, "CONFLICT", "A row with the same unique value already exists.");',
-    replacement: 'if (code === "23505") return null;',
-    note: 'a duplicate unique value falls through to a 500',
-  },
-  {
-    name: 'patch-ignores-no-overlap',
-    file: 'server/app.ts',
-    from: "      if (status !== 'cancelled') {",
-    replacement: '      if (false) {',
-    note: 'PATCH skips the no-overlap check',
-  },
-  {
-    name: 'delete-204-without-delete',
-    file: 'server/app.ts',
-    from: 'const [gone] = id < 0 ? [] : await db.delete(rooms).where(eq(rooms.id, id)).returning({ id: rooms.id });',
-    replacement:
-      'const [gone] = id < 0 ? [] : await db.select({ id: rooms.id }).from(rooms).where(eq(rooms.id, id));',
-    note: 'DELETE answers 204 and keeps the row',
-  },
-  {
-    name: 'list-ignores-filters',
-    file: 'server/app.ts',
-    from: "const where = query.active === undefined ? undefined : eq(rooms.active, query.active === 'true');",
-    replacement: 'const where = query.active === undefined ? undefined : undefined;',
-    note: 'GET /api/rooms?active= returns every row',
-  },
-  {
-    name: 'validation-removed-for-one-field',
-    file: 'server/app.ts',
-    from: '    capacity: z.number().int().min(1).max(500),',
-    replacement: '    capacity: z.number().int().min(1),',
-    note: 'capacity has no upper bound',
-  },
-  {
-    name: 'data-kept-in-memory-only',
-    file: 'server/db.ts',
-    from: 'const client = new PGlite(dataDir);',
-    replacement: 'const client = new PGlite();',
-    note: 'PGlite ignores DATA_DIR',
-  },
-  {
-    name: 'form-submit-does-nothing',
-    file: 'src/screens/EntityScreen.tsx',
-    from: '      await api.create(entity.plural, body);',
-    replacement: '      void body;',
-    note: 'the create form never calls the API',
-  },
-  {
-    name: 'wrong-status-for-missing-row',
-    file: 'server/app.ts',
-    from: "    if (!found) throw notFound('room');",
-    replacement: '    if (!found) return c.json({}, 200);',
-    note: 'GET of a missing room answers 200',
-  },
-  {
-    name: 'transitions-not-enforced-on-update',
-    file: 'server/app.ts',
-    from: 'if (status !== existing.status && !(TRANSITIONS[existing.status] ?? []).includes(status))',
-    replacement: 'if (false)',
-    note: 'PATCH moves a booking along any edge',
-  },
-];
-
-/** Qualifier receipts that come from the repo's own static checks, not black-box evidence. */
-const STATIC_STEPS = new Set([
-  'scan',
-  'copy',
-  'install',
-  'typecheck',
-  'unit',
-  'build',
-  'migrate-1',
-  'migrate-2',
-]);
-
-const run = (command, args, options = {}) =>
-  new Promise((resolveRun) => {
+const runQualifier = (args) =>
+  new Promise((done) => {
     execFile(
-      command,
-      args,
-      { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 900000, ...options },
-      (error, stdout, stderr) => {
-        resolveRun({
-          exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
-          output: `${stdout}${stderr}`.slice(-2000),
-        });
-      },
+      process.execPath,
+      [join(here, '..', 'qualify-generated-repository.mjs'), ...args],
+      { windowsHide: true, maxBuffer: 16 * 1024 * 1024, timeout: 3_600_000 },
+      (error, stdout, stderr) =>
+        done({
+          exitCode: error ? (typeof error.code === 'number' ? error.code : 2) : 0,
+          output: `${stdout}${stderr}`.slice(-600),
+        }),
     );
   });
 
-/**
- * A defect is judged as a re-exported build, so its manifest entry is recomputed. Otherwise
- * the qualifier's checksum step would reject every mutant and take the credit from the checks
- * that actually see the defect.
- */
-const refreshChecksum = async (folder, file) => {
-  const manifest = join(folder, '.vpp', 'SHA256SUMS.txt');
-  let listing;
-  try {
-    listing = await readFile(manifest, 'utf8');
-  } catch {
-    return;
-  }
-  const hash = createHash('sha256')
-    .update(await readFile(join(folder, file)))
-    .digest('hex');
-  const next = listing
-    .split(/\r?\n/)
-    .map((line) => (line.endsWith('  ' + file) ? `${hash}  ${file}` : line))
-    .join('\n');
-  await writeFile(manifest, next);
-};
-
-const copyClean = async (from, to) => {
-  await rm(to, { recursive: true, force: true });
-  await cp(from, to, {
-    recursive: true,
-    filter: (src) =>
-      !['node_modules', 'dist', 'data', '.git'].includes(src.split(/[\\/]/).pop() ?? ''),
-  });
-};
-
-const writeGeneratedTests = async (generator, specPath, folder) => {
-  const { generateTestFiles } = await import(pathToFileURL(generator).href);
-  const spec = JSON.parse(await readFile(specPath, 'utf8'));
-  for (const file of generateTestFiles(spec)) {
-    await mkdir(join(folder, dirname(file.path)), { recursive: true });
-    await writeFile(join(folder, file.path), file.content);
-  }
-};
-
-const judge = async ({ mutation, repo, spec, deps, pnpmPath, work, generator, keepTests }) => {
-  const result = {
-    name: mutation?.name ?? 'baseline',
-    applied: false,
-    typecheck: null,
-    generated: null,
-    qualifier: null,
-  };
-  const folder = join(work, result.name);
-  await copyClean(repo, folder);
-
-  if (mutation) {
-    const path = join(folder, mutation.file);
+/** Applies one defect. Each edit names an exact snippet that occurs once in its file. */
+const plant = async (folder, mutation) => {
+  for (const { file, from, replacement } of mutation.edits ?? [mutation]) {
+    const path = join(folder, file);
     const text = await readFile(path, 'utf8');
-    const count = text.split(mutation.from).length - 1;
-    if (count !== 1) {
-      result.invalid = `anchor found ${count} times in ${mutation.file}`;
-      return result;
-    }
-    await writeFile(path, text.split(mutation.from).join(mutation.replacement));
-    await refreshChecksum(folder, mutation.file);
+    const count = text.split(from).length - 1;
+    if (count !== 1) return `anchor found ${count} times in ${file}`;
+    await writeFile(
+      path,
+      text.replace(from, () => replacement),
+    );
   }
-  result.applied = true;
-  // A generated app is judged with the tests it was built with; the reference judges its regenerated suite.
-  if (!keepTests) await writeGeneratedTests(generator, spec, folder);
+  await resealExport(folder);
+  return null;
+};
 
-  // Typecheck with the repo's dependencies linked in, in a separate copy.
-  const linked = `${folder}-typed`;
-  await copyClean(folder, linked);
-  await symlink(deps, join(linked, 'node_modules'), 'junction');
-  const typed = await run(
-    process.execPath,
-    [join(deps, 'typescript', 'bin', 'tsc'), '--noEmit', '-p', '.'],
-    { cwd: linked },
-  );
-  result.typecheck = typed.exitCode === 0 ? 'passed' : 'failed';
-  if (typed.exitCode !== 0) {
-    result.invalid = `typecheck failed: ${typed.output.slice(-300)}`;
-    return result;
-  }
-
-  // Generated suite: the repo's dependencies are linked into the typed copy.
-  const generated = await run(process.execPath, [join(linked, 'tests', 'run.ts')], {
-    cwd: linked,
-  });
-  result.generated = generated.exitCode === 0 ? 'survived' : 'killed';
-  // Remove the junction itself, never what it points at.
-  await rmdir(join(linked, 'node_modules')).catch(() => {});
-
-  // Qualifier: a folder with no node_modules, exactly as an export would be.
-  const qualifierOutput = join(work, `${result.name}.qualifier.json`);
-  const qualified = await run(
-    process.execPath,
-    [
-      join(repoRoot, 'scripts', 'qualify-generated-repository.mjs'),
-      folder,
-      '--spec',
-      spec,
-      '--json',
-      qualifierOutput,
-      ...(pnpmPath ? ['--pnpm', pnpmPath] : []),
-    ],
-    { cwd: repoRoot, timeout: 1200000 },
-  );
-  let receipts = [];
-  try {
-    receipts = JSON.parse(await readFile(qualifierOutput, 'utf8')).receipts;
-  } catch {
-    receipts = [];
-  }
-  const failed = receipts.filter((receipt) => receipt.status === 'failed');
-  const blackBox = failed.some((receipt) => !STATIC_STEPS.has(receipt.id));
-  if (qualified.exitCode === 2 || receipts.length === 0) {
-    result.qualifier = 'invalid';
-    result.invalid = `qualifier did not produce receipts: ${qualified.output.slice(-300)}`;
-  } else if (failed.length === 0) {
-    result.qualifier = 'survived';
-  } else {
-    result.qualifier = blackBox ? 'killed' : 'killed-static-only';
-  }
-  result.failedReceipts = failed.map((receipt) => receipt.id);
-  return result;
+export const verdictFor = (mutation, exitCode, verdict) => {
+  if (verdict?.outcome === 'invalid')
+    return { qualifier: 'invalid', why: 'the evaluation had trouble' };
+  if (verdict === null || exitCode === 2) return { qualifier: 'invalid', why: 'no verdict' };
+  const failed = verdict.receipts.filter(({ status }) => status === 'failed').map(({ id }) => id);
+  const own = verdict.receipts.find(({ id }) => id === 'unit')?.status ?? 'not-run';
+  const generated = own === 'failed' ? 'killed' : own === 'passed' ? 'survived' : 'invalid';
+  const unproved = verdict.requirements.filter(({ status }) => status !== 'proved');
+  const base = { generated, failed, unproved: unproved.map(({ id }) => id) };
+  if (failed.includes('types') || failed.includes('install') || failed.includes('build'))
+    return { ...base, qualifier: 'invalid', why: 'the defect does not compile' };
+  const trouble = verdict.receipts.find(isTrouble)?.id;
+  if (trouble !== undefined)
+    return { ...base, qualifier: 'invalid', why: `the evaluation had trouble at ${trouble}` };
+  if (verdict.passed) return { ...base, qualifier: 'survived' };
+  const wanted = mutation?.breaks;
+  // The check itself has to fail. One that never ran because something else broke saw nothing.
+  const right =
+    failed.includes(wanted) ||
+    verdict.requirements.some(({ id, status }) => id === wanted && status === 'failed');
+  return { ...base, qualifier: right ? 'killed' : 'killed-for-another-reason' };
 };
 
 const main = async () => {
@@ -251,87 +81,68 @@ const main = async () => {
     const index = args.indexOf(name);
     return index >= 0 ? args[index + 1] : undefined;
   };
-  const repo = resolve(option('--repo') ?? '');
-  const spec = resolve(option('--spec') ?? '');
-  const deps = resolve(option('--deps') ?? '');
-  const pnpmPath = option('--pnpm') ? resolve(option('--pnpm')) : null;
-  const only = option('--only');
-  const jsonOut = option('--json');
-  if (!repo || !spec || !deps)
-    throw new Error('usage: --repo <export> --spec <spec.json> --deps <node_modules dir>');
-
+  const only = option('--only')?.split(',');
+  if (!option('--repo') || !option('--spec') || !option('--mutations'))
+    throw new Error('usage: --repo <export> --spec <spec.json> --mutations <defects.json>');
+  const repo = resolve(option('--repo'));
+  const spec = resolve(option('--spec'));
+  const defects = JSON.parse(await readFile(resolve(option('--mutations')), 'utf8'));
+  const vague = defects.filter(({ breaks }) => typeof breaks !== 'string');
+  if (vague.length > 0)
+    throw new Error(`these defects do not say what they break: ${vague.map(({ name }) => name)}`);
+  const [, part, parts] = /^(\d+)[/](\d+)$/u.exec(option('--shard') ?? '1/1') ?? [];
+  if (!(Number(part) >= 1 && Number(part) <= Number(parts)))
+    throw new Error('--shard takes a part and the number of parts, such as 3/8');
+  const mine = defects.filter((_, index) => index % Number(parts) === Number(part) - 1);
   const work = await mkdtemp(join(tmpdir(), 'vpp-mutants-'));
-  const generator = join(work, 'tests-generator.mjs');
-  const bundled = await run(process.execPath, [
-    esbuildBin,
-    generatorSource,
-    '--bundle',
-    '--format=esm',
-    '--platform=node',
-    `--outfile=${generator}`,
-    '--log-level=warning',
-  ]);
-  if (bundled.exitCode !== 0)
-    throw new Error(`could not bundle the test generator: ${bundled.output}`);
-
-  // A generated app has its own code, so its defects are anchored in its own files: --mutations loads them.
-  const mutationsFile = option('--mutations');
-  const defects = mutationsFile
-    ? JSON.parse(await readFile(resolve(mutationsFile), 'utf8'))
-    : MUTATIONS;
-  const selected = [{ mutation: null }, ...defects.map((mutation) => ({ mutation }))].filter(
-    ({ mutation }) => !only || (mutation?.name ?? 'baseline') === only,
-  );
   const rows = [];
-  for (const { mutation } of selected) {
-    const outcome = await judge({
-      mutation,
-      repo,
-      spec,
-      deps,
-      pnpmPath,
-      work,
-      generator,
-      keepTests: args.includes('--keep-tests'),
-    });
-    rows.push({ ...outcome, note: mutation?.note ?? 'no defect (must not be killed)' });
-    console.log(
-      `${outcome.name.padEnd(36)} generated=${outcome.generated ?? '-'} qualifier=${outcome.qualifier ?? '-'}${outcome.invalid ? `  INVALID: ${outcome.invalid.slice(0, 120)}` : ''}`,
-    );
-  }
-
-  const tally = (key) => {
-    const counts = { killed: 0, survived: 0, invalid: 0, 'killed-static-only': 0 };
-    for (const row of rows.filter((entry) => entry.name !== 'baseline')) {
-      const value = row.invalid ? 'invalid' : row[key];
-      counts[value] = (counts[value] ?? 0) + 1;
+  try {
+    for (const mutation of [null, ...mine]) {
+      const name = mutation?.name ?? 'baseline';
+      if (only && !only.includes(name)) continue;
+      const folder = join(work, name);
+      await cp(repo, folder, { recursive: true });
+      const invalid = mutation === null ? null : await plant(folder, mutation);
+      let row = { name, note: mutation?.note ?? 'no defect: it must qualify' };
+      if (invalid !== null) row = { ...row, qualifier: 'invalid', why: invalid };
+      else {
+        const kept = option('--keep');
+        const output = join(kept === undefined ? work : resolve(kept), `${name}.json`);
+        const ran = await runQualifier([
+          folder,
+          '--spec',
+          spec,
+          '--json',
+          output,
+          ...(mutation?.postgres ? ['--postgres'] : []),
+        ]);
+        const verdict = JSON.parse(await readFile(output, 'utf8').catch(() => 'null'));
+        row = { ...row, ...verdictFor(mutation, ran.exitCode, verdict) };
+        if (row.qualifier === 'invalid') row.output = ran.output;
+      }
+      rows.push(row);
+      console.log(
+        `${name.padEnd(36)} qualifier=${row.qualifier} generated=${row.generated ?? '-'} ${row.why ?? (row.failed ?? []).slice(0, 4).join(' ')}`,
+      );
+      if (row.output) console.log(quoted(row.output));
+      await rm(folder, { recursive: true, force: true });
+      if (option('--json'))
+        await writeFile(resolve(option('--json')), JSON.stringify({ rows }, null, 2));
     }
-    return counts;
-  };
-  const baseline = rows.find((row) => row.name === 'baseline');
-  const summary = {
-    baseline: {
-      generated: baseline?.generated,
-      qualifier: baseline?.qualifier,
-      invalid: baseline?.invalid ?? null,
-    },
-    generatedTests: tally('generated'),
-    qualifier: tally('qualifier'),
-    rows,
-  };
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+  const mutants = rows.filter(({ name }) => name !== 'baseline');
+  const count = (key, value) => mutants.filter((row) => row[key] === value).length;
+  const baseline = rows.find(({ name }) => name === 'baseline');
   console.log(
-    JSON.stringify(
-      {
-        baseline: summary.baseline,
-        generatedTests: summary.generatedTests,
-        qualifier: summary.qualifier,
-      },
-      null,
-      2,
-    ),
+    `baseline ${baseline?.qualifier ?? 'not run'}; qualifier killed ${count('qualifier', 'killed')} of ${mutants.length} (${count('qualifier', 'invalid')} invalid); the generated tests killed ${count('generated', 'killed')}`,
   );
-  if (jsonOut) await writeFile(resolve(jsonOut), JSON.stringify(summary, null, 2));
-  await rm(work, { recursive: true, force: true }).catch(() => {});
+  process.exitCode =
+    (baseline === undefined || baseline.qualifier === 'survived') &&
+    count('qualifier', 'killed') === mutants.length
+      ? 0
+      : 1;
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -47,13 +47,15 @@ accessible controls and composition at five breakpoints.
 
 ## Electron is a thin host
 
-`apps/desktop/src/main` does four things and nothing else:
+`apps/desktop/src/main` does five things and nothing else:
 
 - starts the packaged Next server on loopback (`next-runtime-host.ts`)
 - starts the packaged Product Pal runtime on loopback (`eve-runtime-host.ts`)
 - applies window, navigation and permission policy (`navigation-policy.ts`,
   `permission-policy.ts`, `security-posture.ts`)
 - exposes host capabilities the browser cannot have (`host-capabilities.ts`)
+- lends the server a hidden, isolated window to look at a running app in
+  (`app-browser-window.ts`, [ADR 0004](adr/0004-looking-at-the-running-app.md))
 
 It contains no product logic, no arena logic and no rendering.
 
@@ -99,6 +101,26 @@ genuinely shows `0 of 8 written`, and there are no seeded fake decisions.
 Each arrow is a control the person presses. An arena with no accepted
 predecessor has nothing to offer, and says so rather than opening on empty
 state that looks like progress.
+
+### What is behind the Plan
+
+The Brainstorm artifact holds the eight brief lines and an optional `discovery`
+part: people, evidence, needs, alternatives, requirements, their acceptance
+criteria, assumptions, open questions, decisions and contradictions
+(`packages/domain/src/product-discovery.ts`). A plan saved before it existed has
+none and behaves as it always did.
+
+- **An id never changes meaning.** Each change adds a version and keeps the
+  earlier words. Removing an item records a retirement, so ids are never reused.
+- **Every change says who stands behind it:** the person, Product Pal, or nobody
+  yet. Product Pal can only claim the person said something when their words are
+  in the conversation (`packages/application/src/person-words.ts`).
+- **`planReadiness` checks the plan.** Only an unsettled contradiction or an
+  empty first version stops approval. The rest is told and carried along.
+- **Later steps read the accepted snapshot.** First-version requirements reach
+  the System authority and the implementation spec with their versions and
+  criteria. When the plan changes, `staleParts` names the System parts that
+  trace what changed, and no others.
 
 ## Product Pal, and who is allowed to change things
 
@@ -148,8 +170,34 @@ These are the only differences, and each one is deliberate:
 | Accounts            | Better Auth sign-in, per-account projects | Single user, no sign-in         |
 | Storage             | Neon Postgres                             | Local files in user data        |
 | Product Pal runtime | Runs alongside the deployment             | Bundled and started by the host |
-| Prototype builds    | Vercel Sandbox                            | Bounded local sandbox           |
+| Prototype builds    | Vercel Sandbox                            | Docker container (ADR 0001)     |
+| Seeing the app      | A viewer sandbox, if its image is set up  | Hidden window of the app        |
 | Filesystem access   | None                                      | Host capability, policy-gated   |
+
+### A running app on several servers
+
+A hosted request can reach a server instance that did not start the app. What runs is therefore
+kept where all of them can read it and the app cannot write it: in the tags of its sandbox (run,
+start time, port and source fingerprint, plus the time of the last stop). `runningApps` reads
+them and then asks the sandbox whether that run answers. It never resumes or opens a sandbox.
+
+- **A stop writes its mark first**, then ends the processes and makes sure they are gone. A
+  start looks for that mark before and after the launch, so it cannot finish behind a stop. The
+  time of the stop is also kept with the project (`appStoppedAt`, beside its check results and
+  without a new revision), which covers a start whose sandbox does not exist yet.
+- **An app cannot hide from a stop.** The public addresses of the sandbox are taken away first, by
+  the service and from outside. A process that hides and takes the port over later serves nobody.
+  The next start asks for an address again. It can be a new one: an open tab then stops working,
+  and people sign in to the app again. Its data stays.
+- **What a stop can cost:** when the addresses cannot be taken away, or a port does not close, the
+  whole sandbox ends. A prepared change that nobody approved yet goes with it, and the person is
+  told. The saved source is untouched.
+- **An answer can be `unknown`.** The page then keeps the address it has and still offers Stop.
+- **What is left:** the servers compare their own clocks, so a start pressed within that
+  difference after a stop can be refused, and has to be pressed again. While Run checks observes
+  its own copy of an app, a process that takes that copy's port is not told apart from it, and
+  that port keeps its address. This ends with the check, or by itself after five and a half
+  minutes. That the service takes addresses away at once is not proven yet.
 
 Everything above the port boundary — every arena, every command, every pixel —
 is identical.

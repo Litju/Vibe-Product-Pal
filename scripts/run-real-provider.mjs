@@ -584,7 +584,22 @@ const proveHost = async (label, host, page) => {
     if (!hasConfirmedDecision) {
       await sendTurn(
         page,
-        'Call exactly one brainstorm_update tool now with all eight fields in one changes object. Set productDirection to "A shared route log for climbing partners"; problem to "Climbing partners need one shared route log so trip details stay current"; audience to "Climbers who plan and record routes together"; valueProposition to "One current source of truth for every shared route"; coreUseCases to ["Capture a route", "Plan a route", "Share a route update"]; constraints to "Keep the first version focused on shared route details"; successCriteria to "Partners can create, find, and update the same route log"; and notes to "Offline collaboration remains an open decision". Do not answer in prose until the tool call has completed.',
+        [
+          ...[
+            'A shared route log for climbing partners',
+            'Climbing partners need one shared route log so trip details stay current',
+            'Climbers who plan and record routes together',
+            'One current source of truth for every shared route',
+            'Capture a route',
+            'Plan a route',
+            'Share a route update',
+            'Keep the first version focused on shared route details',
+            'Partners can create, find, and update the same route log',
+            'Offline collaboration remains an open decision',
+          ].map((line) => `- ${line}`),
+          '',
+          'Call exactly one brainstorm_update tool now with all eight fields in one changes object, word for word: the first line is productDirection, then problem, audience, valueProposition, three coreUseCases, constraints, successCriteria and notes. Do not answer in prose until the tool call has completed.',
+        ].join('\n'),
       );
       note(
         label,

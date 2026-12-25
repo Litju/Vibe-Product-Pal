@@ -130,6 +130,19 @@ export async function POST(
         }),
       );
     }
+    if (action === 'review') {
+      const partIds = Array.isArray(body.partIds)
+        ? body.partIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      if (partIds.length === 0) return badRequest('Choose the parts you looked at.');
+      return mutationResponse(
+        await semanticApplicationService.acknowledgeSystemParts({
+          ...contextValue,
+          arena: 'System',
+          partIds,
+        }),
+      );
+    }
     if (action === 'remove') {
       const targetId = requiredString(body, 'targetId');
       if (targetId === null) return badRequest('System removal requires a target.');

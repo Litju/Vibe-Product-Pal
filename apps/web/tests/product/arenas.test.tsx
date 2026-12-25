@@ -56,6 +56,42 @@ describe('canonical arena workspaces', () => {
     expect(onNavigateNext).toHaveBeenCalledTimes(1);
   });
 
+  it('offers to stop the app in Export, and only while one runs', () => {
+    const sessions = acceptingSessions();
+    const startAppPreview = vi.fn(() => ({ ok: true }));
+    const findRunningApp = vi.fn(async () => undefined);
+    const exportWith = (status: 'running' | 'idle') => {
+      cleanup();
+      const snapshot = {
+        ...sessions.product.getSnapshot(),
+        appPreview: { status, url: null, error: null, outOfDate: false },
+      };
+      render(
+        <ArenaWorkspace
+          arena="Export"
+          onNavigateNext={() => undefined}
+          brainstorm={sessions.brainstorm}
+          system={sessions.system}
+          design={sessions.design}
+          product={{
+            ...sessions.product,
+            getSnapshot: () => snapshot,
+            startAppPreview,
+            findRunningApp,
+          }}
+          exportSession={sessions.exportSession}
+          onReopenBrainstorm={() => undefined}
+        />,
+      );
+    };
+    exportWith('running');
+    screen.getByRole('button', { name: 'Stop the app' }).click();
+    expect(startAppPreview).toHaveBeenCalledWith('stop');
+    expect(findRunningApp).toHaveBeenCalled();
+    exportWith('idle');
+    expect(screen.queryByRole('button', { name: 'Stop the app' })).toBeNull();
+  });
+
   it('does not advance an empty Product Brief', () => {
     renderArena('Brainstorm');
     expect(screen.getByRole('button', { name: START_LABELS.System })).toBeDisabled();

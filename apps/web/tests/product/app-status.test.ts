@@ -3,6 +3,7 @@ import type { SystemDataModel } from '@vibeproductpal/domain';
 import {
   appPreviewUrl,
   checkPlanFor,
+  accessRows,
   dataModelRows,
   describeField,
   isFullStackProduct,
@@ -149,10 +150,11 @@ describe('checks', () => {
       'typecheck',
       'test',
       'build',
+      'requirements',
     ]);
     expect(
       checkPlanFor('app', ['package.json', 'pnpm-lock.yaml']).steps.map((step) => step.task),
-    ).toEqual(['install_dependencies', 'typecheck', 'test', 'build']);
+    ).toEqual(['install_dependencies', 'typecheck', 'test', 'build', 'requirements']);
   });
 
   it('keeps the V1 steps and says only that types were checked', () => {
@@ -167,10 +169,19 @@ describe('checks', () => {
   });
 
   it('says all checks passed only for a full-stack app, and names failures by count', () => {
-    expect(verificationHeadline('passed', 'app', 0)).toBe('All checks passed');
-    const some = { total: 14, passed: 12, unproven: ['a', 'b'] };
+    expect(verificationHeadline('passed', 'app', 0)).toBe(
+      'Checks passed · requirements not verified',
+    );
+    const some = { total: 14, passed: 12, unproven: ['a', 'b'], basis: 'evaluator' as const };
+    // What the app's own tests say is a claim, however good it looks.
+    expect(
+      verificationHeadline('passed', 'app', 0, { ...some, passed: 14, basis: 'app-claim' }),
+    ).toBe('Checks passed · requirements not verified');
+    expect(verificationHeadline('passed', 'app', 0, { ...some, passed: 14 })).toBe(
+      'All checks passed',
+    );
     expect(verificationHeadline('passed', 'app', 0, some)).toBe(
-      'Checks passed · 12 of 14 requirements tested',
+      'Checks passed · 12 of 14 requirements verified',
     );
     expect(verificationHeadline('passed', 'app', 0, null, true)).toBe(
       'Checks passed for the earlier plan',
@@ -207,6 +218,42 @@ describe('data model in plain words', () => {
       /^Seats must come before Seats\. Rule message: "Order matters\."$/,
     );
     expect(rows[0]!.description).toBe('A bookable room.');
+  });
+
+  it('says who may do what, in the words of the roles', () => {
+    expect(accessRows(model)).toEqual([]);
+    const [room] = model.entities;
+    const rows = accessRows({
+      entities: [{ ...room!, operations: ['list', 'update'] }],
+      access: {
+        roles: [
+          { name: 'admin', label: 'Administrator' },
+          { name: 'member', label: 'Member' },
+        ],
+        entities: [
+          {
+            entity: room!.name,
+            allow: { list: ['admin', 'member'], update: ['admin', 'member'] },
+            ownRows: { roles: ['member'], operations: ['update'] },
+            guards: [
+              { id: 'g', field: 'state', values: ['closed'], roles: ['admin'], message: 'No.' },
+            ],
+          },
+        ],
+        brainstormRefs: [],
+      },
+    });
+    expect(rows).toEqual([
+      {
+        entity: room!.label,
+        rules: [
+          'May see the list: Administrator, Member.',
+          'May change: Administrator, Member.',
+          'Member: only what they added themselves (update).',
+          'Only Administrator may set state to closed, or change a row that has it.',
+        ],
+      },
+    ]);
   });
 
   it('lists gaps as the reasons they were recorded with', () => {

@@ -1,0 +1,266 @@
+{
+  "id": "lendwell",
+  "title": "Lendwell",
+  "brief": [
+    ["product-direction", "Lendwell, the lending desk of a neighbourhood tool library."],
+    ["primary-user", "The volunteers at the desk."],
+    ["problem", "Nobody knows who has which tool, and some people hoard them."],
+    ["value-proposition", "One list of loans that keeps the library's own rules."],
+    [
+      "core-use-cases",
+      "Lend a tool to a member, note when it comes back, and see what is still out. A member has at most two tools at a time, a returned loan is never changed, and every return has a date."
+    ],
+    ["constraints-and-boundaries", "One desk, one computer, made-up data only, no sign-in."],
+    ["success-signals", "Every tool can be found within a minute."],
+    ["open-decisions", "None."]
+  ],
+  "architecture": {
+    "actors": [
+      {
+        "name": "Volunteer",
+        "summary": "Lends tools and takes them back.",
+        "traceIds": ["primary-user"]
+      }
+    ],
+    "capabilities": [
+      {
+        "name": "Lend a tool",
+        "outcome": "A loan is saved and keeps the rules of the library.",
+        "traceIds": ["core-use-cases"],
+        "components": ["Lendwell app", "Lendwell API"]
+      }
+    ],
+    "responsibilities": [
+      {
+        "name": "Keep the lending rules",
+        "description": "Counts open loans and closes returned ones.",
+        "owner": "Volunteer",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Lend a tool"]
+      }
+    ],
+    "components": [
+      {
+        "name": "Lendwell app",
+        "boundary": "What the volunteer opens.",
+        "kind": "Client",
+        "technology": "React",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Lend a tool"]
+      },
+      {
+        "name": "Lendwell API",
+        "boundary": "Reads and writes tools, members and loans.",
+        "kind": "API",
+        "technology": "HTTP",
+        "traceIds": ["core-use-cases"],
+        "capabilities": ["Lend a tool"]
+      }
+    ],
+    "relationships": [
+      {
+        "name": "App calls API",
+        "relationshipType": "request",
+        "from": {
+          "kind": "component",
+          "name": "Lendwell app"
+        },
+        "to": {
+          "kind": "component",
+          "name": "Lendwell API"
+        },
+        "description": "Saves and reads loans.",
+        "traceIds": ["core-use-cases"]
+      }
+    ],
+    "rules": [
+      {
+        "name": "Two tools at most",
+        "condition": "A member already has two tools from one branch.",
+        "effect": "A third loan there is refused until one comes back.",
+        "enforcedBy": ["loan.two_at_most"],
+        "traceIds": ["core-use-cases"]
+      },
+      {
+        "name": "Returned loans are history",
+        "condition": "A loan is returned.",
+        "effect": "It keeps its return date and condition and is never changed or deleted.",
+        "enforcedBy": ["loan.closed", "loan.return_date", "loan.condition_noted"],
+        "traceIds": ["core-use-cases"]
+      }
+    ],
+    "failureModes": [
+      {
+        "name": "Two volunteers lend to one member at once",
+        "description": "Both see one open loan and add another.",
+        "affectedComponents": ["Lendwell API"],
+        "mitigations": ["The server counts under a lock."],
+        "detection": "The second request is refused.",
+        "enforcedBy": ["loan.two_at_most"],
+        "traceIds": ["problem"]
+      }
+    ],
+    "dataModel": {
+      "entities": [
+        {
+          "name": "tool",
+          "plural": "tools",
+          "label": "Tool",
+          "description": "Something the library owns.",
+          "fields": [
+            {
+              "name": "name",
+              "label": "Name",
+              "type": "text",
+              "required": true,
+              "unique": true,
+              "maxLength": 80
+            },
+            {
+              "name": "condition",
+              "label": "Condition",
+              "type": "enum",
+              "required": true,
+              "values": ["good", "worn", "broken"],
+              "defaultValue": "good"
+            }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [],
+          "traceIds": ["core-use-cases"]
+        },
+        {
+          "name": "member",
+          "plural": "members",
+          "label": "Member",
+          "description": "Someone who borrows tools.",
+          "fields": [
+            {
+              "name": "full_name",
+              "label": "Full name",
+              "type": "text",
+              "required": true,
+              "maxLength": 120
+            }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [],
+          "traceIds": ["core-use-cases"]
+        },
+        {
+          "name": "loan",
+          "plural": "loans",
+          "label": "Loan",
+          "description": "One tool with one member.",
+          "fields": [
+            {
+              "name": "member_id",
+              "label": "Member",
+              "type": "reference",
+              "required": true,
+              "references": "member",
+              "onDelete": "restrict"
+            },
+            {
+              "name": "tool_id",
+              "label": "Tool",
+              "type": "reference",
+              "required": true,
+              "references": "tool",
+              "onDelete": "restrict"
+            },
+            {
+              "name": "out_on",
+              "label": "Lent on",
+              "type": "date",
+              "required": true
+            },
+            {
+              "name": "returned_on",
+              "label": "Returned on",
+              "type": "date",
+              "required": false
+            },
+            {
+              "name": "branch",
+              "label": "Branch",
+              "type": "text",
+              "required": false,
+              "maxLength": 60
+            },
+            {
+              "name": "condition",
+              "label": "Condition on return",
+              "type": "text",
+              "required": false
+            },
+            {
+              "name": "status",
+              "label": "Status",
+              "type": "enum",
+              "required": true,
+              "values": ["out", "returned"]
+            }
+          ],
+          "operations": ["list", "read", "create", "update", "delete"],
+          "invariants": [
+            {
+              "kind": "transitions",
+              "id": "flow",
+              "field": "status",
+              "initial": "out",
+              "allowed": [
+                {
+                  "from": "out",
+                  "to": "returned"
+                }
+              ],
+              "message": "A returned loan stays returned."
+            },
+            {
+              "kind": "limit",
+              "id": "two_at_most",
+              "max": 2,
+              "scope": ["member_id", "branch"],
+              "ignoreWhen": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "This member already has two tools from this branch."
+            },
+            {
+              "kind": "required-when",
+              "id": "return_date",
+              "field": "returned_on",
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "Say when the tool came back."
+            },
+            {
+              "kind": "required-when",
+              "id": "condition_noted",
+              "field": "condition",
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "Say what state the tool is in."
+            },
+            {
+              "kind": "locked-when",
+              "id": "closed",
+              "when": {
+                "field": "status",
+                "values": ["returned"]
+              },
+              "message": "A returned loan is history and cannot be changed."
+            }
+          ],
+          "traceIds": ["core-use-cases"]
+        }
+      ]
+    }
+  }
+}

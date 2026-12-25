@@ -408,6 +408,38 @@ const fixtureModel = mockModel({
       return { toolCalls: [{ name: 'inspect_workspace', input: { scope: 'active-arena' } }] };
     if (prompt.includes('inspect my selection'))
       return { toolCalls: [{ name: 'inspect_selection', input: {} }] };
+    if (prompt.includes('add that requirement to the plan'))
+      return {
+        toolCalls: [
+          {
+            name: 'brainstorm_record',
+            input: {
+              items: [
+                {
+                  kind: 'requirement',
+                  text: 'Volunteers see who has each tool',
+                  said: 'We also need volunteers to see who has each tool',
+                  criteria: ['Given a lent tool, when the list opens, then it names the borrower'],
+                },
+              ],
+            },
+          },
+        ],
+      };
+    const postponed = prompt.match(/move requirement (req-\d+) to later/u)?.[1];
+    if (postponed !== undefined)
+      return {
+        toolCalls: [
+          {
+            name: 'brainstorm_revise',
+            input: {
+              changes: [
+                { id: postponed, action: 'revise', scope: 'later', said: lastUserMessage ?? '' },
+              ],
+            },
+          },
+        ],
+      };
     const primaryUser = lastUserMessage?.match(/(?:primary|target) user to (.+)$/iu)?.[1]?.trim();
     if (primaryUser !== undefined)
       return {
@@ -498,6 +530,12 @@ const fixtureModel = mockModel({
       };
     if (prompt.includes('inspect prototype diagnostics'))
       return { toolCalls: [{ name: 'prototype_inspect', input: { focus: 'diagnostics' } }] };
+    if (prompt.includes('start the prototype'))
+      return { toolCalls: [{ name: 'prototype_preview', input: { action: 'start' } }] };
+    if (prompt.includes('look at the running app'))
+      return {
+        toolCalls: [{ name: 'prototype_browser', input: { action: 'observe', viewport: 360 } }],
+      };
     if (prompt.includes('run prototype tests'))
       return { toolCalls: [{ name: 'prototype_run', input: { action: 'run-tests' } }] };
     if (prompt.includes('clean source'))

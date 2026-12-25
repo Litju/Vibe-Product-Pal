@@ -1,4 +1,5 @@
 import {
+  parseDesignSceneArtifact,
   parseProductPrototypeArtifact,
   type ProductPrototypeArtifactV1,
 } from '@vibeproductpal/contracts';
@@ -11,9 +12,14 @@ import {
   WORKSPACE_LIMITS,
   workspaceChangesToDiff,
   workspaceLanguageFor,
+  type AcceptanceEvidence,
+  type ImplementationSpecV1,
+  type PredicateObservation,
   type JsonValue,
   type ProductSourceFileV1,
-  requirementCoverageFrom,
+  claimedCoverageFrom,
+  provenCoverageFrom,
+  checkChangedFile,
   checkChangedOlderTree,
   validateWorkspaceTree,
   type WorkspaceChange,
@@ -21,6 +27,9 @@ import {
   type WorkspaceErrorCode,
   type WorkspaceOperation,
 } from '@vibeproductpal/domain';
+import { signUpAccount } from './acceptance/auth-checks.mjs';
+import { observeRequirements } from './acceptance/observe.mjs';
+import { observeScreens } from './acceptance/observe-screens';
 import { sha256FileContent } from './export-service';
 import {
   canonicalProjectFingerprint,
@@ -28,6 +37,7 @@ import {
   type CanonicalProjectService,
 } from './canonical-project-service';
 import {
+  type AcceptanceTarget,
   type CanonicalSourceFile,
   type ExecutionSandboxPort,
   type SandboxDiagnostics,
@@ -41,6 +51,16 @@ import {
   validateSandboxDiffPromotion,
   workspaceFingerprintFor,
 } from './execution-sandbox-port';
+import type { RunningAppBrowserPort } from './app-browser';
+import {
+  RunningAppService,
+  type AppObservation,
+  type ObserveRunningAppCommand,
+  type RunningAppFailure,
+  type RunningAppResult,
+  type RunningAppStatus,
+  type StoppedApps,
+} from './running-app-service';
 
 export const PROTOTYPE_RUN_COMPATIBILITY = Object.freeze({
   status: 'LEGACY_COMPATIBILITY',
@@ -205,10 +225,11 @@ const refusedChange = (
   after: readonly CanonicalSourceFile[],
   diff: SandboxWorkingTreeDiff,
 ): WorkspaceError | null => {
+  const saved = new Map(before.map(({ path, content }) => [path, content]));
   for (const { path, content } of diff.files) {
     if (content === null) continue;
-    const file = validateWorkspaceTree([{ path, content }]);
-    if (!file.ok) return file.error;
+    const checked = checkChangedFile(path, saved.get(path) ?? null, content);
+    if (!checked.ok) return checked.error;
   }
   if (!validateWorkspaceTree(before).ok) {
     const rest = checkChangedOlderTree(before, after);
@@ -270,11 +291,20 @@ export interface PrototypeReadResult {
   readonly error?: string;
 }
 
+const isSandboxPath = (path: string): boolean => {
+  try {
+    normalizeSandboxPath(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const READ_MANY_LIMIT = 20;
 const READ_MANY_CHARACTERS = 200_000;
 /** A new check does not start after this long, so the caller's request can still be answered. */
 const CHECKS_START_BUDGET_MS = 100_000;
-const CHECK_TASKS = ['typecheck', 'lint', 'test', 'build'] as const;
+const CHECK_TASKS = ['typecheck', 'lint', 'test', 'build', 'requirements'] as const;
 type CheckTask = (typeof CHECK_TASKS)[number];
 const isCheckTask = (task: string): task is CheckTask =>
   (CHECK_TASKS as readonly string[]).includes(task);
@@ -348,6 +378,12 @@ const productSource = (
     files: parsed.value.source.files.map(({ path, content }) => ({ path, content })),
   };
 };
+
+const messageOf = (caught: unknown): string =>
+  caught instanceof Error ? caught.message : 'It gave no reason.';
+/** What the sandbox adapters say when the app was built or started and did not work. */
+const APP_DID_NOT_RUN =
+  /^(?:Preview build failed:|The build failed:|Preview did not answer |The app did not answer\.)/u;
 
 type StringMap = Readonly<Record<string, string>>;
 const parseManifest = (
@@ -459,11 +495,112 @@ export class PrototypeApplicationService {
     { readonly source: string; readonly results: Map<CheckTask, SandboxTaskResult> }
   >();
 
+  /** Starts that have not finished yet. A stop gives them up, so it always has the last word. */
+  private readonly starting = new Map<string, Set<AppStart>>();
+  private readonly running: RunningAppService;
+
   public constructor(
     private readonly canonical: CanonicalProjectService,
     private readonly execution: ExecutionSandboxPort,
-    private readonly options: { readonly now: () => string },
-  ) {}
+    private readonly options: {
+      readonly now: () => string;
+      readonly browser?: RunningAppBrowserPort;
+      /** How long the requirements may be observed, where a request is cut off at some point. */
+      readonly observeWithinMs?: number;
+    },
+  ) {
+    this.running = new RunningAppService(canonical, execution, options.browser);
+  }
+
+  /** Needs only the project: any step may be active, and the caller may be behind. */
+  public async stopRunningApps(projectId: string): Promise<RunningAppResult<StoppedApps>> {
+    const starts = [...(this.starting.get(projectId) ?? [])];
+    for (const start of starts) start.stopped = true;
+    // Written before anything is looked for: a start this stop does not find will find this.
+    const marked = this.execution.shared === true ? await this.markStop(projectId) : null;
+    const first = await this.running.stop(projectId);
+    if (first.success && marked !== null) return marked;
+    // One that had not reached the sandbox yet refuses by itself. The others may have finished
+    // while the first stop was under way, so what they left is stopped as well.
+    const launched = starts.filter(({ launched }) => launched);
+    if (!first.success || launched.length === 0) return first;
+    await Promise.allSettled(launched.map(({ ended }) => ended));
+    const second = await this.running.stop(projectId);
+    return second.success
+      ? {
+          success: true,
+          data: {
+            ...first.data,
+            ...second.data,
+            stopped: first.data.stopped + second.data.stopped,
+          },
+        }
+      : second;
+  }
+
+  /** Null when it is kept, or when there is no project whose app could start. */
+  private async markStop(projectId: string): Promise<RunningAppFailure | null> {
+    const kept = await this.canonical.recordAppStop(projectId, Date.now());
+    return kept.ok || kept.error.code === 'PROJECT_NOT_FOUND'
+      ? null
+      : {
+          success: false,
+          error: {
+            code: 'PERSISTENCE_FAILED',
+            message:
+              'What runs was stopped, but a start on another server could not be told. Stop it again.',
+          },
+        };
+  }
+
+  /** Whether nobody asked for a stop since. A project that is gone wants no app either. */
+  private async stillWanted(
+    projectId: string,
+    askedAt: number,
+    before: number | undefined,
+  ): Promise<boolean> {
+    const loaded = await this.canonical.read(projectId);
+    if (!loaded.ok) throw new Error(loaded.error.message);
+    const stoppedAt = loaded.value?.appStoppedAt;
+    return (
+      loaded.value !== null &&
+      (stoppedAt === undefined || (stoppedAt === before && stoppedAt < askedAt))
+    );
+  }
+
+  /** Stops the app and ends every sandbox of a project that is about to be deleted. */
+  public async removeSandboxes(
+    projectId: string,
+  ): Promise<{ readonly success: true } | RunningAppFailure> {
+    const stopped = await this.stopRunningApps(projectId);
+    if (!stopped.success) return stopped;
+    try {
+      await this.execution.stopPrototypeSession(projectId);
+      return { success: true };
+    } catch (caught) {
+      return {
+        success: false,
+        error: {
+          code: 'SANDBOX_UNAVAILABLE',
+          message: caught instanceof Error ? caught.message : 'The sandbox did not end.',
+        },
+      };
+    }
+  }
+
+  public runningApp(
+    projectId: string,
+    sessionId?: string,
+  ): Promise<RunningAppResult<RunningAppStatus>> {
+    return this.running.status(projectId, sessionId);
+  }
+
+  /** Opens the running app in a browser this host controls, and reports what is there. */
+  public observeRunningApp(
+    input: ObserveRunningAppCommand,
+  ): Promise<RunningAppResult<AppObservation>> {
+    return this.running.observe(input);
+  }
 
   /** Sets this computer up to run apps, where that is something a computer needs. */
   public async prepareExecution(): Promise<
@@ -511,7 +648,10 @@ export class PrototypeApplicationService {
     });
   }
 
-  /** One missing file must not hide the others, so each path answers for itself. */
+  /**
+   * One missing or malformed path must not hide the others, so each answers for itself. Only
+   * well-formed paths are sent to the sandbox, which refuses a whole request for one bad path.
+   */
   private async readMany(
     workspace: Workspace,
     requested: readonly string[],
@@ -519,18 +659,22 @@ export class PrototypeApplicationService {
     const paths = [...new Set(requested)];
     if (paths.length === 0 || paths.length > READ_MANY_LIMIT)
       return failure('INVALID_OPERATION', `Read between 1 and ${READ_MANY_LIMIT} files at once.`);
+    const usable = new Set(paths.filter(isSandboxPath));
     const found = new Map(
-      (
-        await this.execution.inspectWorkingTree({
-          sandbox: workspace.sandbox,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          request: { operation: 'read_many', paths },
-        })
-      ).map(({ path, content }) => [path, content]),
+      usable.size === 0
+        ? []
+        : (
+            await this.execution.inspectWorkingTree({
+              sandbox: workspace.sandbox,
+              canonicalRevision: workspace.canonicalRevision,
+              workspaceFingerprint: workspace.workspaceFingerprint,
+              request: { operation: 'read_many', paths: [...usable] },
+            })
+          ).map(({ path, content }) => [path, content]),
     );
     let characters = 0;
     const results = paths.map((path): PrototypeReadResult => {
+      if (!usable.has(path)) return { path, error: 'This is not a path inside the app.' };
       const content = found.get(path);
       if (content === undefined) return { path, error: 'There is no such file.' };
       if (characters > 0 && characters + content.length > READ_MANY_CHARACTERS)
@@ -658,7 +802,11 @@ export class PrototypeApplicationService {
       const manifest = draft.find(({ path }) => path === 'package.json');
       const hasLockfile = draft.some(({ path }) => path === 'pnpm-lock.yaml');
       const scripts = manifest === undefined ? null : parseManifest(manifest.content)?.scripts;
-      const planned = CHECK_TASKS.filter((task) => scripts?.[task] !== undefined);
+      const planned = CHECK_TASKS.filter((task) =>
+        task === 'requirements'
+          ? workspace.artifact.implementation?.profile === 'fullstack-hono-pglite.v1'
+          : scripts?.[task] !== undefined,
+      );
       if (planned.length === 0)
         return failure('INVALID_OPERATION', 'This source defines no checks to run.');
       const checks: SandboxTaskResult[] = [];
@@ -739,23 +887,19 @@ export class PrototypeApplicationService {
       const earlier = await this.earlierPass(workspace, name);
       if (earlier !== undefined) return earlier;
     }
-    const execute = () =>
-      this.execution.executeTask({
-        sandbox: workspace.sandbox,
-        canonicalRevision: workspace.canonicalRevision,
-        workspaceFingerprint: workspace.workspaceFingerprint,
-        task,
-      });
-    if (!isCheckTask(name)) return execute();
+    if (!isCheckTask(name)) return this.execution.executeTask({ ...bindingOf(workspace), task });
     const before = workspaceFingerprintFor(await this.draftFiles(workspace));
     const startedAt = Date.now();
-    const ran = await execute();
+    const ran =
+      name === 'requirements'
+        ? await this.observeRequirements(workspace, before)
+        : await this.execution.executeTask({ ...bindingOf(workspace), task });
     const durationMs = Date.now() - startedAt;
     const implementation = workspace.artifact.implementation;
     const result: SandboxTaskResult =
       name !== 'test' || implementation === undefined
         ? ran
-        : { ...ran, requirements: requirementCoverageFrom(implementation.predicates, ran.output) };
+        : { ...ran, requirements: claimedCoverageFrom(implementation.predicates, ran.output) };
     // A check that rewrote the source says nothing about either version of it.
     if (before !== workspaceFingerprintFor(await this.draftFiles(workspace))) return result;
     // The answer matters more than its record, so a failed write does not fail the check.
@@ -780,20 +924,250 @@ export class PrototypeApplicationService {
     return result;
   }
 
+  /**
+   * Observes a separate instance of the app from outside it. The app's output is not read, so a
+   * replaced test script, a missing test or a forged report changes nothing here.
+   */
+  private async observeRequirements(
+    workspace: Workspace,
+    sourceFingerprint: string,
+  ): Promise<SandboxTaskResult> {
+    const base = {
+      task: 'requirements' as const,
+      canonicalRevision: workspace.canonicalRevision,
+      workspaceFingerprint: workspace.workspaceFingerprint,
+      timedOut: false,
+    };
+    const spec = workspace.artifact.implementation;
+    if (spec === undefined)
+      return { ...base, ok: false, exitCode: 2, output: 'This app was not built from a plan.' };
+    const startedAt = this.options.now();
+    const allowed = this.options.observeWithinMs ?? 900_000;
+    const until = Date.now() + allowed;
+    const unproven = { ...claimedCoverageFrom(spec.predicates, ''), basis: 'evaluator' as const };
+    let target: AcceptanceTarget | null;
+    try {
+      target = (await this.execution.openAcceptance?.(bindingOf(workspace))) ?? null;
+    } catch (caught) {
+      const detail = messageOf(caught);
+      return (await this.isAppFault(detail))
+        ? {
+            ...base,
+            ok: false,
+            exitCode: 1,
+            output: `FAILED: the app does not start, so none of its requirements hold.\n${detail}`,
+            requirements: unproven,
+          }
+        : {
+            ...base,
+            ok: false,
+            exitCode: 2,
+            output: `Not checked: the sandbox could not run a copy of the app. This says nothing about the app.\n${detail}`,
+            requirements: unproven,
+          };
+    }
+    if (target === null)
+      return {
+        ...base,
+        ok: false,
+        exitCode: 2,
+        output:
+          'Not checked: this computer cannot run the app where it can be observed from outside. Set up Docker to check the requirements.',
+        requirements: unproven,
+      };
+    let run;
+    let failures: readonly string[] = [];
+    let restartFault: string | null = null;
+    let outOfTime = false;
+    const notes: string[] = [];
+    try {
+      const screens = await this.observeWithBrowser(
+        workspace,
+        spec,
+        target.url,
+        // The requests need the rest. Without them nothing counts.
+        Date.now() + (until - Date.now()) / 2,
+      );
+      const seen = new Set(screens.observations.map(({ predicateId }) => predicateId));
+      const { complete, observations, ...rest } = await observeRequirements({
+        spec,
+        until,
+        target: {
+          url: target.url,
+          restart: async () => {
+            try {
+              return await target.restart();
+            } catch (caught) {
+              restartFault = messageOf(caught);
+              throw caught;
+            }
+          },
+        },
+      });
+      outOfTime = rest.outOfTime;
+      failures = [...screens.failures, ...rest.failures];
+      run = {
+        complete,
+        observations: [
+          ...observations
+            .filter(({ predicateId }) => !seen.has(predicateId))
+            .map((observation) =>
+              screens.unseen !== null &&
+              observation.status === 'not-observed' &&
+              /^ui-(?:screen|navigation|form-submit):/u.test(observation.predicateId)
+                ? { ...observation, detail: screens.unseen }
+                : observation,
+            ),
+          ...screens.observations,
+        ],
+      };
+    } finally {
+      // What was seen stays true when the copy could not be cleared away.
+      await target.close().catch((caught: unknown) => {
+        notes.push(`The observed copy of the app could not be removed: ${messageOf(caught)}`);
+      });
+    }
+    const interrupted = restartFault !== null && !(await this.isAppFault(restartFault));
+    const evidence: AcceptanceEvidence = {
+      format: 'vpp-acceptance.v1',
+      environment: target.environment,
+      sourceFingerprint,
+      specFingerprint: spec.specFingerprint,
+      startedAt,
+      finishedAt: this.options.now(),
+      ...run,
+    };
+    const failed = run.observations.filter(({ status }) => status === 'failed');
+    const unseen = run.observations.filter(({ status }) => status === 'not-observed');
+    const requirements = provenCoverageFrom(spec, evidence, sourceFingerprint);
+    const ok = run.complete && failed.length === 0 && failures.length === 0;
+    // Only the restart gave way, so there is nothing to hold against the app.
+    const onlyInterrupted = interrupted && failed.length === 0 && failures.length === 1;
+    const headline = `${requirements.passed} of ${requirements.total} requirements were observed to hold.`;
+    return {
+      ...base,
+      ok,
+      exitCode: ok
+        ? 0
+        : onlyInterrupted || (outOfTime && failed.length + failures.length === 0)
+          ? 2
+          : 1,
+      output: [
+        unseen.length === 0
+          ? headline
+          : `Not fully verified: ${headline} ${unseen.length} could not be observed, and nothing is known about ${unseen.length === 1 ? 'it' : 'them'}.`,
+        ...(run.complete ? [] : ['The evaluation ended early, so none of it counts.']),
+        ...(outOfTime
+          ? [
+              `Observing the app took longer than the ${Math.round(allowed / 60_000)} minutes there are here. The app may be sound.`,
+            ]
+          : []),
+        ...(interrupted ? ['The sandbox did not start the app again. The app may be sound.'] : []),
+        ...failed.map(({ predicateId, detail }) => `FAILED ${predicateId}: ${detail}`),
+        ...failures.map((line) => `failed step ${line}`),
+        ...unseen.map(({ predicateId, detail }) => `not observed ${predicateId}: ${detail}`),
+        ...notes,
+      ].join('\n'),
+      requirements,
+    };
+  }
+
+  /**
+   * Whether the app is why its copy did not run. The sandbox says so in its own first words, before
+   * anything the app printed, and that counts only while the sandbox itself still works.
+   */
+  private async isAppFault(message: string): Promise<boolean> {
+    if (!APP_DID_NOT_RUN.test(message)) return false;
+    return (await this.execution.probe().catch(() => null))?.ok === true;
+  }
+
+  /** Screens and forms, where this computer has a browser. `unseen` says why there are none. */
+  private async observeWithBrowser(
+    workspace: Workspace,
+    spec: ImplementationSpecV1,
+    url: string,
+    until: number,
+  ): Promise<{
+    readonly observations: readonly PredicateObservation[];
+    readonly failures: readonly string[];
+    readonly unseen: string | null;
+  }> {
+    const none = { observations: [], failures: [], unseen: null };
+    const { browser } = this.options;
+    const usable = await browser?.availability().catch(() => null);
+    if (browser === undefined || usable?.available !== true) return none;
+    let account;
+    if (spec.dataModel.access !== undefined)
+      try {
+        account = await signUpAccount(url, 'screens');
+      } catch (caught) {
+        const why = messageOf(caught);
+        return {
+          ...none,
+          failures: [`sign up for the screens: ${why}`],
+          unseen: `Nobody could sign up to look at it: ${why}`,
+        };
+      }
+    const design = workspace.record.project.arenas.Design.acceptedSnapshots.find(
+      ({ id }) => id === spec.upstream.designSnapshotId,
+    );
+    const parsed = design === undefined ? null : parseDesignSceneArtifact(design.payload);
+    try {
+      const observations = await observeScreens({
+        spec,
+        url,
+        browser,
+        until,
+        ...(parsed?.ok === true ? { design: parsed.value } : {}),
+        ...(account === undefined ? {} : { account }),
+      });
+      return { ...none, observations };
+    } catch (caught) {
+      return { ...none, unseen: `The browser gave up: ${messageOf(caught)}` };
+    }
+  }
+
   public async previewPrototype(
     input: PrototypePreviewCommand,
+  ): Promise<
+    | PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>
+    | RunningAppResult<StoppedApps>
+  > {
+    return input.action === 'stop'
+      ? this.stopRunningApps(input.projectId)
+      : this.startPreview(input, input.action);
+  }
+
+  private async startPreview(
+    input: PrototypeCommandContext,
+    action: 'start' | 'restart',
   ): Promise<PrototypeApplicationResult<{ readonly status: string; readonly url?: string }>> {
-    return this.withWorkspace(input, async (workspace) =>
-      this.success(
+    const askedAt = Date.now();
+    const start: AppStart = { stopped: false, launched: false, ended: Promise.resolve() };
+    const work = this.withWorkspace(input, async (workspace) => {
+      if (start.stopped)
+        return failure('CONFLICT', 'The app was stopped before it started. Start it again.');
+      start.launched = true;
+      return this.success(
         workspace,
         await this.execution.preview({
-          sandbox: workspace.sandbox,
-          canonicalRevision: workspace.canonicalRevision,
-          workspaceFingerprint: workspace.workspaceFingerprint,
-          action: input.action,
+          ...bindingOf(workspace),
+          action,
+          askedAt,
+          stillWanted: () =>
+            this.stillWanted(input.projectId, askedAt, workspace.record.appStoppedAt),
         }),
-      ),
-    );
+      );
+    });
+    start.ended = work;
+    const waiting = this.starting.get(input.projectId) ?? new Set();
+    this.starting.set(input.projectId, waiting.add(start));
+    try {
+      return await work;
+    } finally {
+      waiting.delete(start);
+      if (waiting.size === 0) this.starting.delete(input.projectId);
+    }
   }
 
   public async inspectPrototypeRuntime(
@@ -1143,8 +1517,7 @@ export class PrototypeApplicationService {
   ): Promise<PrototypeApplicationResult<ResultData>> {
     // LEGACY_COMPATIBILITY: preserve prototype_run while callers migrate.
     // DELETION_TRIGGER: remove after execute/preview parity and caller migration are proven.
-    if (input.action === 'refresh-preview')
-      return this.previewPrototype({ ...input, action: 'restart' });
+    if (input.action === 'refresh-preview') return this.startPreview(input, 'restart');
     return this.executePrototype({
       ...input,
       task: { task: input.action === 'run-tests' ? 'test' : 'typecheck' },
@@ -1268,6 +1641,13 @@ export class PrototypeApplicationService {
   }
 }
 
+interface AppStart {
+  stopped: boolean;
+  /** Whether the sandbox was asked. Until then nothing can be running. */
+  launched: boolean;
+  ended: Promise<unknown>;
+}
+
 interface CanonicalWorkspace extends Omit<PrototypeWorkspaceView, 'sandboxSessionId'> {
   readonly record: CanonicalProjectRecord;
   readonly artifact: ProductPrototypeArtifactV1;
@@ -1277,6 +1657,12 @@ interface Workspace extends CanonicalWorkspace {
   readonly sandboxSessionId: string;
   readonly sandbox: Awaited<ReturnType<ExecutionSandboxPort['ensurePrototypeSession']>>;
 }
+
+const bindingOf = ({ sandbox, canonicalRevision, workspaceFingerprint }: Workspace) => ({
+  sandbox,
+  canonicalRevision,
+  workspaceFingerprint,
+});
 
 interface PromotionWorkspace extends CanonicalWorkspace {
   readonly sandboxSessionId: string;

@@ -5,6 +5,7 @@ import type {
 } from '../design-scene';
 import type { ImplementationGap, ImplementationSpecV1 } from '../implementation-spec';
 import type { SystemEntity } from '../system-data-model';
+import { ACCESS_ROUTE_PREFIX } from './access-client';
 import { apiKey, componentPrefix, entityModulePath, type EntityUsage } from './client-entity';
 import { entityModule } from './client-entity-module';
 import {
@@ -259,6 +260,18 @@ export const compileScreens = (
       file: 'src/screens/' + file + '.tsx',
     });
   }
+  if (model.access !== undefined)
+    for (const { path, title } of routes)
+      if (path.startsWith(ACCESS_ROUTE_PREFIX))
+        gaps.add(
+          'design',
+          path,
+          'Addresses under ' +
+            ACCESS_ROUTE_PREFIX +
+            ' belong to the account pages, so "' +
+            title +
+            '" may be hidden by one of them.',
+        );
   if (!usedRoutes.has('/') && routes.length > 0) {
     const first = routes[0]!;
     gaps.add(
@@ -278,8 +291,19 @@ export const compileScreens = (
         reached.add(node.action.targetScreenId);
   for (const screen of design.screens) {
     const path = routeOf.get(screen.id);
-    if (path !== undefined && !reached.has(screen.id))
-      management.push({ path, label: screen.name });
+    // The start page shows the first screen at '/'. Its own address still needs a link.
+    const linkedOwnAddress =
+      reached.has(screen.id) &&
+      (screen.id !== startId ||
+        path === '/' ||
+        nodes.some(
+          (node) =>
+            reached.has(node.screenId) &&
+            node.visible !== false &&
+            node.action?.type === 'navigate' &&
+            node.action.targetScreenId === screen.id,
+        ));
+    if (path !== undefined && !linkedOwnAddress) management.push({ path, label: screen.name });
   }
 
   // Usage per entity, which decides which components each entity module exports to use.

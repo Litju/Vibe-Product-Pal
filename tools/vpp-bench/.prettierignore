@@ -1,0 +1,5 @@
+# Task data: one rule to a line is easier to review than one value to a line.
+families
+runs
+# Written by the harness, one control to a line.
+registry/control-matrix.json

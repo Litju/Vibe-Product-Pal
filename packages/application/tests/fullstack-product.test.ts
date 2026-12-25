@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptArenaSnapshot,
   advanceArena,
+  BRIEF_LINE_IDS,
+  applyDiscoveryChanges,
   applySystemOperation,
   createProject,
   editArenaWorking,
@@ -11,7 +13,9 @@ import {
   sha256Text,
   systemPayloadAsJson,
   type Arena,
+  type DiscoveryStamp,
   type JsonValue,
+  type ProductDiscovery,
   type ProductProject,
   type ProductPrototypeArtifactV1,
   type SystemArchitectureDraft,
@@ -54,7 +58,8 @@ const decision = (id: string, label: string, value: string) => ({
   lineage: [],
 });
 
-const draft = (withNotes: boolean): SystemArchitectureDraft => ({
+type Entity = NonNullable<SystemArchitectureDraft['dataModel']>['entities'][number];
+const draft = (withNotes: boolean, more: readonly Entity[] = []): SystemArchitectureDraft => ({
   actors: [{ name: 'Office manager', summary: 'Runs the rooms.', traceIds: ['primary-user'] }],
   components: [
     { name: 'Web app', boundary: 'Screens.', kind: 'Client', traceIds: ['core-use-cases'] },
@@ -63,6 +68,7 @@ const draft = (withNotes: boolean): SystemArchitectureDraft => ({
   ],
   dataModel: {
     entities: [
+      ...more,
       {
         name: 'room',
         plural: 'rooms',
@@ -174,11 +180,16 @@ const edit = (project: ProductProject, arena: Arena, payload: JsonValue): Produc
     ),
   ).project;
 
-const compose = (project: ProductProject, withNotes: boolean, changeId: string): ProductProject => {
+const compose = (
+  project: ProductProject,
+  withNotes: boolean,
+  changeId: string,
+  more: readonly Entity[] = [],
+): ProductProject => {
   const composed = must(
     applySystemOperation(
       project.arenas.System.workingState!.payload,
-      { type: 'compose-system-architecture', draft: draft(withNotes) },
+      { type: 'compose-system-architecture', draft: draft(withNotes, more) },
       {
         projectId,
         changeId,
@@ -191,7 +202,7 @@ const compose = (project: ProductProject, withNotes: boolean, changeId: string):
   return edit(project, 'System', systemPayloadAsJson(composed));
 };
 
-const setup = async () => {
+const setup = async (discovery?: ProductDiscovery, more?: Entity) => {
   const repository = new InMemoryRepository();
   const memory = new ProductPalMemoryServiceV1({ now: () => now });
   const canonical = new CanonicalProjectService(repository, {
@@ -222,9 +233,10 @@ const setup = async () => {
     directions: [],
     unresolvedItems: [],
     contradictions: [],
+    ...(discovery === undefined ? {} : { discovery: discovery as unknown as JsonValue }),
   });
   project = begin(accept(project, 'Brainstorm', 'b-1'), 'Brainstorm', 'System', 'b-1');
-  project = compose(project, false, 'change-1');
+  project = compose(project, false, 'change-1', more === undefined ? [] : [more]);
   project = begin(accept(project, 'System', 's-1'), 'System', 'Design', 's-1');
   project = begin(accept(project, 'Design', 'd-1'), 'Design', 'Product', 'd-1');
   const put = (next: ProductProject) => {
@@ -313,6 +325,157 @@ describe('a full-stack product built from its accepted upstream', () => {
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, file.content, 'utf8');
       }
+  });
+
+  it('takes the versioned requirements and their checks into the app and the export', async () => {
+    const SAID = 'we meet every monday at the old school';
+    const stamp: DiscoveryStamp = {
+      authority: 'user',
+      why: '',
+      at: now,
+      revision: 1,
+      quote: SAID,
+      instructionReference: 'message-1',
+    };
+    const { discovery } = must(
+      applyDiscoveryChanges(
+        undefined,
+        [
+          {
+            type: 'add',
+            kind: 'requirement',
+            key: 'book',
+            content: { text: 'Book a room', links: ['core-use-cases'] },
+            stamp,
+          },
+          {
+            type: 'add',
+            kind: 'criterion',
+            content: { text: 'A taken room is refused', links: ['book'] },
+            stamp,
+          },
+          {
+            type: 'add',
+            kind: 'requirement',
+            content: { text: 'Catering', scope: 'out' },
+            stamp,
+          },
+        ],
+        { lineIds: BRIEF_LINE_IDS },
+      ),
+    );
+    const { repository, semantic, put } = await setup(discovery);
+    const { implementation } = product(repository);
+    expect(implementation?.requirements.at(-1)).toMatchObject({
+      id: 'req-001',
+      version: 1,
+      criteria: [{ id: 'ac-001', text: 'A taken room is refused' }],
+    });
+    expect(JSON.stringify(implementation?.gaps)).not.toContain('Catering');
+    let project = accept(repository.record!.project, 'Product', 'p-1');
+    project = must(advanceArena(project, projectId, 'Product', 'Export', 'p-1', now)).project;
+    put(project);
+    const exported = await semantic.configureExport({
+      projectId,
+      arena: 'Export',
+      commandId: 'export-1',
+      idempotencyKey: 'export-1',
+      expectedWorkingRevision: repository.record!.project.arenas.Export.workingRevision,
+      authority: { classification: 'user-directed', sourceUserInstructionId: 'message-1' },
+      materializationProfile: 'complete-project',
+    });
+    if (!exported.success) throw new Error(JSON.stringify(exported));
+    const plan = exported.data!.files.find(({ path }) => path === '.vpp/brainstorm.json');
+    const written = JSON.parse(plan!.content).discovery as ProductDiscovery;
+    expect(written.items.map(({ id, content }) => [id, content])).toEqual(
+      discovery.items.map(({ id, content }) => [id, content]),
+    );
+    // Who stands behind an item goes along. What they typed in the conversation does not.
+    expect(JSON.stringify(discovery)).toContain(SAID);
+    expect(plan!.content).not.toContain(SAID);
+    expect(plan!.content).not.toContain('instructionReference');
+  });
+
+  it('exports an app whose own data has a quote and an authority', async () => {
+    const { repository, semantic, put } = await setup(undefined, {
+      name: 'saying',
+      plural: 'sayings',
+      label: 'Saying',
+      description: 'What an authority said.',
+      operations: ['list', 'read', 'create', 'update', 'delete'],
+      fields: [
+        { name: 'quote', label: 'Quote', type: 'text', required: true },
+        { name: 'authority', label: 'Authority', type: 'text', required: true },
+      ],
+      invariants: [],
+      traceIds: ['core-use-cases'],
+      seed: [{ quote: 'Keep the park open', authority: 'The council' }],
+    });
+    let project = accept(repository.record!.project, 'Product', 'p-1');
+    project = must(advanceArena(project, projectId, 'Product', 'Export', 'p-1', now)).project;
+    put(project);
+    const exported = await semantic.configureExport({
+      projectId,
+      arena: 'Export',
+      commandId: 'export-own',
+      idempotencyKey: 'export-own',
+      expectedWorkingRevision: repository.record!.project.arenas.Export.workingRevision,
+      authority: { classification: 'user-directed', sourceUserInstructionId: 'message-1' },
+      materializationProfile: 'complete-project',
+    });
+    if (!exported.success) throw new Error(JSON.stringify(exported));
+    const files = exported.data!.files.map(({ content }) => content).join('\n');
+    expect(files).toContain('Keep the park open');
+  });
+
+  it('rebuilds what an earlier version generated from the same plan, and keeps hand edits', async () => {
+    const { repository, semantic, put } = await setup();
+    const change = (edit: (path: string, content: string) => object) => {
+      const artifact = product(repository);
+      const files = artifact.source!.files.map((file) => ({
+        ...file,
+        ...edit(file.path, file.content),
+      }));
+      const { project } = repository.record!;
+      const area = project.arenas.Product;
+      put({
+        ...project,
+        arenas: {
+          ...project.arenas,
+          Product: {
+            ...area,
+            workingState: {
+              ...area.workingState!,
+              payload: {
+                ...artifact,
+                source: { ...artifact.source!, files },
+              } as unknown as JsonValue,
+            },
+          },
+        },
+      });
+    };
+    expect(await regenerate(repository, semantic, 'same')).toMatchObject({
+      success: false,
+      error: { code: 'CONFLICT' },
+    });
+    const { source } = product(repository);
+    const errors = source!.files.find(({ path }) => path === 'server/errors.ts')!.content;
+    change((path, content) =>
+      path === 'server/errors.ts'
+        ? { content: '// written by an earlier version\n' }
+        : path === 'src/styles.css'
+          ? { content: `${content}\n/* mine */\n`, origin: 'manual' }
+          : {},
+    );
+    // Nobody knows what that version wrote of the edited file, so it is named.
+    expect(await regenerate(repository, semantic, 'older')).toMatchObject({
+      success: true,
+      data: { conflicts: ['src/styles.css'] },
+    });
+    const rebuilt = new Map(product(repository).source!.files.map((file) => [file.path, file]));
+    expect(rebuilt.get('server/errors.ts')!.content).toBe(errors);
+    expect(rebuilt.get('src/styles.css')!.content).toContain('/* mine */');
   });
 
   it('follows a changed architecture without overwriting hand edits', async () => {

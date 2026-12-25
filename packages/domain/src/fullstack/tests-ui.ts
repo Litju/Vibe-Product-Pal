@@ -4,6 +4,8 @@ import type {
   ImplementationSpecV1,
 } from '../implementation-spec';
 import type { EntityField, SystemDataModel, SystemEntity } from '../system-data-model';
+import { swap } from './access-server';
+import { UI_SESSION, uiAuthTest } from './access-tests';
 import { componentPrefix } from './client-entity';
 
 const lit = (value: unknown): string => JSON.stringify(value);
@@ -72,9 +74,28 @@ const HEADER = [
   '',
 ].join('\n');
 
-/** The route a screen predicate names in its statement, or null. */
+const SIGNED_IN_HEADER =
+  (
+    [
+      [
+        "import { afterEach, describe, expect, it, vi } from 'vitest';",
+        "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';",
+      ],
+      [
+        "import App from '../src/App.tsx';\n",
+        "import App from '../src/App.tsx';\nimport { setSession, type Session } from '../src/auth/session.ts';\n",
+      ],
+    ] as const
+  ).reduce((text, [from, to]) => swap(text, from, to), HEADER) +
+  '\n' +
+  UI_SESSION;
+
+/** An address in single quotes. Entity plurals are snake_case, so nothing needs escaping. */
+const quoted = (address: string): string => "'" + address + "'";
+
+/** The route a screen or navigation predicate names in its statement, or null. */
 export const routeOf = (predicate: AcceptancePredicate): string | null => {
-  const match = /renders at (\/\S*?)\.?$/.exec(predicate.statement);
+  const match = / at (\/\S*?)\.?$/.exec(predicate.statement);
   return match?.[1] ?? null;
 };
 
@@ -94,11 +115,11 @@ const screenTest = (predicate: AcceptancePredicate, plural: string): string =>
     '  }, 60000);',
   ].join('\n');
 
-const rootTest = (predicate: AcceptancePredicate): string =>
+const shownTest = (predicate: AcceptancePredicate, address: string): string =>
   [
     '  it(' + titled(predicate) + ', () => {',
     "    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ items: [], total: 0 })));",
-    "    window.history.pushState({}, '', '/');",
+    "    window.history.pushState({}, '', " + quoted(address) + ');',
     '    const { container } = render(<App />);',
     // The shell or an error message also has text; only this screen carries its own id.
     '    const shown = container.querySelector(' +
@@ -118,13 +139,18 @@ export const assertableScreens = (
     if (predicate.kind !== 'ui-screen') continue;
     const route = routeOf(predicate);
     if (route === '/') {
-      out.push({ predicate, test: rootTest(predicate) });
+      out.push({ predicate, test: shownTest(predicate, '/') });
       continue;
     }
     const entity = model.entities.find(
       (candidate) => route !== null && route === '/' + candidate.plural,
     );
-    if (entity) out.push({ predicate, test: screenTest(predicate, entity.plural) });
+    if (entity === undefined) continue;
+    // Rows that the API does not list cannot be asked for, so the screen itself has to do.
+    const test = entity.operations.includes('list')
+      ? screenTest(predicate, entity.plural)
+      : shownTest(predicate, '/' + entity.plural);
+    out.push({ predicate, test });
   }
   return out;
 };
@@ -238,8 +264,19 @@ const formTest = (
   const fields = form.fields.flatMap(
     (name) => entity.fields.find((field) => field.name === name) ?? [],
   );
+  // A label is read as a person sees it: with single spaces.
+  const seen = fields.map((field) =>
+    (field.required ? field.label + ' (required)' : field.label).trim().replace(/\s+/gu, ' '),
+  );
+  const control = (index: number, type = ''): string => {
+    const nth = seen.slice(0, index).filter((label) => label === seen[index]).length;
+    return seen.filter((label) => label === seen[index]).length === 1
+      ? 'within(form).getByLabelText' + type + '(' + lit(seen[index]) + ')'
+      : 'within(form).getAllByLabelText' + type + '(' + lit(seen[index]) + ')[' + nth + ']!';
+  };
   const entries = fields.map((field, index) => ({
-    label: field.required ? field.label + ' (required)' : field.label,
+    control: control(index),
+    select: control(index, '<HTMLSelectElement>'),
     choice: field.type === 'enum' || field.type === 'reference',
     skip: field.type === 'boolean',
     name: field.name,
@@ -265,19 +302,19 @@ const formTest = (
       .flatMap((entry) =>
         entry.choice
           ? [
-              '    await waitFor(() => expect(within(form).getByLabelText<HTMLSelectElement>(' +
-                lit(entry.label) +
-                ').options.length).toBeGreaterThan(1));',
-              '    fireEvent.change(within(form).getByLabelText(' +
-                lit(entry.label) +
-                '), { target: { value: within(form).getByLabelText<HTMLSelectElement>(' +
-                lit(entry.label) +
-                ').options[1]?.value } });',
+              '    await waitFor(() => expect(' +
+                entry.select +
+                '.options.length).toBeGreaterThan(1));',
+              '    fireEvent.change(' +
+                entry.control +
+                ', { target: { value: ' +
+                entry.select +
+                '.options[1]?.value } });',
             ]
           : [
-              '    fireEvent.change(within(form).getByLabelText(' +
-                lit(entry.label) +
-                '), { target: { value: ' +
+              '    fireEvent.change(' +
+                entry.control +
+                ', { target: { value: ' +
                 lit(entry.type) +
                 ' } });',
             ],
@@ -306,10 +343,15 @@ const interactionTests = (
           path.startsWith('src/screens/') &&
           content.includes('data-screen=' + lit(predicate.target)),
       );
-      // The client's own route table, because it tidies a route and may serve a screen at '/'.
-      const routes = screen === undefined ? [] : routesServing(screen.content, client);
-      const route = routes.includes('/') ? '/' : routes[0];
-      return route === undefined ? [] : [navigationTest(predicate, route)];
+      // The address is the one the plan names. A screen the client also serves elsewhere, for
+      // example at '/', is not reached by a link to that other address.
+      const named = routeOf(predicate);
+      const route = named === null ? null : named.replace(/(?<=.)[/]+$/u, '');
+      return screen === undefined ||
+        route === null ||
+        !routesServing(screen.content, client).includes(route)
+        ? []
+        : [navigationTest(predicate, route)];
     }
     if (predicate.kind !== 'ui-form-submit') return [];
     const entity = model.entities.find(({ name }) => name === predicate.target.split('.')[0]);
@@ -325,10 +367,15 @@ export const uiTestSource = (
   const tests = [
     ...assertableScreens(spec.dataModel, spec.predicates).map((entry) => entry.test),
     ...interactionTests(spec, client),
+    ...spec.predicates.flatMap((predicate) =>
+      predicate.kind === 'ui-auth' ? (uiAuthTest(predicate) ?? []) : [],
+    ),
   ];
+  const signedIn = spec.dataModel.access !== undefined;
   return [
-    HEADER,
+    signedIn ? SIGNED_IN_HEADER : HEADER,
     "describe('generated UI', () => {",
+    ...(signedIn ? ['  beforeEach(() => setSession(ADMIN));'] : []),
     '  afterEach(() => {',
     '    cleanup();',
     '    vi.unstubAllGlobals();',

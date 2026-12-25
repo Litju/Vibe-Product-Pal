@@ -1,0 +1,55 @@
+body {
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: #1c2430;
+  background: #fff;
+  margin: 0;
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  background: #eef2f7;
+}
+nav a {
+  color: #0b4a9e;
+}
+main {
+  padding: 1rem;
+  max-width: 60rem;
+}
+.field {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 0.4rem 0.6rem;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+button {
+  background: #0b4a9e;
+  color: #fff;
+  border: 0;
+  border-radius: 4px;
+  margin: 0.15rem;
+  width: fit-content;
+}
+.scroll {
+  overflow-x: auto;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid #ccd4de;
+}
+[role='alert']:not(:empty) {
+  color: #a3170b;
+}

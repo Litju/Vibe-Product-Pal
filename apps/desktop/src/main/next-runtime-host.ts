@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
-import { appendFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { appendToLog } from './bounded-log';
 
 /**
  * The desktop host does not implement a VPP frontend. It runs the same Next.js
@@ -11,6 +11,8 @@ import { join } from 'node:path';
  */
 export interface NextRuntimeHandle {
   readonly origin: string;
+  /** The private channel to the server, when it runs as a child of this process. */
+  readonly channel?: ServerChannel | undefined;
   readonly shutdown: () => Promise<void>;
 }
 
@@ -75,7 +77,13 @@ export const waitUntilHealthy = async (
  * deliberately unavailable here: the RunAsNode fuse is off, and turning it on
  * to start our own server would weaken the packaged app's hardening.
  */
+export interface ServerChannel {
+  readonly post: (message: unknown) => void;
+  readonly onMessage: (listener: (message: unknown) => void) => void;
+}
+
 export interface ServerProcessHandle {
+  readonly channel?: ServerChannel;
   readonly kill: () => void;
   readonly onExit: (listener: () => void) => void;
 }
@@ -113,6 +121,7 @@ export const startPackagedNextRuntime = async (options: {
   }
   return {
     origin,
+    channel: child.channel,
     shutdown: async () => {
       if (exited) return;
       child.kill();
@@ -147,17 +156,15 @@ const forkUtilityServer = (
     serviceName: 'VibeProductPal application server',
   });
   if (logPath !== undefined) {
-    const append = (chunk: Buffer | string) => {
-      try {
-        appendFileSync(logPath, chunk.toString());
-      } catch {
-        /* diagnostics must never take the application down */
-      }
-    };
+    const append = (chunk: Buffer | string) => appendToLog(logPath, chunk.toString());
     child.stdout?.on('data', append);
     child.stderr?.on('data', append);
   }
   return {
+    channel: {
+      post: (message) => child.postMessage(message),
+      onMessage: (listener) => child.on('message', listener),
+    },
     kill: () => {
       child.kill();
     },

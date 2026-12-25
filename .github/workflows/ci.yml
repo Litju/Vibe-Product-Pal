@@ -11,6 +11,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# What runs here installs packages and runs built code, so its token can only read.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -26,13 +30,13 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 9.15.4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -63,9 +67,66 @@ jobs:
         run: pnpm -C packages/infrastructure run test:unit
 
       - name: UI harness and journey gate tests
-        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs scripts/provider-gateway.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs
+        run: node --test tools/ui-verify/runner.test.mjs scripts/verification-gates.test.mjs scripts/provider-gateway.test.mjs scripts/qualify/qualify.test.mjs scripts/qualify/container.test.mjs scripts/qualify/browser.test.mjs apps/product-pal-agent/agent/lib/opencode-session.test.mjs apps/product-pal-agent/agent/lib/opencode-model.test.mjs apps/product-pal-agent/agent/lib/attachment-store.test.mjs apps/product-pal-agent/agent/lib/browser-output.test.mjs apps/product-pal-agent/runtime-state.test.mjs
+
+      # The benchmark is no workspace package, so none of the steps above reach it.
+      - name: Benchmark harness
+        run: |
+          pnpm -C tools/vpp-bench run typecheck
+          pnpm -C tools/vpp-bench run lint
+          pnpm -C tools/vpp-bench run format:check
+          pnpm -C tools/vpp-bench run test
+          pnpm -C tools/vpp-bench run qualify:hermetic
+
       - name: Web build
         # The web build needs no credentials: auth migration only runs when
         # VERCEL_ENV is production, and Product Pal degrades to unavailable
         # rather than failing the build when no provider is configured.
         run: pnpm -C apps/web build
+
+  generated-app:
+    name: qualify one generated application
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9.15.4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Export the lifecycle applications
+        run: VPP_WRITE_LIFECYCLE_APPS="$RUNNER_TEMP/apps" pnpm -C packages/application exec vitest run tests/lifecycle-exports.test.ts
+
+      # Exit 3 says that the runner gave way and not the app. It is no pass either.
+      - name: Qualify Roomly, on PostgreSQL too
+        run: >-
+          node scripts/qualify-generated-repository.mjs "$RUNNER_TEMP/apps/roomly"
+          --spec "$RUNNER_TEMP/apps/roomly-spec.json" --postgres
+          --json "$RUNNER_TEMP/verdicts-roomly.json"
+
+      # One defect each in the API rules, a form and a link: a qualifier that passes everything
+      # would pass the step above as well.
+      - name: Planted defects are found
+        run: >-
+          node scripts/qualify/mutation-controls.mjs --repo "$RUNNER_TEMP/apps/roomly"
+          --spec "$RUNNER_TEMP/apps/roomly-spec.json"
+          --mutations scripts/qualify/mutations/roomly-generated.json
+          --only overlap-check-removed-for-create-and-patch,form-submit-does-nothing,link-leads-elsewhere
+          --json "$RUNNER_TEMP/verdicts-mutants.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: qualification
+          path: ${{ runner.temp }}/verdicts-*.json
+          retention-days: 7

@@ -15,3 +15,5 @@ apps/web/.next/
 pnpm-lock.yaml
 docs/images/
 docs/design/assets/
+# Written by the harness, one control to a line.
+tools/vpp-bench/registry/control-matrix.json

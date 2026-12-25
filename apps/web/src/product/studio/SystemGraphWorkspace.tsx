@@ -30,6 +30,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  CircleAlert,
   Cpu,
   Database,
   GitCompare,
@@ -69,6 +70,7 @@ import {
 
 const SEALED = Array.from({ length: 8 }, () => 'confirmed' as const);
 import { useSystemProposal, type SystemProposalView } from './system-proposal-context';
+import { proseRulesOf } from './app-status';
 import { DataModelView } from './DataModelView';
 
 const componentKind = (component: SystemComponent): SystemComponentKind =>
@@ -391,7 +393,11 @@ const ProposalSheet = ({ proposal }: { readonly proposal: SystemProposalView }) 
         </details>
       ))}
       {proposal.dataModel ? (
-        <DataModelView model={proposal.dataModel} heading="Data model" />
+        <DataModelView
+          model={proposal.dataModel}
+          heading="Data model"
+          {...(proposal.prose === undefined ? {} : { prose: proposal.prose })}
+        />
       ) : null}
     </div>
     <footer className="proposal-sheet-actions">
@@ -684,6 +690,16 @@ const SystemGraphCanvas = ({
 
   if (payload === null) return null;
 
+  const stale = [...new Set((payload.staleParts ?? []).map(({ partId }) => partId))].map(
+    (partId) => {
+      const entries = payload.staleParts!.filter((part) => part.partId === partId);
+      return {
+        partId,
+        partName: entries[0]!.partName,
+        reasons: entries.map(({ requirementId, change }) => `${requirementId} was ${change}`),
+      };
+    },
+  );
   const links =
     selected === null
       ? []
@@ -721,6 +737,31 @@ const SystemGraphCanvas = ({
           )
         }
       />
+
+      {proposal === null && stale.length > 0 ? (
+        <div className="alert alert-notice stale-parts" role="status">
+          <CircleAlert aria-hidden="true" />
+          <div>
+            <strong>The plan changed under these parts</strong>
+            <ul>
+              {stale.map(({ partId, partName, reasons }) => (
+                <li key={partId}>
+                  <span>
+                    {partName} · {reasons.join(', ')}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button-quiet button-sm"
+                    onClick={() => session.keepParts([partId])}
+                  >
+                    Still fits
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
 
       {/* The canvas is the artifact. Everything else is subordinate to it. */}
       <section
@@ -918,7 +959,11 @@ const SystemGraphCanvas = ({
       </section>
 
       {proposal === null && payload?.dataModel !== undefined ? (
-        <DataModelView model={payload.dataModel} heading="Data model" />
+        <DataModelView
+          model={payload.dataModel}
+          heading="Data model"
+          prose={proseRulesOf(payload)}
+        />
       ) : null}
 
       <StageStatus>

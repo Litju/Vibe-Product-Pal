@@ -4,7 +4,8 @@ import type {
   ProjectAuthorityRepository,
   ProjectRepository,
 } from '@vibeproductpal/application';
-import type { ExecutionSandboxPort } from '@vibeproductpal/application';
+import type { ExecutionSandboxPort, RunningAppBrowserPort } from '@vibeproductpal/application';
+import type { RemoteSandboxFactory } from '@vibeproductpal/infrastructure';
 import type { AuthenticatedPrincipal } from '@vibeproductpal/auth';
 
 export type ServerPlatformId = 'web' | 'desktop' | 'parity';
@@ -50,6 +51,12 @@ export interface ServerPlatform {
    * port rather than running anything. Undefined leaves the hosted default.
    */
   readonly executionSandbox?: () => ExecutionSandboxPort;
+  /**
+   * The browser this host can look at a running app with: a hidden window on the desktop, an
+   * installed Chrome or Edge on a person's own computer, and on the hosted web a sandbox of its
+   * own, opened with the credentials of the request. A host without one says why.
+   */
+  readonly appBrowser: (remote?: RemoteSandboxFactory | null) => RunningAppBrowserPort;
 }
 
 export const DESKTOP_PLATFORM_ENV = 'VPP_SERVER_PLATFORM';

@@ -6,6 +6,7 @@ import {
   systemArchitectureProposalStore,
   type SystemArchitectureProposal,
 } from './system-architecture-proposal';
+import { proseRulesOf } from '../product/studio/app-status';
 import { canonicalRequestHeaders } from '../product/platform/canonical-request';
 import {
   SystemProposalContext,
@@ -49,7 +50,9 @@ const detailFor = (
         ? element.summary
         : collection === 'capabilities'
           ? element.outcome
-          : element.description;
+          : collection === 'rules'
+            ? [element.condition, element.effect].filter(Boolean).join(' ')
+            : element.description;
   return typeof candidate === 'string' ? candidate : null;
 };
 
@@ -204,6 +207,7 @@ export const useSystemArchitectureProposal = ({
     apply: () => void apply(),
     dismiss,
     dataModel: parsedModel.ok ? parsedModel.value : null,
+    prose: proseRulesOf(prospective),
   };
 };
 

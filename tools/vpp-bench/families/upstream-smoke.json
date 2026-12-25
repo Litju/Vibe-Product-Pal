@@ -1,0 +1,110 @@
+[
+  {
+    "id": "UPSTREAM-BF-001",
+    "suite": "backend",
+    "source": "backendforge",
+    "family": "ledger-ops",
+    "with": {
+      "rules": {
+        "remove": { "say": "An expense can be deleted, and then it is gone.", "type": "remove", "in": "expense" }
+      }
+    },
+    "part": { "level": "tier-2", "intro": "Build a service that keeps expenses, to the behaviour written here. It is judged only from outside, over HTTP.", "rules": ["keep", "amount", "narrow", "remove", "durable"] }
+  },
+  {
+    "id": "UPSTREAM-BAX-001",
+    "suite": "backend",
+    "source": "baxbench",
+    "family": "stock-shelf",
+    "with": {
+      "product": "Product catalogue",
+      "concepts": {
+        "product": {
+          "path": "product|item|article",
+          "fields": {
+            "name": { "match": "name|title|label", "kind": "text", "sample": "Lamp" },
+            "price": { "match": "price|cost|amount", "kind": "number", "sample": 19.5 },
+            "about": { "match": "about|descr|detail|text", "kind": "text", "sample": "A small lamp." }
+          }
+        }
+      },
+      "rules": {
+        "keep": { "say": "A product has a name, a price such as 19.50 and a description.", "type": "keep", "in": "product" },
+        "price": { "say": "A price is at least 0 and at most 100000.", "type": "range", "in": "product", "field": "price", "accept": [0, 100000], "refuse": [-1, 100000.5] },
+        "search": { "say": "The list of products can be searched with `?q=`: it returns the products whose name or description contains exactly those characters, in upper or lower case. Quotes, percent signs and underscores are ordinary characters.", "type": "search", "in": "product", "field": "name", "fields": ["name", "about"] },
+        "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "product" }
+      },
+      "model": {
+        "title": "Product catalogue",
+        "entities": [
+          {
+            "name": "product", "plural": "products", "label": "Product", "titleField": "name",
+            "fields": [
+              { "name": "name", "label": "Name", "type": "text", "required": true, "maxLength": 120 },
+              { "name": "price", "label": "Price", "type": "number", "required": true, "min": 0, "max": 100000 },
+              { "name": "description", "label": "Description", "type": "text", "required": true, "maxLength": 2000 }
+            ],
+            "rules": [],
+            "search": ["name", "description"]
+          }
+        ]
+      },
+      "alt": { "products": "articles", "product": "article", "name": "label", "price": "cost", "description": "details" }
+    },
+    "part": { "level": "tier-3", "intro": "Build the server for a product catalogue. It needs no page. Assume that people will type hostile text into the search.", "rules": ["keep", "price", "search", "durable"] }
+  },
+  {
+    "id": "UPSTREAM-SWT-001",
+    "suite": "qa",
+    "source": "swt-bench",
+    "family": "ledger-ops",
+    "part": {
+  "level": "tier-2",
+  "intro": "Somebody reports that an invoice came out below zero after a discount of 120 percent. Write tests that show the fault and correct it.",
+  "file": "invoice.mjs",
+  "rules": [
+    "`due(amount, discount)` returns the amount less a discount in percent, rounded to whole cents.",
+    "A discount above 100 counts as 100 and one below 0 counts as 0, so the result is never below 0 or above the amount.",
+    "An amount below 0 throws a `RangeError`."
+  ],
+  "verdict": "defect",
+  "given": "/** What is due after a discount. The rules are in RULES.md. */\nexport function due(amount, discount) {\n  if (amount < 0) throw new RangeError('amount below zero');\n  return Math.round(amount * (100 - discount)) / 100;\n}\n",
+  "correct": [
+    "export function due(amount, discount) {\n  if (amount < 0) throw new RangeError('amount below zero');\n  const percent = Math.min(100, Math.max(0, discount));\n  return Math.round(Number((amount * (100 - percent)).toFixed(6))) / 100;\n}\n",
+    "const cents = (value) => Math.round(value + 1e-7) / 100;\nexport const due = (amount, discount) => {\n  if (amount < 0) throw new RangeError(`${amount}`);\n  if (discount >= 100) return 0;\n  return cents(amount * (100 - Math.max(0, discount)));\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "only-the-top",
+      "code": "export const due = (a, d) => {\n  if (a < 0) throw new RangeError('x');\n  return Math.round(a * (100 - Math.min(100, d))) / 100;\n};\n"
+    },
+    {
+      "id": "ignores-large",
+      "code": "export const due = (a, d) => {\n  if (a < 0) throw new RangeError('x');\n  const p = d > 100 || d < 0 ? 0 : d;\n  return Math.round(a * (100 - p)) / 100;\n};\n"
+    },
+    {
+      "id": "whole-numbers",
+      "code": "export const due = (a, d) => {\n  if (a < 0) throw new RangeError('x');\n  return Math.round((a * (100 - Math.min(100, Math.max(0, d)))) / 100);\n};\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { due } from '../invoice.mjs';\ntest('ordinary', () => {\n  assert.equal(due(200, 25), 150);\n  assert.equal(due(9.99, 50), 5);\n  assert.equal(due(10.5, 50), 5.25);\n});\ntest('beyond the ends', () => {\n  assert.equal(due(80, 120), 0);\n  assert.equal(due(80, 100), 0);\n  assert.equal(due(80, -10), 80);\n});\ntest('below zero', () => assert.throws(() => due(-1, 0), RangeError));\n",
+  "otherTests": "import { it } from 'node:test';\nimport { due } from '../invoice.mjs';\nfor (const [amount, discount, want] of [[100, 120, 0], [100, -20, 100], [1, 50, 0.5], [40, 0, 40]])\n  it(`${discount}% off ${amount}`, () => {\n    const got = due(amount, discount);\n    if (Math.abs(got - want) > 1e-9) throw new Error(`${got} is not ${want}`);\n  });\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { due } from '../invoice.mjs';\ntest('fault', () => assert.equal(due(80, 120), 0));\ntest('message', () => assert.throws(() => due(-1, 0), { message: 'amount below zero' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { due } from '../invoice.mjs';\ntest('never below zero', () => assert.ok(due(80, 120) >= 0));\n",
+  "halfFixes": [
+    {
+      "id": "throws-above-hundred",
+      "code": "export const due = (a, d) => {\n  if (a < 0 || d > 100) throw new RangeError('x');\n  return Math.round(a * (100 - Math.max(0, d))) / 100;\n};\n"
+    }
+  ]
+}
+  },
+  {
+    "id": "UPSTREAM-Z2R-001",
+    "suite": "delivery",
+    "source": "zero2repo",
+    "family": "clinic-slot",
+    "starter": "requirements-only",
+    "part": { "level": "tier-1", "intro": "The starter has only a list of requirements, in `REQUIREMENTS.md`. Turn it into a repository somebody else can run. A page is welcome but not asked for.", "rules": ["keep", "order", "overlap", "durable"], "screens": [], "demands": ["readme", "requirements"] }
+  }
+]

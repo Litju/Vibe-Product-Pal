@@ -5,6 +5,15 @@ import {
   type ProductProject,
   type WorkingChangeOrigin,
 } from './model';
+import { acceptedDiscovery, changedDecisions } from './plan-authority';
+import {
+  DISCOVERY_AUTHORITIES,
+  REQUIREMENT_PRIORITIES,
+  REQUIREMENT_TYPES,
+  type DiscoveryAuthority,
+  type RequirementPriority,
+  type RequirementType,
+} from './product-discovery';
 // Composition lives in its own module because it is large; the cycle between the
 // two is type-level plus a call inside `applySystemOperation`, never evaluated at
 // module load.
@@ -103,7 +112,13 @@ export interface SystemFlow extends TracedElement {
   readonly steps: readonly SystemFlowStep[];
 }
 
-export interface SystemRule extends TracedElement {
+/** Prose that something generated can enforce. */
+export interface EnforceableElement extends TracedElement {
+  /** Rules of the data model, as `entity.rule_id`, or `access`. Without it this stays prose. */
+  readonly enforcedBy?: readonly string[];
+}
+
+export interface SystemRule extends EnforceableElement {
   readonly condition: string;
   readonly effect: string;
   readonly appliesTo: readonly SystemReference[];
@@ -130,12 +145,12 @@ export interface SystemStateModel extends TracedElement {
   readonly transitions: readonly SystemStateTransition[];
 }
 
-export interface SystemConstraint extends TracedElement {
+export interface SystemConstraint extends EnforceableElement {
   readonly description: string;
   readonly appliesTo: readonly SystemReference[];
 }
 
-export interface SystemFailureMode extends TracedElement {
+export interface SystemFailureMode extends EnforceableElement {
   readonly description: string;
   readonly affectedComponentRefs: readonly SystemReference[];
   readonly mitigations: readonly string[];
@@ -169,16 +184,52 @@ export interface SystemLineageEntry {
   readonly at: string;
 }
 
+/** What an accepted requirement carries beyond its text. */
+export interface AcceptedRequirementDetail {
+  readonly version: number;
+  readonly type: RequirementType;
+  readonly priority: RequirementPriority;
+  readonly authority: DiscoveryAuthority;
+  readonly criteria: readonly {
+    readonly id: string;
+    readonly version: number;
+    readonly text: string;
+    readonly priority: RequirementPriority;
+  }[];
+}
+
+/** One thing the person accepted: a brief line, a confirmed decision, or an MVP requirement. */
+export interface AcceptedDecision {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  /** In the accepted snapshot. Who first said it is `requirement.authority`. */
+  readonly status: 'Confirmed';
+  readonly requirement?: AcceptedRequirementDetail;
+}
+
 export interface BrainstormAuthorityTransfer {
   readonly snapshotId: string;
   readonly sourceWorkingRevision: number;
-  readonly acceptedDecisions: readonly {
-    readonly id: string;
-    readonly label: string;
-    readonly value: string;
-    readonly status: 'Confirmed';
-  }[];
+  readonly acceptedDecisions: readonly AcceptedDecision[];
   readonly carriedUnresolvedItems: readonly string[];
+  /** Requirements kept for later or ruled out, so nobody designs for them by mistake. */
+  readonly deferredRequirements?: readonly {
+    readonly id: string;
+    readonly version: number;
+    readonly text: string;
+    readonly scope: 'later' | 'out';
+  }[];
+}
+
+/** One System part whose accepted requirement changed after the part was designed. */
+export interface StaleSystemPart {
+  /** An element id, the name of a data model entity, or `access-rules` for who may do what. */
+  readonly partId: string;
+  readonly partName: string;
+  readonly partKind: SystemCollection | 'entities' | 'access';
+  readonly requirementId: string;
+  readonly change: 'revised' | 'removed';
 }
 
 export interface SystemPayloadV1 {
@@ -199,6 +250,8 @@ export interface SystemPayloadV1 {
   readonly lineage: readonly SystemLineageEntry[];
   /** The executable model. Optional so every V1 payload parses unchanged. */
   readonly dataModel?: SystemDataModel;
+  /** Parts to look at again since the plan changed. Absent when there are none. */
+  readonly staleParts?: readonly StaleSystemPart[];
 }
 
 export type SystemElementByCollection = {
@@ -248,6 +301,11 @@ export type SystemOperation =
        */
       readonly type: 'compose-system-architecture';
       readonly draft: SystemArchitectureDraft;
+    }
+  | {
+      /** The person looked at these stale parts and they still fit the changed plan. */
+      readonly type: 'acknowledge-system-parts';
+      readonly partIds: readonly string[];
     };
 
 export interface ExplainSystemElementRequest {
@@ -393,9 +451,12 @@ const isFlow = (value: unknown): value is SystemFlow =>
   value.steps.length > 0 &&
   value.steps.every(isFlowStep) &&
   new Set(value.steps.map((step) => step.id)).size === value.steps.length;
+const isEnforceable = (value: Record<string, unknown>, required: readonly string[]): boolean =>
+  tracedOptional(value, required, ['enforcedBy']) &&
+  (value.enforcedBy === undefined || stringArray(value.enforcedBy));
 const isRule = (value: unknown): value is SystemRule =>
   record(value) &&
-  traced(value, ['condition', 'effect', 'appliesTo']) &&
+  isEnforceable(value, ['condition', 'effect', 'appliesTo']) &&
   text(value.condition) &&
   text(value.effect) &&
   refs(value.appliesTo);
@@ -427,12 +488,12 @@ const isStateModel = (value: unknown): value is SystemStateModel =>
   new Set(value.transitions.map((transition) => transition.id)).size === value.transitions.length;
 const isConstraint = (value: unknown): value is SystemConstraint =>
   record(value) &&
-  traced(value, ['description', 'appliesTo']) &&
+  isEnforceable(value, ['description', 'appliesTo']) &&
   text(value.description) &&
   refs(value.appliesTo);
 const isFailureMode = (value: unknown): value is SystemFailureMode =>
   record(value) &&
-  traced(value, ['description', 'affectedComponentRefs', 'mitigations', 'detection']) &&
+  isEnforceable(value, ['description', 'affectedComponentRefs', 'mitigations', 'detection']) &&
   text(value.description) &&
   refs(value.affectedComponentRefs) &&
   stringArray(value.mitigations) &&
@@ -464,6 +525,10 @@ export const isSystemOperation = (value: unknown): value is SystemOperation => {
   if (!record(value) || !text(value.type)) return false;
   if (value.type === 'compose-system-architecture')
     return exact(value, ['type', 'draft']) && record(value.draft);
+  if (value.type === 'acknowledge-system-parts')
+    return (
+      exact(value, ['type', 'partIds']) && stringArray(value.partIds) && value.partIds.length > 0
+    );
   if (value.type === 'relate-system-elements')
     return exact(value, ['type', 'relationship']) && isRelationship(value.relationship);
   if (!isSystemCollection(value.collection)) return false;
@@ -527,6 +592,7 @@ const isLineage = (value: unknown): value is SystemLineageEntry =>
     'create-system-element',
     'update-system-element',
     'remove-system-element',
+    'acknowledge-system-parts',
     'relate-system-elements',
     'compose-system-architecture',
   ].includes(String(value.operationType)) &&
@@ -537,21 +603,62 @@ const isLineage = (value: unknown): value is SystemLineageEntry =>
 const decisionText = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0;
 
+const versionNumber = (value: unknown): boolean => revision(value) && value > 0;
+const isPriority = (value: unknown): boolean =>
+  (REQUIREMENT_PRIORITIES as readonly unknown[]).includes(value);
+const isAcceptedRequirement = (value: unknown): value is AcceptedRequirementDetail =>
+  record(value) &&
+  exact(value, ['version', 'type', 'priority', 'authority', 'criteria']) &&
+  versionNumber(value.version) &&
+  (REQUIREMENT_TYPES as readonly unknown[]).includes(value.type) &&
+  isPriority(value.priority) &&
+  (DISCOVERY_AUTHORITIES as readonly unknown[]).includes(value.authority) &&
+  Array.isArray(value.criteria) &&
+  value.criteria.every(
+    (criterion) =>
+      record(criterion) &&
+      exact(criterion, ['id', 'version', 'text', 'priority']) &&
+      isSystemIdentifier(criterion.id) &&
+      versionNumber(criterion.version) &&
+      decisionText(criterion.text) &&
+      isPriority(criterion.priority),
+  );
+const isDeferredRequirement = (value: unknown): boolean =>
+  record(value) &&
+  exact(value, ['id', 'version', 'text', 'scope']) &&
+  isSystemIdentifier(value.id) &&
+  versionNumber(value.version) &&
+  decisionText(value.text) &&
+  (value.scope === 'later' || value.scope === 'out');
+const isStalePart = (value: unknown): value is StaleSystemPart =>
+  record(value) &&
+  exact(value, ['partId', 'partName', 'partKind', 'requirementId', 'change']) &&
+  text(value.partId) &&
+  text(value.partName) &&
+  (value.partKind === 'entities' ||
+    value.partKind === 'access' ||
+    isSystemCollection(value.partKind)) &&
+  isSystemIdentifier(value.requirementId) &&
+  (value.change === 'revised' || value.change === 'removed');
+
 const isBrainstormAuthority = (value: unknown): value is BrainstormAuthorityTransfer =>
   record(value) &&
-  exact(value, [
-    'snapshotId',
-    'sourceWorkingRevision',
-    'acceptedDecisions',
-    'carriedUnresolvedItems',
-  ]) &&
+  exactOptional(
+    value,
+    ['snapshotId', 'sourceWorkingRevision', 'acceptedDecisions', 'carriedUnresolvedItems'],
+    ['deferredRequirements'],
+  ) &&
+  (value.deferredRequirements === undefined ||
+    (Array.isArray(value.deferredRequirements) &&
+      value.deferredRequirements.every(isDeferredRequirement))) &&
   text(value.snapshotId) &&
   revision(value.sourceWorkingRevision) &&
   Array.isArray(value.acceptedDecisions) &&
   value.acceptedDecisions.every(
     (decision) =>
       record(decision) &&
-      exact(decision, ['id', 'label', 'value', 'status']) &&
+      exactOptional(decision, ['id', 'label', 'value', 'status'], ['requirement']) &&
+      (decision.requirement === undefined || isAcceptedRequirement(decision.requirement)) &&
       isSystemIdentifier(decision.id) &&
       text(decision.label) &&
       decisionText(decision.value) &&
@@ -606,6 +713,7 @@ const validateIntegrity = (
   for (const collection of SYSTEM_COLLECTIONS)
     for (const element of payload[collection]) traced.push(element);
   for (const entity of payload.dataModel?.entities ?? []) traced.push(entity);
+  if (payload.dataModel?.access !== undefined) traced.push(payload.dataModel.access);
   for (const item of traced)
     for (const reference of item.brainstormRefs)
       if (!brainstormIds.has(reference))
@@ -660,10 +768,12 @@ export const parseSystemPayload = (
         'contradictions',
         'lineage',
       ],
-      ['dataModel'],
+      ['dataModel', 'staleParts'],
     ) ||
     value.schemaVersion !== 1 ||
-    !isBrainstormAuthority(value.brainstormAuthority)
+    !isBrainstormAuthority(value.brainstormAuthority) ||
+    (value.staleParts !== undefined &&
+      (!Array.isArray(value.staleParts) || !value.staleParts.every(isStalePart)))
   )
     return fail('INVALID_SYSTEM_PAYLOAD', 'System payload shape is invalid.');
   if (value.dataModel !== undefined) {
@@ -697,6 +807,7 @@ const clone = <T>(value: T): T => {
     ) as T;
   return value;
 };
+const readPlanItems = (payload: JsonValue): boolean => acceptedDiscovery(payload) !== null;
 const freeze = <T>(value: T): T => {
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
@@ -712,7 +823,25 @@ const targetId = (operation: SystemOperation): string =>
       ? operation.relationship.id
       : operation.type === 'create-system-element'
         ? operation.element.id
-        : operation.elementId;
+        : operation.type === 'acknowledge-system-parts'
+          ? 'stale-parts'
+          : operation.elementId;
+
+/** Without the entries `gone` matches; the field goes away with its last entry. */
+const withoutStaleParts = (
+  payload: SystemPayloadV1,
+  gone: (part: StaleSystemPart) => boolean,
+): SystemPayloadV1 => {
+  const { staleParts, ...rest } = payload;
+  const left = (staleParts ?? []).filter((part) => !gone(part));
+  return left.length === 0 ? rest : { ...rest, staleParts: left };
+};
+/** Moving a part on the canvas is not looking at it again. */
+const sameDesign = (left: AnySystemElement, right: AnySystemElement): boolean => {
+  const { x: _lx, y: _ly, ...a } = left as SystemComponent;
+  const { x: _rx, y: _ry, ...b } = right as SystemComponent;
+  return JSON.stringify(a) === JSON.stringify(b);
+};
 
 export const applySystemOperation = (
   input: unknown,
@@ -724,8 +853,25 @@ export const applySystemOperation = (
   if (!isSystemOperation(operation))
     return fail('INVALID_SYSTEM_OPERATION', 'System operation is malformed or unsupported.');
   const payload = clone(parsed.value);
-  if (operation.type === 'compose-system-architecture') {
-    const composed = composeSystemArchitecture(payload, operation.draft, context.projectId);
+  if (
+    operation.type === 'compose-system-architecture' ||
+    operation.type === 'acknowledge-system-parts'
+  ) {
+    const unknown =
+      operation.type === 'acknowledge-system-parts'
+        ? operation.partIds.filter(
+            (partId) => !payload.staleParts?.some((part) => part.partId === partId),
+          )
+        : [];
+    if (unknown.length > 0)
+      return fail(
+        'UNKNOWN_SYSTEM_ELEMENT',
+        `These parts are not waiting for a second look: ${unknown.join(', ')}.`,
+      );
+    const composed =
+      operation.type === 'acknowledge-system-parts'
+        ? ok(withoutStaleParts(payload, ({ partId }) => operation.partIds.includes(partId)))
+        : composeSystemArchitecture(payload, operation.draft, context.projectId);
     if (!composed.ok) return composed;
     const next = {
       ...composed.value,
@@ -736,7 +882,7 @@ export const applySystemOperation = (
           revision: context.revision,
           origin: context.origin,
           operationType: operation.type,
-          targetId: 'architecture',
+          targetId: targetId(operation),
           ...(context.instructionReference === undefined
             ? {}
             : { instructionReference: context.instructionReference }),
@@ -753,6 +899,7 @@ export const applySystemOperation = (
   const elements = [...payload[collection]] as AnySystemElement[];
   const id = targetId(operation);
   const index = elements.findIndex((element) => element.id === id);
+  let looked = operation.type === 'remove-system-element';
   if (operation.type === 'create-system-element' || operation.type === 'relate-system-elements') {
     if (SYSTEM_COLLECTIONS.some((key) => payload[key].some((element) => element.id === id)))
       return fail('DUPLICATE_SYSTEM_IDENTIFIER', `Duplicate System identifier: ${id}.`);
@@ -764,6 +911,7 @@ export const applySystemOperation = (
   } else if (index < 0) {
     return fail('UNKNOWN_SYSTEM_ELEMENT', `System element does not exist: ${id}.`);
   } else if (operation.type === 'update-system-element') {
+    looked = !sameDesign(elements[index]!, operation.element);
     elements[index] = clone(operation.element);
   } else {
     const referenced = allReferences(payload).some((reference) => reference.id === id);
@@ -772,7 +920,7 @@ export const applySystemOperation = (
     elements.splice(index, 1);
   }
   const next = {
-    ...payload,
+    ...(looked ? withoutStaleParts(payload, ({ partId }) => partId === id) : payload),
     [collection]: elements,
     lineage: [
       ...payload.lineage,
@@ -847,9 +995,9 @@ export const createSystemPayloadFromBrainstorm = (
       'BRAINSTORM_AUTHORITY_MISMATCH',
       'System requires the active project accepted Brainstorm Snapshot.',
     );
-  const decisions = (
+  const lines = (
     Array.isArray(snapshot.payload.decisions) ? snapshot.payload.decisions : []
-  ).flatMap((decision) => {
+  ).flatMap((decision): AcceptedDecision[] => {
     if (
       !record(decision) ||
       !isSystemIdentifier(decision.id) ||
@@ -871,16 +1019,26 @@ export const createSystemPayloadFromBrainstorm = (
       },
     ];
   });
-  const unresolved = Array.isArray(snapshot.payload.unresolvedItems)
-    ? [...new Set(snapshot.payload.unresolvedItems.filter(text))]
-    : [];
+  const discovery = acceptedDiscovery(snapshot.payload);
+  const refsFor = new Map(discovery?.unresolved.map(({ summary, refs }) => [summary, refs]));
+  const unresolved = [
+    ...new Set([
+      ...(Array.isArray(snapshot.payload.unresolvedItems)
+        ? snapshot.payload.unresolvedItems.filter(text)
+        : []),
+      ...refsFor.keys(),
+    ]),
+  ];
   const payload: SystemPayloadV1 = {
     schemaVersion: 1,
     brainstormAuthority: {
       snapshotId: snapshot.id,
       sourceWorkingRevision: snapshot.sourceWorkingRevision,
-      acceptedDecisions: decisions,
+      acceptedDecisions: [...lines, ...(discovery?.decisions ?? [])],
       carriedUnresolvedItems: unresolved,
+      ...(discovery === null || discovery.deferred.length === 0
+        ? {}
+        : { deferredRequirements: discovery.deferred }),
     },
     actors: [],
     responsibilities: [],
@@ -897,12 +1055,85 @@ export const createSystemPayloadFromBrainstorm = (
       summary,
       source: 'brainstorm' as const,
       carryForward: true,
-      brainstormRefs: [],
+      brainstormRefs: [...(refsFor.get(summary) ?? [])],
     })),
     contradictions: [],
     lineage: [],
   };
   return parseSystemPayload(payload, projectId);
+};
+
+/**
+ * Moves an existing architecture onto a changed plan. Only the parts that trace a decision
+ * that changed are marked, and a trace to a requirement that is gone is dropped, so the rest
+ * of the canvas stays exactly as it was.
+ */
+const followPlanChanges = (
+  existing: SystemPayloadV1,
+  next: BrainstormAuthorityTransfer,
+): SystemPayloadV1 => {
+  const changes = new Map(
+    changedDecisions(existing.brainstormAuthority.acceptedDecisions, next.acceptedDecisions).map(
+      ({ id, change }) => [id, change],
+    ),
+  );
+  if (changes.size === 0) return existing;
+  const stale: StaleSystemPart[] = [];
+  const follow = <T extends { readonly brainstormRefs: readonly string[] }>(
+    part: T,
+    describe?: Pick<StaleSystemPart, 'partId' | 'partName' | 'partKind'>,
+  ): T => {
+    const hit = part.brainstormRefs.filter((id) => changes.has(id));
+    if (hit.length === 0) return part;
+    if (describe !== undefined)
+      for (const requirementId of hit)
+        stale.push({ ...describe, requirementId, change: changes.get(requirementId)! });
+    return {
+      ...part,
+      brainstormRefs: part.brainstormRefs.filter((id) => changes.get(id) !== 'removed'),
+    };
+  };
+  const collections = Object.fromEntries(
+    SYSTEM_COLLECTIONS.map((collection) => [
+      collection,
+      (existing[collection] as readonly AnySystemElement[]).map((element) =>
+        follow(element, { partId: element.id, partName: element.name, partKind: collection }),
+      ),
+    ]),
+  );
+  const dataModel =
+    existing.dataModel === undefined
+      ? undefined
+      : {
+          ...existing.dataModel,
+          entities: existing.dataModel.entities.map((entity) =>
+            follow(entity, { partId: entity.name, partName: entity.label, partKind: 'entities' }),
+          ),
+          ...(existing.dataModel.access === undefined
+            ? {}
+            : {
+                access: follow(existing.dataModel.access, {
+                  partId: 'access-rules',
+                  partName: 'Who may do what',
+                  partKind: 'access',
+                }),
+              }),
+        };
+  // The latest change to the same requirement replaces an earlier note about it.
+  const earlier = (existing.staleParts ?? []).filter(
+    (prior) =>
+      !stale.some(
+        (part) => part.partId === prior.partId && part.requirementId === prior.requirementId,
+      ),
+  );
+  return {
+    ...existing,
+    ...collections,
+    ...(dataModel === undefined ? {} : { dataModel }),
+    unresolvedItems: existing.unresolvedItems.map((item) => follow(item)),
+    contradictions: existing.contradictions.map((item) => follow(item)),
+    ...(earlier.length + stale.length === 0 ? {} : { staleParts: [...earlier, ...stale] }),
+  };
 };
 
 // Use the accepted brief even when an existing System canvas predates that checkpoint.
@@ -925,9 +1156,27 @@ export const systemPayloadForAcceptedBrief = (
 
   const working = project.arenas.System.workingState;
   if (working === null) return fresh;
-  const existing = parseSystemPayload(working.payload, project.projectId);
-  if (!existing.ok) return existing;
-  const unresolvedItems = [...existing.value.unresolvedItems];
+  const parsed = parseSystemPayload(working.payload, project.projectId);
+  if (!parsed.ok) return parsed;
+  const prior = parsed.value.brainstormAuthority;
+  // Only a plan with discovery items can say which ones changed or were settled.
+  const versioned =
+    readPlanItems(snapshot.payload) || prior.acceptedDecisions.some((item) => item.requirement);
+  const existing = {
+    value: versioned
+      ? followPlanChanges(parsed.value, fresh.value.brainstormAuthority)
+      : parsed.value,
+  };
+  const settled = new Set(
+    versioned
+      ? prior.carriedUnresolvedItems.filter(
+          (summary) => !fresh.value.brainstormAuthority.carriedUnresolvedItems.includes(summary),
+        )
+      : [],
+  );
+  const unresolvedItems = existing.value.unresolvedItems.filter(
+    (item) => item.source !== 'brainstorm' || !settled.has(item.summary),
+  );
   for (const item of fresh.value.unresolvedItems) {
     if (
       unresolvedItems.some(

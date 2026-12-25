@@ -1,3 +1,7 @@
+import { startOf, stateRuleProblem } from './rule-support';
+import type { SystemAccess } from './system-access';
+import { accessProblem } from './system-access';
+
 /**
  * The executable half of a System architecture.
  *
@@ -48,6 +52,12 @@ export interface EntityField {
   readonly defaultValue?: string | number | boolean;
 }
 
+/** Holds for rows whose enum `field` has one of `values`. */
+export interface EnumCondition {
+  readonly field: string;
+  readonly values: readonly string[];
+}
+
 /** Business rules a server enforces, expressed as data rather than prose. */
 export type EntityInvariant =
   | {
@@ -83,6 +93,30 @@ export type EntityInvariant =
       readonly initial: string;
       readonly allowed: readonly { readonly from: string; readonly to: string }[];
       readonly message: string;
+    }
+  | {
+      /** An optional field must be filled in while the enum field holds one of the values. */
+      readonly kind: 'required-when';
+      readonly id: string;
+      readonly field: string;
+      readonly when: EnumCondition;
+      readonly message: string;
+    }
+  | {
+      /** While the enum field holds one of the values, nothing else changes and nobody deletes. */
+      readonly kind: 'locked-when';
+      readonly id: string;
+      readonly when: EnumCondition;
+      readonly message: string;
+    }
+  | {
+      /** At most `max` rows with the same scope values, not counting ignored ones. */
+      readonly kind: 'limit';
+      readonly id: string;
+      readonly max: number;
+      readonly scope: readonly string[];
+      readonly ignoreWhen?: EnumCondition;
+      readonly message: string;
     };
 
 export interface SystemEntity {
@@ -102,6 +136,8 @@ export interface SystemEntity {
 
 export interface SystemDataModel {
   readonly entities: readonly SystemEntity[];
+  /** Sign-in, roles and separate organizations. Without it the app is open to anyone who can reach it. */
+  readonly access?: SystemAccess;
 }
 
 export interface DataModelFailure {
@@ -512,7 +548,75 @@ const checkInvariant = (
   };
   const isFailure = (value: EntityField | DataModelFailure): value is DataModelFailure =>
     'ok' in value;
+  /** Checks `{ field, values }`: an enum field of this entity and some of its values. */
+  const conditionProblem = (condition: unknown, key: string): DataModelFailure | null => {
+    const at = `${path}.${key}`;
+    if (!record(condition)) return bad(at, `${key} is an object with field and values.`);
+    const shape = keysCheck(condition, ['field', 'values'], [], at);
+    if (shape) return shape;
+    const target = fieldNamed(condition.field, `${at}.field`);
+    if (isFailure(target)) return target;
+    if (target.type !== 'enum') return bad(`${at}.field`, `${key} must name an enum field.`);
+    const values = condition.values;
+    return !Array.isArray(values) ||
+      values.length < 1 ||
+      new Set(values).size !== values.length ||
+      values.some((value) => !(target.values ?? []).includes(value as string))
+      ? bad(
+          `${at}.values`,
+          `${key}.values must be a non-empty list of distinct values of that enum.`,
+        )
+      : null;
+  };
   switch (invariant.kind) {
+    case 'required-when': {
+      const shape = keysCheck(invariant, ['kind', 'id', 'message', 'field', 'when'], [], path);
+      if (shape) return shape;
+      const target = fieldNamed(invariant.field, `${path}.field`);
+      if (isFailure(target)) return target;
+      if (target.required || target.type === 'reference')
+        return bad(
+          `${path}.field`,
+          'required-when needs an optional field that is not a reference. A field that is always needed is simply required.',
+        );
+      return conditionProblem(invariant.when, 'when');
+    }
+    case 'locked-when': {
+      const shape = keysCheck(invariant, ['kind', 'id', 'message', 'when'], [], path);
+      return shape ?? conditionProblem(invariant.when, 'when');
+    }
+    case 'limit': {
+      const shape = keysCheck(
+        invariant,
+        ['kind', 'id', 'message', 'max', 'scope'],
+        ['ignoreWhen'],
+        path,
+      );
+      if (shape) return shape;
+      if (
+        !Number.isInteger(invariant.max) ||
+        Number(invariant.max) < 1 ||
+        Number(invariant.max) > 20
+      )
+        return bad(`${path}.max`, 'max is a whole number from 1 to 20.');
+      const scope = invariant.scope;
+      if (!Array.isArray(scope) || scope.length < 1 || new Set(scope).size !== scope.length)
+        return bad(`${path}.scope`, 'scope is a list of distinct field names.');
+      let referenced = false;
+      for (const [index, name] of scope.entries()) {
+        const found = fieldNamed(name, `${path}.scope[${index}]`);
+        if (isFailure(found)) return found;
+        if (found.type === 'reference' && found.required) referenced = true;
+      }
+      if (!referenced)
+        return bad(
+          `${path}.scope`,
+          'scope needs a required reference field: a limit is so many rows for each of something.',
+        );
+      return Object.hasOwn(invariant, 'ignoreWhen')
+        ? conditionProblem(invariant.ignoreWhen, 'ignoreWhen')
+        : null;
+    }
     case 'unique-together': {
       const shape = keysCheck(invariant, ['kind', 'id', 'message', 'fields'], [], path);
       if (shape) return shape;
@@ -577,29 +681,9 @@ const checkInvariant = (
         if (name === start.name || name === end.name)
           return bad(`${path}.scope[${index}]`, 'scope cannot include the start or end field.');
       }
-      if (Object.hasOwn(invariant, 'ignoreWhen')) {
-        const ignore = invariant.ignoreWhen;
-        if (!record(ignore))
-          return bad(`${path}.ignoreWhen`, 'ignoreWhen is an object with field and values.');
-        const shapeIgnore = keysCheck(ignore, ['field', 'values'], [], `${path}.ignoreWhen`);
-        if (shapeIgnore) return shapeIgnore;
-        const target = fieldNamed(ignore.field, `${path}.ignoreWhen.field`);
-        if (isFailure(target)) return target;
-        if (target.type !== 'enum')
-          return bad(`${path}.ignoreWhen.field`, 'ignoreWhen must name an enum field.');
-        const values = ignore.values;
-        if (
-          !Array.isArray(values) ||
-          values.length < 1 ||
-          new Set(values).size !== values.length ||
-          values.some((value) => !(target.values ?? []).includes(value as string))
-        )
-          return bad(
-            `${path}.ignoreWhen.values`,
-            'ignoreWhen.values must be a non-empty list of distinct values of that enum.',
-          );
-      }
-      return null;
+      return Object.hasOwn(invariant, 'ignoreWhen')
+        ? conditionProblem(invariant.ignoreWhen, 'ignoreWhen')
+        : null;
     }
     case 'transitions': {
       const shape = keysCheck(
@@ -640,9 +724,51 @@ const checkInvariant = (
     default:
       return bad(
         `${path}.kind`,
-        'kind must be unique-together, ordered, no-overlap or transitions.',
+        'kind must be unique-together, ordered, no-overlap, transitions, required-when, locked-when or limit.',
       );
   }
+};
+
+/** Two rules of one entity that cannot both be kept, or that a new row could never satisfy. */
+const ruleConflict = (
+  entity: SystemEntity,
+): { readonly index: number; readonly message: string } | null => {
+  for (const [index, rule] of entity.invariants.entries()) {
+    if (rule.kind === 'limit' && rule.ignoreWhen !== undefined) {
+      const { field, values } = rule.ignoreWhen;
+      const start = startOf(entity, field);
+      if (typeof start === 'string' && values.includes(start))
+        return {
+          index,
+          message: `"${rule.id}" does not count rows whose "${field}" is "${start}", and every new row starts there, so adding one would never be refused. Count "${start}", or let new rows start in a state that counts.`,
+        };
+    }
+    if (rule.kind !== 'required-when' && rule.kind !== 'locked-when') continue;
+    const problem = stateRuleProblem(entity, rule);
+    if (problem !== null) return { index, message: problem };
+    if (rule.kind === 'required-when') {
+      const field = entity.fields.find(({ name }) => name === rule.field)!;
+      const elsewhere = entity.invariants.some(
+        (other) =>
+          (other.kind === 'no-overlap' && [other.start, other.end].includes(field.name)) ||
+          (other.kind === 'transitions' && other.field === field.name) ||
+          (other.kind === 'unique-together' && other.fields.includes(field.name)),
+      );
+      if (field.unique || elsewhere || rule.when.field === field.name)
+        return {
+          index,
+          message: `"${field.name}" is already governed by another rule, so "${rule.id}" cannot also decide when it is needed.`,
+        };
+    } else {
+      const cascading = entity.fields.find(({ onDelete }) => onDelete === 'cascade');
+      if (cascading !== undefined)
+        return {
+          index,
+          message: `"${rule.id}" keeps rows from being deleted, but deleting what "${cascading.name}" points to would delete them. Use onDelete "restrict" on "${cascading.name}".`,
+        };
+    }
+  }
+  return null;
 };
 
 /** Reference cycles made only of required fields can never be inserted; optional ones can. */
@@ -685,7 +811,7 @@ const requiredCycle = (entities: readonly Record<string, unknown>[]): string | n
 export const parseSystemDataModel = (value: unknown): DataModelResult => {
   if (!record(value))
     return bad('dataModel', 'dataModel must be an object with an "entities" array.');
-  const shape = keysCheck(value, ['entities'], [], 'dataModel');
+  const shape = keysCheck(value, ['entities'], ['access'], 'dataModel');
   if (shape) return shape;
   const entities = value.entities;
   if (!Array.isArray(entities) || entities.length > DATA_MODEL_LIMITS.maxEntities)
@@ -808,6 +934,8 @@ export const parseSystemDataModel = (value: unknown): DataModelResult => {
       );
       if (problem) return problem;
     }
+    const conflict = ruleConflict(entity as unknown as SystemEntity);
+    if (conflict) return bad(`${path}.invariants[${conflict.index}]`, conflict.message);
     const derived = [
       ...fields.map((field) => `${String(entity.plural)}_${field.name}_uq`),
       ...fields.map((field) => `${String(entity.plural)}_${field.name}_ck`),
@@ -886,5 +1014,15 @@ export const parseSystemDataModel = (value: unknown): DataModelResult => {
       }
     }
   }
+  if (value.access !== undefined) {
+    const problem = accessProblem(value.access, entities as unknown as SystemEntity[]);
+    if (problem) return problem;
+  }
   return { ok: true, value: value as unknown as SystemDataModel };
 };
+
+/** What a rule in prose can name as the thing that enforces it: `entity.rule_id`, or `access`. */
+export const enforcementTargets = (model: SystemDataModel): readonly string[] => [
+  ...model.entities.flatMap(({ name, invariants }) => invariants.map(({ id }) => `${name}.${id}`)),
+  ...(model.access === undefined ? [] : ['access']),
+];

@@ -1,6 +1,6 @@
 'use client';
 
-import type { ExportPackage } from '@vibeproductpal/application';
+import type { AppObservation, ExportPackage } from '@vibeproductpal/application';
 import type {
   Arena,
   JsonValue,
@@ -41,6 +41,7 @@ const CHECK_FALLBACKS: Readonly<Record<CheckTask, string>> = {
   typecheck: 'The app checks did not finish.',
   test: 'The app tests did not finish.',
   build: 'The app could not be built.',
+  requirements: 'The app could not be observed.',
 };
 
 const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null => {
@@ -53,7 +54,9 @@ const errorMessageOf = (body: Readonly<Record<string, unknown>>): string | null 
 interface StoredCheck {
   readonly task: string;
   readonly ok: boolean;
+  readonly exitCode?: number;
   readonly sourceFingerprint: string;
+  readonly specFingerprint?: string | null;
   readonly requirements?: RequirementCoverage;
 }
 
@@ -276,6 +279,14 @@ export class WebWorkspaceController {
     });
     const result = await json(response);
     return { ok: response.ok && result.success === true, body: result };
+  };
+
+  /** What a browser on the server's side sees of the running app. */
+  public observeRunningApp = async (): Promise<AppObservation | null> => {
+    const { ok, body } = await this.queryResult('Product', '/commands/prototype', {
+      action: 'observe',
+    });
+    return ok ? (body.data as unknown as AppObservation) : null;
   };
 
   public checkpoint = async (
@@ -589,6 +600,36 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     return this.pending('Saving the plan change…');
   };
 
+  public applyDiscovery = (request: Readonly<Record<string, unknown>>): { ok: boolean } => {
+    if (this.arena !== 'Brainstorm') return this.reject('That change is not available here.');
+    void this.track(
+      this.controller
+        .mutateResult('Brainstorm', '/commands/brainstorm', { ...request, action: 'discovery' })
+        .then(({ ok, body }) => {
+          // The server says what is wrong in words the person can act on, so pass them on.
+          const message = this.isRecord(body.error) ? body.error.message : undefined;
+          this.error = ok
+            ? null
+            : typeof message === 'string'
+              ? message
+              : 'That change could not be saved.';
+          this.outcome = ok ? 'Change saved.' : 'Nothing changed.';
+          return ok;
+        })
+        .catch((error: unknown) => {
+          this.captureError(error);
+          return false;
+        }),
+    );
+    return this.pending('Saving the plan change…');
+  };
+
+  public keepParts = (partIds: readonly string[]): { ok: boolean } => {
+    if (this.arena !== 'System') return this.reject('That change is not available here.');
+    void this.track(this.send('System', '/commands/system', { action: 'review', partIds }));
+    return this.pending('Saving the structure…');
+  };
+
   /**
    * Product Pal's desktop component calls this method for user-directed tool actions.
    * Keep the web adapter on the same command boundary while retaining the server as
@@ -858,8 +899,13 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
     if (action !== 'stop' && this.hasUnsavedSource())
       return this.reject('Save the app files before starting the app.');
     const request = ++this.previewRequest;
+    const before = this.appPreviewStatus;
     this.appPreviewStatus = action === 'stop' ? 'stopping' : 'starting';
     this.previewError = null;
+    if (action === 'stop') {
+      this.stopApp(request, before === 'unknown' ? before : 'failed');
+      return success();
+    }
     this.previewFingerprint = this.controller.get('Product')?.sourceFingerprint ?? null;
     this.refreshFromAuthority();
     const ask = () =>
@@ -882,17 +928,12 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
         return ask();
       })
       .then((result) => {
-        if (request !== this.previewRequest) return;
-        const data = this.isRecord(result.body.data) ? result.body.data : {};
-        if (action === 'stop') {
-          this.appPreviewStatus = result.ok ? 'idle' : 'failed';
-          this.previewAddress = null;
-          this.previewError = result.ok
-            ? null
-            : (errorMessageOf(result.body) ?? 'The app did not stop. Try again.');
-          this.outcome = result.ok ? 'App stopped.' : 'The app did not stop.';
+        if (request !== this.previewRequest) {
+          // It was stopped meanwhile. A start that finished all the same must not be hidden.
+          if (result.ok && this.appPreviewStatus === 'idle') void this.findRunningApp();
           return;
         }
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
         const address = result.ok ? appPreviewUrl(data.url) : null;
         if (address === null || data.ready === false) {
           this.appPreviewStatus = 'failed';
@@ -915,6 +956,73 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       })
       .finally(() => this.refreshFromAuthority());
     return success();
+  };
+
+  /**
+   * Stopping changes nothing in the project, so it is not queued behind saves or behind the
+   * start it may be cancelling, and it works from Export and from a page that is behind.
+   */
+  private stopApp = (request: number, otherwise: 'unknown' | 'failed'): void => {
+    this.refreshFromAuthority();
+    const notStopped = (reason: string | null) => {
+      // It may well still run, so the page goes on offering to stop it.
+      this.appPreviewStatus = this.previewAddress === null ? otherwise : 'running';
+      this.previewError = reason ?? 'The app did not stop. Try again.';
+      this.outcome = 'The app did not stop.';
+    };
+    void this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'stop' })
+      .then((result) => {
+        if (request !== this.previewRequest) return;
+        if (!result.ok) {
+          notStopped(errorMessageOf(result.body));
+          return;
+        }
+        this.appPreviewStatus = 'idle';
+        this.previewAddress = null;
+        const data = this.isRecord(result.body.data) ? result.body.data : {};
+        this.previewError = typeof data.note === 'string' ? data.note : null;
+        this.outcome = 'App stopped.';
+      })
+      .catch(() => {
+        if (request === this.previewRequest) notStopped(null);
+      })
+      .finally(() => this.refreshFromAuthority());
+  };
+
+  /**
+   * An app outlives the page that started it. A page that is reloaded, or that is on a later
+   * step, asks what runs, so the person can still stop it. When the server cannot say, a page
+   * that shows an app goes on showing it, and one that does not offers to stop it all the same.
+   */
+  public findRunningApp = async (): Promise<void> => {
+    const status = this.appPreviewStatus;
+    if (status === 'starting' || status === 'stopping' || status === 'preparing') return;
+    const request = this.previewRequest;
+    const result = await this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'status' })
+      .catch(() => null);
+    if (result?.ok !== true || request !== this.previewRequest) return;
+    const data = this.isRecord(result.body.data) ? result.body.data : {};
+    const address = data.status === 'running' ? appPreviewUrl(data.url) : null;
+    if (address !== null) {
+      this.appPreviewStatus = 'running';
+      this.previewAddress = address;
+      this.previewFingerprint =
+        typeof data.sourceFingerprint === 'string' ? data.sourceFingerprint : null;
+    } else if (data.status === 'unknown') {
+      if (status === 'running') return;
+      this.appPreviewStatus = 'unknown';
+      this.previewError = typeof data.reason === 'string' ? data.reason : null;
+    } else if (data.status === 'stopped' && this.appPreviewStatus === 'unknown') {
+      this.appPreviewStatus = 'idle';
+      this.previewError = null;
+    } else if (data.status === 'stopped' && this.appPreviewStatus === 'running') {
+      this.appPreviewStatus = 'ended';
+      this.previewAddress = null;
+      this.previewError = 'The app is no longer running. Start it again to keep trying it.';
+    } else return;
+    this.refreshFromAuthority();
   };
 
   /** Sets this computer up to run apps, because the person asked, then starts the app. */
@@ -949,36 +1057,27 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
   /**
    * The app can end without this page asking: saving source replaces the sandbox it ran
    * in, it can crash, and it has a time limit. The page must not go on calling it running.
-   * An answer that is not about this same run, or no answer at all, changes nothing.
+   * No answer, or one that cannot say, changes nothing. Asking opens no sandbox.
    */
   public checkAppPreview = (): Promise<void> => {
     if (this.appPreviewStatus !== 'running') return Promise.resolve();
     const request = this.previewRequest;
-    const ask = () =>
-      this.controller.queryResult('Product', '/commands/prototype', {
-        action: 'inspect',
-        operation: 'runtime',
-      });
-    this.previewCheck ??= ask()
+    const superseded = () => request !== this.previewRequest || this.appPreviewStatus !== 'running';
+    this.previewCheck ??= this.controller
+      .queryResult('Product', '/commands/prototype', { action: 'preview', previewAction: 'status' })
       .then(async (result) => {
-        // Refused because this page is behind: something else saved source. Catch up, ask again.
-        const error = this.isRecord(result.body.error) ? result.body.error : {};
-        if (result.ok || !String(error.code).startsWith('STALE_')) return result;
-        await this.controller.loadArena('Product');
-        return ask();
-      })
-      .then((result) => {
-        if (request !== this.previewRequest || this.appPreviewStatus !== 'running' || !result.ok)
-          return;
         const data = this.isRecord(result.body.data) ? result.body.data : {};
-        if (data.status !== 'idle' && data.status !== 'stopped') return;
+        if (!result.ok || data.status !== 'stopped' || superseded()) return;
+        // This page can be behind: something else may have saved source, which ends the app.
+        await this.controller.loadArena('Product').catch(() => undefined);
+        if (superseded()) return;
         const changed =
           this.previewFingerprint !== (this.controller.get('Product')?.sourceFingerprint ?? null);
         this.appPreviewStatus = 'ended';
         this.previewAddress = null;
         this.previewError = changed
           ? 'The source changed, so the app that was running was stopped. Start it again to see the change.'
-          : data.previewState === 'crashed'
+          : data.crashed === true
             ? 'The app stopped because of an error. Start it again, or run checks to find the problem.'
             : 'The app is no longer running. Start it again to keep trying it.';
         this.outcome = 'The app stopped.';
@@ -1226,8 +1325,12 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
    * itself. Every check of the plan must have an answer for exactly this source.
    */
   private storedChecks = (record: WebWorkspaceRecord | null) => {
+    const planFingerprint = (record?.artifact as unknown as ProductSessionSnapshot['artifact'])
+      ?.implementation?.specFingerprint;
     const receipts = (record?.checkReceipts ?? []).filter(
-      ({ sourceFingerprint }) => sourceFingerprint === record?.sourceFingerprint,
+      ({ sourceFingerprint, specFingerprint }) =>
+        sourceFingerprint === record?.sourceFingerprint &&
+        (specFingerprint ?? null) === (planFingerprint ?? null),
     );
     if (receipts.length === 0) return null;
     const plan = this.planChecks(record);
@@ -1235,7 +1338,9 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       .filter(({ task }) => task !== 'lock_dependencies' && task !== 'install_dependencies')
       .map((step): CheckStep => {
         const receipt = receipts.find(({ task }) => task === step.task);
-        return receipt === undefined ? step : { ...step, status: receipt.ok ? 'passed' : 'failed' };
+        return receipt === undefined || (step.task === 'requirements' && receipt.exitCode === 2)
+          ? step
+          : { ...step, status: receipt.ok ? 'passed' : 'failed' };
       });
     const verification: PrototypeVerification = steps.some(({ status }) => status === 'failed')
       ? 'failed'
@@ -1246,7 +1351,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
       verification,
       steps,
       checkProfile: plan.checkProfile,
-      requirements: receipts.find(({ task }) => task === 'test')?.requirements ?? null,
+      requirements: receipts.find(({ task }) => task === 'requirements')?.requirements ?? null,
     };
   };
 
@@ -1293,6 +1398,17 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           return;
         }
         const data = this.isRecord(result.body.data) ? result.body.data : {};
+        // The observation says with this code that it could not be made. Nothing is wrong with the app.
+        if (result.ok && step.task === 'requirements' && data.exitCode === 2) {
+          this.setCheckStatus(step.task, 'not-run');
+          this.verification = 'not-checked';
+          const reason = typeof data.output === 'string' ? data.output : '';
+          this.outcome =
+            `The requirements could not be checked here, which says nothing against the app. ${reason}`
+              .trim()
+              .slice(0, 600);
+          return;
+        }
         if (!result.ok || data.exitCode !== 0 || data.ok === false || data.timedOut === true) {
           const error = this.isRecord(result.body.error) ? result.body.error : {};
           const message =
@@ -1308,7 +1424,7 @@ export class WebArenaSessionFacade<TSnapshot extends WebSnapshot = WebSnapshot> 
           this.outcome = 'App checks found issues.';
           return;
         }
-        if (step.task === 'test')
+        if (step.task === 'requirements')
           this.requirements = (data.requirements as RequirementCoverage | undefined) ?? null;
         this.setCheckStatus(step.task, 'passed');
       }

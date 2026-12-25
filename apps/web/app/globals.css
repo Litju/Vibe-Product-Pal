@@ -3329,6 +3329,83 @@ textarea.input {
   padding-bottom: 1.5px;
 }
 
+/* Behind the brief: the same ledger lines, one step in from the eight. */
+.plan-items {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 18px 0 0;
+  border-top: 1px solid var(--line);
+}
+
+.plan-items > .data-model-heading,
+.plan-items-heading,
+.plan-items-add,
+.plan-items-removed,
+.plan-items > .decision-editor {
+  margin-right: 15px;
+  margin-left: 15px;
+}
+
+.plan-items .field-hint {
+  margin-top: 3px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+}
+
+.plan-item-checks {
+  padding: 0 0 8px 39px;
+}
+
+.plan-item-fields {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.plan-item-links {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  padding: 0;
+  border: 0;
+  overflow-y: auto;
+}
+
+.plan-item-links legend {
+  margin-bottom: 7px;
+  padding: 0;
+}
+
+.plan-item-links input {
+  accent-color: var(--ink);
+}
+
+.review-page > .alert {
+  margin-top: 18px;
+}
+
+.plan-item-links label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.stale-parts {
+  max-height: 112px;
+  margin: 0 24px 12px;
+  overflow-y: auto;
+}
+
+.stale-parts li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* Review spread --------------------------------------------------------- */
 
 .review-surface {

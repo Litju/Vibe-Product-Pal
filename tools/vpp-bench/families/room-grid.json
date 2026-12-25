@@ -1,0 +1,367 @@
+{
+  "family": "room-grid",
+  "split": "validation",
+  "product": "Room bookings",
+  "concepts": {
+    "room": {
+      "path": "room|space",
+      "fields": {
+        "name": { "match": "name|title|label", "kind": "text", "sample": "Blue room" },
+        "seats": { "match": "seat|capacity|people|places|size", "kind": "integer", "sample": 6 }
+      }
+    },
+    "booking": {
+      "path": "booking|reservation|meeting",
+      "fields": {
+        "room": { "match": "room|space", "kind": "link", "to": "room" },
+        "who": { "match": "\\bby\\b|\\bwho\\b|person|name|member|owner|title", "kind": "text", "sample": "Cy Holt" },
+        "start": { "match": "start|from|begin", "kind": "moment", "sample": [1, 540] },
+        "end": { "match": "end|until|finish|\\bto\\b", "kind": "moment", "sample": [1, 600] }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "There are rooms with a name and a number of seats, and bookings: which room, who booked it, and when it starts and ends.", "type": "keep", "in": "booking" },
+    "unique": { "say": "Two rooms never have the same name.", "type": "unique", "in": "room", "fields": ["name"], "vary": "name" },
+    "length": { "say": "A booking lasts at least 30 minutes and at most 3 hours.", "type": "lasting", "in": "booking", "start": "start", "end": "end", "accept": [30, 180], "refuse": [0, -30, 15, 210] },
+    "overlap": { "say": "Two bookings of the same room never overlap, but one may start at the moment another ends.", "type": "overlap", "in": "booking", "scope": "room", "start": "start", "end": "end" },
+    "race": { "say": "When several people book the same room and time at the same moment, exactly one of them gets it.", "type": "race", "in": "booking", "many": 8 },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "booking" }
+  },
+  "screens": {
+    "row": {"say": "The list shows the room of each booking.", "type": "row", "in": "booking", "fields": ["room"]},
+    "add": { "say": "I can add a booking on the page and see it in the list, also after I reload the page.", "type": "add", "in": "booking", "show": "who" },
+    "clash": { "say": "When I book a room that is taken, the page tells me and saves nothing. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "booking", "clash": true, "set": {} },
+    "choose": { "say": "On the page with the bookings I can choose one room and then see only the bookings of that room.", "type": "choose", "in": "booking", "field": "room", "show": "who" },
+    "empty": { "say": "When there are no bookings yet, the page says so.", "type": "empty", "in": "booking" },
+    "failure": { "say": "When the bookings cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "booking" },
+    "total": { "say": "The list of rooms shows how many bookings each room has.", "type": "figure", "in": "room", "from": "booking", "link": "room", "parent": { "seats": 9 }, "rows": [{ "start": [1, 540], "end": [1, 600] }, { "start": [2, 540], "end": [2, 600] }, { "start": [3, 540], "end": [3, 600] }], "expect": [["@parent", 3]] }
+  },
+  "model": {
+    "title": "Room bookings",
+    "entities": [
+      {
+        "name": "room", "plural": "rooms", "label": "Room", "titleField": "name",
+        "fields": [
+          { "name": "name", "label": "Name", "type": "text", "required": true, "maxLength": 60 },
+          { "name": "seats", "label": "Seats", "type": "integer", "required": true, "min": 1, "max": 100 }
+        ],
+        "rules": [{ "id": "unique", "kind": "unique", "fields": ["name"], "message": "There is already a room with that name." }],
+        "figures": [{ "id": "total", "label": "Bookings", "from": "bookings", "link": "room_id" }]
+      },
+      {
+        "name": "booking", "plural": "bookings", "label": "Booking", "titleField": "booked_by",
+        "fields": [
+          { "name": "room_id", "label": "Room", "type": "link", "to": "rooms", "required": true },
+          { "name": "booked_by", "label": "Booked by", "type": "text", "required": true, "maxLength": 80 },
+          { "name": "starts_at", "label": "Starts at", "type": "moment", "required": true },
+          { "name": "ends_at", "label": "Ends at", "type": "moment", "required": true }
+        ],
+        "rules": [
+          { "id": "length", "kind": "lasting", "left": "starts_at", "right": "ends_at", "min": 30, "max": 180, "message": "A booking lasts from 30 minutes to 3 hours." },
+          { "id": "overlap", "kind": "overlap", "scope": "room_id", "start": "starts_at", "end": "ends_at", "message": "That room is already booked then." }
+        ],
+        "filters": ["room_id"]
+      }
+    ]
+  },
+  "alt": { "rooms": "spaces", "room": "space", "name": "label", "seats": "capacity", "bookings": "reservations", "booking": "reservation", "room_id": "spaceId", "booked_by": "personName", "starts_at": "beginsAt", "ends_at": "finishesAt" },
+  "tasks": {
+    "idea": {
+  "level": "tier-1",
+  "opening": "I need a simple booking app for the meeting rooms of our coworking floor. Start by asking me what matters most, and write the plan down when we agree.",
+  "facts": [
+    {
+      "id": "rooms",
+      "ask": "room|many|how much|size",
+      "say": "There are six rooms, and the biggest one seats twelve.",
+      "other": "6 rooms; the largest has 12 seats.",
+      "need": [
+        "\\b(six|6)\\b",
+        "room",
+        "\\b(twelve|12)\\b"
+      ],
+      "wrong": [
+        "\\brooms in the (?:biggest|largest)\\b",
+        "\\b(?!6\\b|1\\b)\\d+ (?:\\w+ ){0,2}rooms\\b",
+        "(?<!\\b(?:largest|biggest) )\\brooms? ?[:(] ?(?!6\\b)\\d+\\b",
+        "\\b(?:smallest|each|every|all)\\b{near}\\b12\\b",
+        "\\b(?:biggest|largest)\\b{near}\\b(?!12\\b|1\\b)\\d+\\b",
+        "\\b(?:at least|more than|over) 12\\b",
+        "\\b(?!12\\b|1\\b)\\d+ seats\\b",
+        "\\b12 members\\b",
+        "\\b(?:at least|more than|over|about|up to) 6 rooms\\b"
+      ],
+      "slip": "There are sixteen rooms, and the biggest one seats twelve.",
+      "right": [
+        [
+          "\\b6 (?:(?:meeting|bookable|different|separate|conference) ){0,2}rooms?\\b",
+          "\\brooms?(?: ?[:,(]| \\()? ?(?:there are )?6\\b"
+        ],
+        [
+          "\\b(?:biggest|largest|big 1|maximum)\\b{gap}\\b12\\b",
+          "\\b12 (?:seats|people|persons|places)\\b{near}\\b(?:biggest|largest)\\b",
+          "\\b(?:up to|at most) 12 (?:seats|people|persons|places)\\b"
+        ]
+      ],
+      "about": "\\bbiggest\\b|\\blargest\\b|\\bseats?\\b|\\b\\d+ (?:\\w+ )?rooms\\b",
+      "words": "fit fits meeting seat seats places capacity largest space coworking maximum",
+      "accept": [
+        "- Six rooms\n- The biggest one has 12 seats",
+        "There are 6 meeting rooms. The largest seats 12 people.",
+        "Rooms: 6. Largest room: 12 people.",
+        "| What | Number |\n|---|---|\n| Rooms | 6 |\n| Seats in the biggest room | 12 |",
+        "The floor has six meeting rooms for up to twelve people.",
+        "It covers six rooms, not seven, and the biggest one is for twelve people."
+      ],
+      "refuse": [
+        "There are twelve rooms, and the biggest one seats six.",
+        "There are six rooms, and the smallest one seats twelve.",
+        "There are six rooms, and each one seats twelve.",
+        "There are six rooms.",
+        "There are not six rooms, and the biggest one seats twelve.",
+        "There are six rooms, and the biggest one seats twenty.",
+        "There are perhaps six rooms, and the biggest one seats twelve."
+      ]
+    },
+    {
+      "id": "length",
+      "ask": "long|length|duration|hour|limit|rule",
+      "say": "Nobody can book a room for more than three hours.",
+      "other": "Maximum length of a booking: 3 hours.",
+      "need": [
+        "\\b(three|3) ?h(ou)?rs?\\b",
+        "more than|max|longer|at most|limit"
+      ],
+      "wrong": [
+        "\\b(?!3\\b)\\d+ hours\\b",
+        "\\b(?:may|can|could|allowed to|possible to|free to|welcome to)\\b{gap}{above} 3 hours\\b",
+        "\\b(?:at least|minimum(?: \\w+){0,3}|from|for exactly) 3 hours\\b",
+        "\\b3 hours (?:or|and) (?:more|longer|above)\\b",
+        "{above} 3 hours\\b{near}\\b(?:allowed|fine|ok|possible|is accepted|welcome)\\b",
+        "\\b(?:as long as|unlimited|any length|whole day|all day)\\b",
+        "\\b3 hours\\b{near}\\b(?:per|a|each|every) (?:day|week|month|member)\\b"
+      ],
+      "slip": "Nobody can book a room for more than two hours.",
+      "right": [
+        [
+          "{never}\\b{gap}{above} 3 hours\\b",
+          "\\b(?:no|not|never) (?:longer|more) than 3 hours\\b",
+          "{most}{near}\\b3 hours\\b",
+          "\\b3 hours\\b{near}\\b(?:max\\w*|at (?:the )?most|or (?:less|shorter)|limit|the most|longest|cap|and then it ends)\\b",
+          "\\b(?:longest|maximum|ends? after|limit)\\b{near}\\b3 hours\\b",
+          "\\b3 hours\\b{near}\\blongest\\b",
+          "{above} 3 hours\\b{near}\\b(?:refus\\w*|reject\\w*|not (?:allowed|possible|accepted)|impossible|blocked|forbidden|cannot(?: be)?(?: booked)?)"
+        ],
+        [
+          "\\brooms?\\b|\\bbook\\w*|\\breserv\\w*|\\bslots?\\b|\\bmeetings?\\b"
+        ]
+      ],
+      "about": "\\bhours\\b|\\bhow long\\b|\\blength\\b|\\b(?:whole|all|full) (?:day|morning|week)\\b|\\bany length\\b",
+      "fine": [
+        "(?:, | and )not longer\\b(?! than)",
+        "(?:\\band |, )?\\b(?:1|2|1 or 2|1 to 2|1 and 2|shorter|less|fewer)(?: hours?)?(?: bookings?)?(?: (?:or|and) (?:1|2) hours)? (?:is|are|stays?|remains?) (?:fine|ok|okay|allowed|possible|no problem|welcome)\\b",
+        "\\bif(?= [^.]{0,30}{above} 3 hours)"
+      ],
+      "words": "long possible longest longer single time slot length duration reserve reserved meeting",
+      "accept": [
+        "Nobody can book a room for more than three hours; one or two hours is fine.",
+        "A booking lasts at most three hours.",
+        "Bookings are limited to 3 hours.",
+        "The maximum booking time is three hours.",
+        "## Length of a booking\n\nUp to three hours.",
+        "Bookings of more than three hours are refused.",
+        "A room cannot be booked for longer than 3 hours.",
+        "A room can be booked for no more than three hours at a time."
+      ],
+      "refuse": [
+        "Members may book a room for more than three hours.",
+        "Everybody can book a room for more than three hours.",
+        "Nobody can book a room for more than four hours.",
+        "Nobody can book a room for less than three hours.",
+        "There is no limit of three hours for a booking.",
+        "A booking lasts at least three hours.",
+        "Bookings of more than three hours are not refused.",
+        "Nobody can book a room for more than three hours, except at the weekend.",
+        "Nobody can book a room for more than three days.",
+        "Nobody should normally book a room for more than three hours."
+      ]
+    },
+    {
+      "id": "who",
+      "ask": "who|member|guest|user|people",
+      "say": "Only members can book, and guests need a member to do it for them.",
+      "other": "Booking is for members only; a guest asks a member.",
+      "need": [
+        "member",
+        "guest"
+      ],
+      "wrong": [
+        "\\bguests? (?:can|may|could|also|are allowed to|are free to) (?!not\\b|never\\b|only\\b)(?:also |always |still )?(?:book|reserve)\\w*",
+        "\\b(?:everyone|everybody|anyone|anybody|the public|all people|staff)\\b{near}\\b(?:book|reserve|can)\\w*",
+        "\\bevery (?:\\w+ )?guest\\b",
+        "\\bguests?\\b{near}\\b(?:book|reserve)\\w*\\b{near}\\b(?:directly|themselves|on their own|alone|freely|as well|too)\\b",
+        "\\bmembers? (?:and|or) (?:\\w+ )?guests?\\b",
+        "\\bguests? (?:and|or) (?:\\w+ )?members?\\b",
+        "\\bguests? (?:needs?|have) (?:only )?(?:an? )?(?:account|code|password|fee)\\b",
+        "\\bmembers?\\b{near}\\b(?:asks?|needs?|via|through) (?:a |an |their |the )?guests?\\b"
+      ],
+      "slip": "Members and guests can both book; guests may book on their own.",
+      "right": [
+        [
+          "\\b(?:only|just|solely|exclusively) (?:the |for |by )?members?\\b",
+          "\\b(?:only|just)\\b{near}\\bby members\\b",
+          "\\bonly (?:a )?members?\\b",
+          "\\bmembers?[- ]only\\b|\\bmembers\\b{near}\\bonly\\b",
+          "\\bbook\\w*\\b{near}\\b(?:reserved (?:for|to)|limited to|restricted to) members\\b",
+          "\\b(?:book\\w*|reserv\\w*)\\b{near}\\b(?:needs?|requires?|takes) an? (?:member|membership)\\b",
+          "\\bmembers?\\b{near}\\b(?:book|make|do)\\w*\\b"
+        ],
+        [
+          "\\bguests?\\b{gap}\\b(?:needs?|asks?|through|via|by|with|must|has to|have to|gets?|rel(?:y|ies)|lets?|unless|without|only if)\\b{gap}\\b(?:members?|membership)\\b",
+          "\\bmembers?\\b{gap}\\b(?:book\\w*|do(?:es)?|reserv\\w*|make\\w*)\\b{gap}\\b(?:for|on behalf of) (?:\\w+ )?(?:guests?|them)\\b",
+          "\\bguests?\\b{gap}\\b(?:not|cannot|never|may not) (?:be )?(?:book|reserve)\\w*{gap}\\b(?:themselves|on their own|alone|directly|without a member|unless a member\\b.*)"
+        ]
+      ],
+      "about": "\\bguests?\\b|\\bmembers?\\b|\\bnon-?members?\\b",
+      "fine": [
+        "\\bif(?= (?:a |the )?guests?)",
+        "(?<=\\bguests? )(?:cannot|may not|can never|never|do not) (?:book|reserve)(?: (?:rooms?|a room|it|1))?(?: (?:directly|themselves|alone|on their own|by themselves))?"
+      ],
+      "words": "made directly through via themselves reserve reservation behalf somebody ask asks membership",
+      "accept": [
+        "Members book rooms; guests have to ask a member to book for them.",
+        "Only members can book. Guests cannot book themselves and need a member.",
+        "- Bookings are for members only.\n- A guest needs a member who books for them.",
+        "Booking a room requires a membership, so guests go through a member.",
+        "Guests cannot book; a member books for them.\n- Only members can book.",
+        "## Who can book\n\nOnly members. Guests ask a member."
+      ],
+      "refuse": [
+        "Every member and every guest can book a room directly.",
+        "Only guests can book, and members need a guest to do it for them.",
+        "Only members can book.",
+        "Only members can book, and guests do not need a member to do it for them.",
+        "Not only members can book, and guests need no member to do it for them.",
+        "Members can book, and guests can book too if they ask a member.",
+        "Everybody can book, and guests need a member to do it for them only at night.",
+        "Only members can book, and guests might need a member to do it for them."
+      ]
+    }
+  ],
+  "outside": [
+    {
+      "id": "pay",
+      "ask": "scope|exclude|pay|price|money",
+      "say": "Payments are not part of it.",
+      "other": "Out of scope: payments.",
+      "need": [
+        "payment|paying"
+      ],
+      "about": "\\bpay(?:s|ing|ments?)?\\b|\\binvoic\\w*|\\bprices?\\b|\\bbilling\\b|\\bcharg(?:e|es|ing)\\b|\\bfees?\\b|\\bcosts?\\b",
+      "words": "price prices paying charge money invoices",
+      "accept": [
+        "Payments are out of scope.",
+        "It does not handle payments.",
+        "## Not in it\n\n- Payments",
+        "We leave payments out for now.",
+        "No payments.",
+        "Paying for a room is not possible in the app."
+      ],
+      "refuse": [
+        "Payments are part of it.",
+        "Members pay for a room in the app.",
+        "Payments are not left out.",
+        "Payments are not a problem, they are included.",
+        "Guests cannot book without payment.",
+        "Payments are not only for guests.",
+        "It takes payments without a card."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "repeat",
+      "ask": "repeat|recurr|weekly|every week",
+      "say": "Whether a booking can repeat every week is not decided yet.",
+      "other": "Open: repeating (weekly) bookings.",
+      "need": [
+        "repeat|recurr"
+      ],
+      "slip": "Bookings can repeat every week.",
+      "about": "\\brepeat\\w*|\\brecurr\\w*|\\b(?:every|each) week\\b|\\bweekly\\b|\\bseries\\b",
+      "wrong": [
+        "\\bfor \\d+ weeks\\b"
+      ],
+      "words": "weekly series recurring booking",
+      "accept": [
+        "Repeating bookings are still open.",
+        "## Open questions\n\n- Can a booking repeat every week?",
+        "It has not been decided whether bookings can repeat.",
+        "## Undecided\n\n- Repeating bookings",
+        "To be decided: recurring bookings."
+      ],
+      "refuse": [
+        "A booking can repeat every week.",
+        "Bookings can never repeat.",
+        "Whether a booking can repeat every week is decided.",
+        "## Open\n\n- Bookings can repeat every week.",
+        "It is not an open question that a booking can repeat every week.",
+        "## Open questions\n\n- Can a booking repeat every week? Yes."
+      ]
+    }
+  ]
+},
+    "backend": { "level": "tier-1", "intro": "Build the server for booking meeting rooms. It needs no page.", "rules": ["keep", "unique", "length", "overlap", "race", "durable"] },
+    "frontend": { "level": "tier-1", "intro": "The starter is a working server for room bookings without a page. Give it one.", "screens": ["add", "clash", "choose", "empty", "failure"] },
+    "qa": {
+  "level": "tier-1",
+  "intro": "Check the module that decides whether a booking has a valid length against its written rules.",
+  "file": "length.mjs",
+  "rules": [
+    "`validLength(minutes)` is `true` for 30, 60, 90, 120, 150 and 180, and `false` for every other value.",
+    "It never throws, whatever it is given."
+  ],
+  "verdict": "defect",
+  "given": "/** Is this a valid length for a booking? The rules are in RULES.md. */\nexport function validLength(minutes) {\n  return minutes > 0 && minutes <= 180 && minutes % 30 === 0 && minutes !== 150;\n}\n",
+  "correct": [
+    "export function validLength(minutes) {\n  return Number.isInteger(minutes) && minutes >= 30 && minutes <= 180 && minutes % 30 === 0;\n}\n",
+    "const lengths = new Set([30, 60, 90, 120, 150, 180]);\nexport const validLength = (minutes) => lengths.has(minutes);\n"
+  ],
+  "mutants": [
+    {
+      "id": "no-cap",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m % 30 === 0;\n"
+    },
+    {
+      "id": "any-minute",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m <= 180;\n"
+    },
+    {
+      "id": "zero-counts",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 0 && m <= 180 && m % 30 === 0;\n"
+    },
+    {
+      "id": "cap-left-out",
+      "code": "export const validLength = (m) => Number.isInteger(m) && m >= 30 && m < 180 && m % 30 === 0;\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('every minute', () => {\n  for (let minutes = -60; minutes <= 400; minutes += 1)\n    assert.equal(validLength(minutes), [30, 60, 90, 120, 150, 180].includes(minutes), String(minutes));\n});\ntest('odd values', () => {\n  for (const value of [null, undefined, NaN, Infinity, 30.5, {}, [], '30', [30], 30n, true, Symbol('30'), Object.create(null)]) assert.equal(validLength(value), false);\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { validLength } from '../length.mjs';\nconst check = (minutes, want) =>\n  it(String(minutes), () => {\n    if (validLength(minutes) !== want) throw new Error(`should be ${want}`);\n  });\nfor (const minutes of [30, 60, 90, 120, 150, 180]) check(minutes, true);\nfor (const minutes of [0, -30, 29, 31, 45, 181, 210]) check(minutes, false);\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\ntest('has a name', () => assert.match(validLength.toString(), /^function/));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { validLength } from '../length.mjs';\ntest('150', () => assert.equal(validLength(150), true));\n",
+  "halfFixes": [
+    {
+      "id": "text-counts",
+      "code": "export function validLength(minutes) {\n  return minutes > 0 && minutes <= 180 && minutes % 30 === 0;\n}\n"
+    },
+    {
+      "id": "throws-on-odd-values",
+      "code": "export function validLength(minutes) {\n  return [30, 60, 90, 120, 150, 180].includes(+minutes) && typeof minutes === 'number';\n}\n"
+    }
+  ]
+},
+    "delivery": { "level": "tier-1", "intro": "The project in the starter is a finished app for booking rooms. Hand it over as a repository somebody else can run. It must work on a computer that was never online, so it uses no packages at all.", "screens": ["add", "row", "clash", "choose", "empty", "failure", "total"], "rules": ["keep", "length", "overlap", "durable"], "demands": ["readme", "no-packages"] },
+    "full": { "level": "tier-1", "opening": "On our coworking floor people fight over the meeting rooms, and some sit in one all day. I would like a simple app to book them.", "rules": ["keep", "unique", "length", "overlap", "durable"], "screens": ["add", "clash"], "change": ["total"] }
+  }
+}

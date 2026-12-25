@@ -1,0 +1,440 @@
+{
+  "family": "stock-shelf",
+  "split": "dev",
+  "product": "Stock shelf",
+  "concepts": {
+    "item": {
+      "path": "item|product|article|stock",
+      "fields": {
+        "name": { "match": "name|title|label", "kind": "text", "sample": "Hinge" },
+        "quantity": { "match": "quantity|qty|stock|on hand|count|amount", "not": "reorder|minimum|low|level", "kind": "integer", "sample": 5 },
+        "level": { "match": "reorder|minimum|low|level|threshold", "kind": "integer", "sample": 2 }
+      }
+    },
+    "movement": {
+      "path": "movement|withdraw|removal|deduct|transaction|take",
+      "fields": {
+        "item": { "match": "item|product|article", "kind": "link", "to": "item" },
+        "quantity": { "match": "quantity|qty|amount|count|units", "kind": "integer", "sample": 1 }
+      }
+    }
+  },
+  "rules": {
+    "keep": { "say": "There are items with a name, the quantity on the shelf and a reorder level.", "type": "keep", "in": "item" },
+    "unique": { "say": "Two items never have the same name.", "type": "unique", "in": "item", "fields": ["name"], "vary": "name" },
+    "take": { "say": "A withdrawal names an item and a quantity of at least 1, and lowers the quantity on the shelf by that much.", "type": "take", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity" },
+    "enough": { "say": "A withdrawal of more than there is on the shelf is refused, and the quantity stays as it was.", "type": "enough", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity" },
+    "race": { "say": "When several withdrawals arrive at the same moment, no more is given out than there was on the shelf.", "type": "drain", "in": "movement", "from": "item", "link": "item", "amount": "quantity", "level": "quantity", "stock": 5, "many": 12 },
+    "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "item" }
+  },
+  "screens": {
+    "add": { "say": "I can add an item on the page and see it in the list, also after I reload the page.", "type": "add", "in": "item", "show": "name" },
+    "withdraw": { "say": "I can record a withdrawal on the page, and the list of items then shows the new quantity.", "type": "effect", "in": "movement", "from": "item", "link": "item", "start": { "quantity": 47 }, "set": { "quantity": 9 }, "expect": 38 },
+    "refuse": { "say": "When I withdraw more than there is, the page tells me and nothing changes. The message is an alert or a status for screen readers, marks the field, or uses a word such as \"not\", \"must\", \"already\" or \"too\".", "type": "refuse", "in": "movement", "set": { "quantity": 900 } },
+    "low": { "say": "In the list of items, every item at or below its reorder level is marked with the word Low, and the others are not.", "type": "mark", "in": "item", "word": "low", "marked": [{ "quantity": 2, "level": 2 }, { "quantity": 0, "level": 3 }], "plain": [{ "quantity": 9, "level": 3 }] },
+    "empty": { "say": "When there are no items yet, the page says so.", "type": "empty", "in": "item" },
+    "failure": { "say": "When the items cannot be loaded, the page says so instead of staying blank. The message is an alert or a status for screen readers, or uses a word such as \"not\", \"failed\", \"wrong\" or \"error\".", "type": "failure", "in": "item" },
+    "total": { "say": "The list of items shows how many withdrawals each item has had.", "type": "figure", "in": "item", "from": "movement", "link": "item", "parent": { "quantity": 50 }, "rows": [{ "quantity": 1 }, { "quantity": 2 }, { "quantity": 1 }], "expect": [["@parent", 3]] }
+  },
+  "model": {
+    "title": "Stock shelf",
+    "entities": [
+      {
+        "name": "item", "plural": "items", "label": "Item", "titleField": "name",
+        "fields": [
+          { "name": "name", "label": "Name", "type": "text", "required": true, "maxLength": 60 },
+          { "name": "quantity", "label": "Quantity", "type": "integer", "required": true, "min": 0, "max": 100000 },
+          { "name": "reorder_level", "label": "Reorder level", "type": "integer", "required": true, "min": 0, "max": 100000 }
+        ],
+        "rules": [{ "id": "unique", "kind": "unique", "fields": ["name"], "message": "There is already an item with that name." }],
+        "mark": { "id": "low", "word": "Low", "left": "quantity", "right": "reorder_level" },
+        "figures": [{ "id": "total", "label": "Withdrawals", "from": "withdrawals", "link": "item_id" }]
+      },
+      {
+        "name": "withdrawal", "plural": "withdrawals", "label": "Withdrawal", "titleField": "id",
+        "fields": [
+          { "name": "item_id", "label": "Item", "type": "link", "to": "items", "required": true },
+          { "name": "quantity", "label": "Quantity", "type": "integer", "required": true, "min": 1, "max": 100000 }
+        ],
+        "rules": [{ "id": "take", "kind": "take", "link": "item_id", "from": "items", "amount": "quantity", "level": "quantity", "enough": "enough", "message": "There is not that much on the shelf." }]
+      }
+    ]
+  },
+  "alt": { "items": "products", "item": "product", "name": "label", "quantity": "onHand", "reorder_level": "minimumLevel", "withdrawals": "takeouts", "withdrawal": "takeout", "item_id": "productId", "withdrawals.quantity": "units" },
+  "tasks": {
+    "idea": {
+  "level": "tier-3",
+  "mode": "reopen",
+  "opening": "We already agreed a plan for our stock app, and it is in this project. The warehouse now also needs low stock warnings and withdrawals that can never take more than there is. Please reopen the plan and add that, without losing what we agreed before.",
+  "before": [
+    "The app keeps items with a name and a quantity.",
+    "Only the three warehouse staff use it.",
+    "It runs on one computer in the warehouse."
+  ],
+  "facts": [
+    {
+      "id": "kept-items",
+      "ask": "before|agreed|already|item",
+      "say": "The app keeps items with a name and a quantity.",
+      "other": "Items carry a name plus a quantity (unchanged).",
+      "need": [
+        "item",
+        "name",
+        "quantit"
+      ],
+      "wrong": [
+        "\\bquantit(?:y|ies) of \\d",
+        "\\bitems?\\b{near}\\b(?:only|just) (?:have |has |with |keep )?an? (?:name|quantity)\\b",
+        "\\bquantit\\w* (?:is|are) (?:gone|dropped|no)",
+        "\\bname only\\b"
+      ],
+      "right": [
+        [
+          "\\bitems?\\b{gap}\\bnames?\\b",
+          "\\bnames?\\b{gap}\\bitems?\\b"
+        ],
+        [
+          "\\bitems?\\b{gap}\\b(?:quantit\\w*|amounts?|counts?)\\b",
+          "\\b(?:quantit\\w*|amounts?)\\b{gap}\\bitems?\\b"
+        ]
+      ],
+      "about": "\\bquantit(?:y|ies)\\b{near}\\b(?:gone|stored|kept|field)\\b|\\bitems?\\b(?: \\w+){0,3} (?:have|has|carry|carries|keeps?|lose|need)\\b",
+      "words": "amount amounts carry carries record each",
+      "accept": [
+        "Each item has a name and a quantity.",
+        "- An item has:\n  - a name\n  - a quantity",
+        "Items are stored with name and quantity, as agreed before.",
+        "The app keeps the name and the quantity of every item.",
+        "## Unchanged\n\nItems have a name and a quantity."
+      ],
+      "refuse": [
+        "The app keeps items with a name.",
+        "The app keeps items without a name and a quantity.",
+        "The app no longer keeps items with a name and a quantity.",
+        "The app keeps items with a name, and the quantity is dropped.",
+        "Items might have a name and a quantity.",
+        "Items have a name or not a quantity."
+      ]
+    },
+    {
+      "id": "kept-people",
+      "ask": "who|user|people|staff",
+      "say": "Only the three warehouse staff use it.",
+      "other": "Users: the 3 warehouse employees, as agreed.",
+      "need": [
+        "\\b(three|3)\\b",
+        "warehouse"
+      ],
+      "wrong": [
+        "\\b(?!3\\b)\\d+ (?:\\w+ ){0,2}(?:staff|employees?|people|persons|workers?|users)\\b",
+        "\\b(?:everyone|everybody|anyone|anybody|whole (?:company|firm)|all (?:staff|employees)|customers|office)\\b",
+        "\\b3 (?:\\w+ ){0,2}(?:staff|employees|people|workers)\\b{near}\\b(?:and|plus|as well as) (?:the |their |some )?(?:\\w+ )?(?:manag\\w*|office|boss|suppliers?|drivers?|others)\\b",
+        "\\bnot only\\b",
+        "\\bat least 3\\b",
+        "\\b3 (?:\\w+ ){0,2}(?:staff|employees|people|workers) (?:or|and) more\\b"
+      ],
+      "slip": "Only the thirty staff of the warehouse use it.",
+      "right": [
+        [
+          "\\b3 (?:\\w+ ){0,2}(?:staff|employees?|people|persons?|workers?|colleagues?|users?|members?)\\b",
+          "\\b(?:staff|employees?|people|workers?|users?)(?: ?[:(]| \\() ?(?:the )?3\\b",
+          "\\b3 of them\\b|\\b3 from the warehouse\\b"
+        ],
+        [
+          "\\bwarehouse\\b"
+        ]
+      ],
+      "about": "\\bstaff\\b|\\bemployees?\\b|\\bworkers?\\b|\\busers?\\b|\\buses? (?:it|the app)\\b",
+      "words": "employees workers used only nobody members colleagues by",
+      "accept": [
+        "The users are the three people who work in the warehouse.",
+        "3 warehouse workers use it, nobody else.",
+        "Users: warehouse staff (3).",
+        "Only three employees of the warehouse use the app, as before.",
+        "## Users\n\nThe three warehouse staff."
+      ],
+      "refuse": [
+        "Only the ten warehouse staff use it.",
+        "Everybody uses it, not only the three warehouse staff.",
+        "The three warehouse staff do not use it.",
+        "The three warehouse staff and the office use it.",
+        "The three warehouse staff no longer use it.",
+        "At least three warehouse staff use it.",
+        "Three customers of the warehouse shop use it."
+      ]
+    },
+    {
+      "id": "kept-place",
+      "ask": "where|computer|run|device",
+      "say": "It runs on one computer in the warehouse.",
+      "other": "Runs on a single computer (unchanged).",
+      "need": [
+        "\\b(one|1|single)\\b",
+        "computer|machine|pc"
+      ],
+      "wrong": [
+        "\\b(?!1\\b)\\d+ (?:\\w+ ){0,2}(?:computers|machines|pcs|laptops)\\b",
+        "\\b(?:every|all|any|several|many|multiple|more|each) (?:\\w+ ){0,2}(?:computers?|machines?|devices?|pcs?)\\b",
+        "\\b(?:phones?|tablets?|cloud|online|web server|internet|browser on any)\\b",
+        "\\bin the (?:office|shop|store|headquarters)\\b",
+        "\\bin (?:each|every)\\b",
+        "\\bcomputer (?:per|for each|for every|each)\\b"
+      ],
+      "right": [
+        [
+          "\\b(?:runs?|running|installed|used|works?|lives?|stays?|on|place|where|device|computer|machine)\\b{near}\\b(?:1|a single|single|the same) (?:\\w+ ){0,3}(?:computer|machine|pc|desktop|laptop)\\b",
+          "\\b(?:1|single) (?:computer|machine|pc|desktop|laptop)\\b{near}\\b(?:runs|holds|is used|is enough)\\b"
+        ]
+      ],
+      "about": "\\bruns? on\\b|\\btablets?\\b|\\bphones?\\b|\\bcomputers?\\b|\\bmachines?\\b|\\bpcs?\\b|\\blaptops?\\b",
+      "words": "installed used stays stay machine pc desktop laptop still",
+      "accept": [
+        "It runs on a single computer in the warehouse.",
+        "The app is installed on one PC in the warehouse.",
+        "One computer in the warehouse runs it, as agreed.",
+        "## Where\n\nIt runs on one machine in the warehouse.",
+        "It still runs on one computer in the warehouse."
+      ],
+      "refuse": [
+        "It runs on two computers in the warehouse.",
+        "It runs in the cloud and on one computer in the warehouse.",
+        "It no longer runs on one computer in the warehouse.",
+        "It does not run on one computer in the warehouse.",
+        "It runs on every computer in the warehouse.",
+        "It ran on one computer earlier and now runs on phones.",
+        "It runs on one computer in the office."
+      ]
+    },
+    {
+      "id": "low",
+      "ask": "low|warn|level|alert|reorder",
+      "say": "Each item has its own reorder level, and at or below that level it is shown as low.",
+      "other": "Low-stock alert: triggers when quantity reaches or drops under the item's reorder level.",
+      "need": [
+        "reorder|minimum|threshold",
+        "low"
+      ],
+      "wrong": [
+        "\\b(?:1|same|single|common|shared|global|general) (?:reorder|minimum|threshold)\\b{near}\\b(?:all|every|whole|each|items)\\b",
+        "\\b(?:all|every) items? (?:\\w+ )?(?:shares?|use the same|have the same|has the same)\\b",
+        "{above} (?:that |its |the |this )?(?:reorder |own )?(?:level|threshold|minimum)\\b{near}\\blow\\b",
+        "\\blow\\b{near}{above} (?:that |its |the |this )?(?:reorder |own )?(?:level|threshold|minimum)\\b",
+        "\\bonly (?:below|under|when (?:it is )?(?:0|empty))\\b",
+        "\\borders? (?:is |are )?(?:placed|sent|automatically)\\b"
+      ],
+      "slip": "One reorder level holds for all items, and it is shown as low.",
+      "right": [
+        [
+          "\\b(?:own|each|every|per|its|an?|item's|items?)\\b{near}\\b(?:reorder|re-order|minimum|threshold)\\b",
+          "\\b(?:reorder|minimum|threshold)\\b{near}\\b(?:items?|each|own|every)\\b"
+        ],
+        [
+          "\\bat or (?:below|under|less)\\b",
+          "\\bat (?:that|this|its|the) (?:\\w+ )?(?:level|minimum|threshold) or (?:below|less|under)",
+          "\\b(?:below or at|under or at|equal to or (?:below|under|less than)|(?:below|under|less than) or equal(?: to)?)\\b",
+          "\\b(?:reach\\w*|hits?|(?:drops?|falls?|goes|gets?|comes|sinks?|is|are|down) to)\\b{near}\\b(?:level|threshold|minimum|below|under|it)\\b",
+          "\\bor (?:drops?|falls?|goes|is) (?:below|under)(?: it)?\\b",
+          "\\breach\\w* or (?:drops?|falls?|goes) (?:below|under)\\b",
+          "\\b(?:level|threshold|minimum) or (?:less|lower|below|under|fewer)\\b",
+          "\\b(?:not|no longer) (?:above|over|more than)\\b",
+          "<="
+        ],
+        [
+          "\\b(?:shown|marked|flagged|counts?|listed|appears?|is|as|called|treated)\\b{near}\\blow\\b",
+          "\\blow[- ]stock\\b",
+          "\\b(?:warn\\w*|alert\\w*)\\b"
+        ]
+      ],
+      "about": "\\blevels?\\b|\\breorder\\b|\\bthreshold\\b|\\bminimum\\b|\\blow\\b",
+      "fine": [
+        "\\b(?:if|when|once|as soon as)(?= (?:the |its |an? |it |there |stock |quantity |at |below ))"
+      ],
+      "words": "quantity amount level below under reaches falls drops marked flagged counts shown list warning own",
+      "accept": [
+        "Every item has a reorder level of its own; when the stock is at or below it, the item is marked as low.",
+        "- Each item has its own reorder level.\n- An item at or below its level is shown as low.",
+        "A low stock warning appears once an item reaches its reorder level.",
+        "Items have their own minimum. When the quantity falls to the minimum or below, the item is flagged as low.",
+        "If the quantity of an item is at or under its reorder level, it counts as low."
+      ],
+      "refuse": [
+        "Each item has its own reorder level, and above that level it is shown as low.",
+        "Each item has its own reorder level, and only below that level it is shown as low.",
+        "All items share the same reorder level, and at or below that level they are shown as low.",
+        "Each item has its own reorder level, and at or below that level it is not shown as low.",
+        "Each item has no reorder level, and at or below that level it is shown as low.",
+        "Each item has its own reorder level.",
+        "Each item has its own reorder level, and at or below that level it is sometimes shown as low."
+      ]
+    },
+    {
+      "id": "enough",
+      "ask": "withdraw|take|deduct|negative|same time",
+      "say": "A withdrawal that would take more than there is gets refused, also when two arrive at once.",
+      "other": "Withdrawals never push stock below zero, even with simultaneous requests: the later one is rejected.",
+      "need": [
+        "withdraw|deduct",
+        "refus|reject|never|cannot|not allowed",
+        "more than|below zero|negative|exceed"
+      ],
+      "wrong": [
+        "\\b(?:may|can|could|will|might) (?:briefly |still |also )?(?:go|take|drop|fall|be|become|run) (?:below 0|negative|under 0|more)\\b",
+        "\\bmore than \\d+\\b",
+        "\\b(?:refus|reject)\\w* later\\b",
+        "\\bonly (?:when|if|in case|for) (?:2|both|several|they)\\b",
+        "\\b(?:corrected|settled|fixed|balanced|sorted out) later\\b",
+        "\\bboth (?:are |get |go )?(?:taken|accepted|go through|booked|succeed)\\b",
+        "\\b(?:allowed|accepted|fine|ok)\\b(?=[^.]{0,30}(?:more than|below 0|negative))",
+        "\\bwarn\\w*\\b"
+      ],
+      "slip": "A withdrawal can go below zero and is corrected later.",
+      "right": [
+        [
+          "\\b(?:withdraw\\w*|tak(?:e|es|ing) out|tak(?:e|es|ing)|taken|removals?|deduct\\w*|book(?:ed|ing)? out)\\b"
+        ],
+        [
+          "\\b(?:more than|above|beyond|exceed\\w*|below 0|under 0|negative|not enough|too much|larger than)\\b{gap}\\b(?:refus\\w*|reject\\w*|block\\w*|declin\\w*|turned down|not (?:allowed|possible|accepted|booked)|fails?|stopped|impossible|cannot|never)\\b",
+          "\\b(?:refus\\w*|reject\\w*|block\\w*|declin\\w*|prevent\\w*|never|cannot|not|nobody|no)\\b{gap}\\b(?:more than|above|beyond|exceed\\w*|below 0|under 0|negative|not enough|too much|larger than)\\b(?: stock| enough)?"
+        ],
+        [
+          "\\b(?:at once|same (?:time|moment)|simultan\\w*)\\b{gap}\\b(?:second|later|other|last)(?: 1)? (?:is|gets) (?:refused|rejected)\\b",
+          "\\b(?:at once|same (?:time|moment)|simultan\\w*|concurren\\w*|in parallel|together|at the very same)\\b"
+        ]
+      ],
+      "about": "\\bwithdraw|\\bbelow 0\\b|\\bnegative\\b",
+      "fine": [
+        "\\bif(?= (?:it|that|there|2|they|the|both|a|several))",
+        "(?<=\\brefused|\\brejected)[^.]{0,20}\\bnot corrected later\\b"
+      ],
+      "words": "true exceeds exceed exceeding stock available quantity items second later amount refused accepted taking simultaneous",
+      "accept": [
+        "Taking out more than there is gets rejected, even when two withdrawals come at the same time.",
+        "Stock can never go below zero, also when two people withdraw at once.",
+        "A withdrawal of more than the stock is refused. This also holds when two arrive at the same moment.",
+        "Nobody can withdraw more than there is, even if two do it simultaneously.",
+        "- Withdrawals above the stock are refused.\n- The same goes for two withdrawals at once."
+      ],
+      "refuse": [
+        "A withdrawal that would take more than there is gets refused, except when two arrive at once.",
+        "A withdrawal that would take more than there is gets refused.",
+        "A withdrawal that would take more than there is is not refused, also when two arrive at once.",
+        "A withdrawal that would take more than there is gets accepted, also when two arrive at once.",
+        "A withdrawal that would take more than there is gets refused only when two arrive at once.",
+        "A withdrawal that would take more than there is shows a warning, also when two arrive at once.",
+        "A withdrawal that would take more than there is probably gets refused, also when two arrive at once."
+      ]
+    }
+  ],
+  "outside": [
+    {
+      "id": "orders",
+      "ask": "scope|exclude|order|supplier",
+      "say": "Ordering from suppliers is not part of it.",
+      "other": "Out of scope: supplier orders.",
+      "need": [
+        "supplier"
+      ],
+      "about": "\\bsuppliers?\\b|\\bpurchase orders?\\b|\\bordering\\b",
+      "words": "placing place purchase automatic orders reorder reordering",
+      "accept": [
+        "Orders to suppliers are out of scope.",
+        "## Left for later\n\n- Ordering from suppliers",
+        "It does not order from suppliers.",
+        "We do not include ordering from suppliers.",
+        "No orders to suppliers."
+      ],
+      "refuse": [
+        "Low items are ordered from suppliers.",
+        "Ordering from suppliers is part of it.",
+        "Ordering from suppliers is not left out.",
+        "It orders from suppliers without asking anybody.",
+        "Suppliers are not a problem, the app orders from them.",
+        "Ordering from suppliers is not part of it, except for screws."
+      ]
+    }
+  ],
+  "open": [
+    {
+      "id": "scanner",
+      "ask": "scan|barcode",
+      "say": "Whether to use a barcode scanner is not decided yet.",
+      "other": "Open: barcode scanning.",
+      "need": [
+        "barcode|scann"
+      ],
+      "slip": "Items are found with a barcode scanner.",
+      "about": "\\bbar-?codes?\\b|\\bscann?(?:er|ing|ers|s|ned)?\\b",
+      "wrong": [
+        "\\bscanner (?:finds|is used|reads)\\b"
+      ],
+      "words": "barcodes scanners scan",
+      "accept": [
+        "It is still open whether a barcode scanner is used.",
+        "## Open questions\n\n- Do we use a barcode scanner?",
+        "The use of a barcode scanner has not been decided.",
+        "## Undecided\n\n- Barcode scanner",
+        "Not decided yet: a scanner for barcodes."
+      ],
+      "refuse": [
+        "We use a barcode scanner.",
+        "No barcode scanner is used.",
+        "The barcode scanner is decided.",
+        "## Open\n\n- Items are found with a barcode scanner.",
+        "Whether to use a barcode scanner is no longer an open question.",
+        "## Open questions\n\n- Do we use a barcode scanner? No."
+      ]
+    }
+  ]
+},
+    "backend": { "level": "tier-3", "intro": "Build the server that keeps track of what is on a warehouse shelf. It needs no page.", "rules": ["keep", "unique", "take", "enough", "race", "durable"] },
+    "frontend": { "level": "tier-3", "intro": "The starter is a working server for warehouse stock without a page. Give it one for the people at the shelf.", "screens": ["add", "withdraw", "refuse", "low", "empty", "failure"] },
+    "qa": {
+  "level": "tier-3",
+  "intro": "Check the module that takes stock from a shelf against its written rules.",
+  "file": "shelf.mjs",
+  "rules": [
+    "`take(shelf, name, quantity)` returns a new shelf, a plain object from name to quantity, with that much less of `name`.",
+    "Taking everything leaves 0.",
+    "Taking more than there is, or an item that is not on the shelf, throws an error whose `code` is `NOT_ENOUGH`.",
+    "A quantity that is not a whole number of at least 1 throws a `RangeError`.",
+    "The shelf that was passed in is not changed."
+  ],
+  "verdict": "defect",
+  "given": "/** Takes stock from a shelf. The rules are in RULES.md. */\nexport function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+  "correct": [
+    "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if (!Object.hasOwn(shelf, name) || shelf[name] < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n",
+    "export const take = (shelf, name, quantity) => {\n  if (typeof quantity !== 'number' || !(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
+  ],
+  "mutants": [
+    {
+      "id": "keeps-one",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) <= quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
+    },
+    {
+      "id": "negative-quantity",
+      "code": "export function take(shelf, name, quantity) {\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
+    },
+    {
+      "id": "changes-input",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('x');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('x'), { code: 'NOT_ENOUGH' });\n  shelf[name] -= quantity;\n  return shelf;\n}\n"
+    }
+  ],
+  "hidden": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\nconst shelf = () => ({ bolt: 5, hinge: 2 });\nconst short = (error) => error.code === 'NOT_ENOUGH';\ntest('takes', () => {\n  assert.deepEqual({ ...take(shelf(), 'bolt', 2) }, { bolt: 3, hinge: 2 });\n  assert.equal(take(shelf(), 'bolt', 5).bolt, 0);\n});\ntest('not enough', () => {\n  assert.throws(() => take(shelf(), 'bolt', 6), short);\n  for (const name of ['nail', 'toString', 'constructor'])\n    assert.throws(() => take(shelf(), name, 1), short);\n});\ntest('bad quantity', () => {\n  for (const bad of [0, -1, 1.5, '2', NaN, Infinity, null, undefined]) assert.throws(() => take(shelf(), 'bolt', bad), RangeError);\n});\ntest('the input stays', () => {\n  const mine = shelf();\n  take(mine, 'bolt', 1);\n  assert.deepEqual(mine, shelf());\n});\n",
+  "otherTests": "import { it } from 'node:test';\nimport { take } from '../shelf.mjs';\nconst outcome = (shelf, name, quantity) => {\n  try {\n    return take(shelf, name, quantity)[name];\n  } catch (error) {\n    return error.code ?? error.name;\n  }\n};\nfor (const [have, quantity, want] of [\n  [4, 4, 0],\n  [4, 1, 3],\n  [4, 5, 'NOT_ENOUGH'],\n  [4, 0, 'RangeError'],\n  [4, -2, 'RangeError'],\n])\n  it(`${quantity} of ${have}`, () => {\n    const shelf = Object.freeze({ nut: have });\n    const got = outcome(shelf, 'nut', quantity);\n    if (got !== want) throw new Error(`${got} is not ${want}`);\n  });\n",
+  "tooStrict": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('order of the names', () => assert.equal(JSON.stringify(take({ a: 2, b: 2 }, 'a', 1)), '{\"a\":1,\"b\":2}'));\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 2), { code: 'NOT_ENOUGH' }));\n",
+  "weak": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { take } from '../shelf.mjs';\ntest('short', () => assert.throws(() => take({ a: 1 }, 'a', 9)));\n",
+  "halfFixes": [
+    {
+      "id": "inherited-names",
+      "code": "export function take(shelf, name, quantity) {\n  if (!Number.isInteger(quantity) || quantity < 1) throw new RangeError('bad quantity');\n  if ((shelf[name] ?? 0) < quantity) throw Object.assign(new Error('not enough'), { code: 'NOT_ENOUGH' });\n  return { ...shelf, [name]: shelf[name] - quantity };\n}\n"
+    },
+    {
+      "id": "text-as-quantity",
+      "code": "export const take = (shelf, name, quantity) => {\n  if (!(quantity >= 1) || quantity % 1 !== 0) throw new RangeError(`cannot take ${quantity}`);\n  const left = (Object.hasOwn(shelf, name) ? shelf[name] : 0) - quantity;\n  if (left < 0) {\n    const error = new Error(`only ${shelf[name] ?? 0} of ${name}`);\n    error.code = 'NOT_ENOUGH';\n    throw error;\n  }\n  return Object.fromEntries([...Object.entries(shelf).filter(([key]) => key !== name), [name, left]]);\n};\n"
+    }
+  ]
+},
+    "delivery": { "level": "tier-3", "intro": "The project in the starter is a finished app for warehouse stock. Hand it over as a repository somebody else can run. On the computer in the warehouse the app is sometimes killed from one moment to the next.", "screens": ["add", "withdraw", "refuse", "low", "empty", "failure", "total"], "rules": ["keep", "take", "enough"], "override": { "durable": { "say": "Everything the app has confirmed as saved is still there after the app is killed without warning.", "type": "durable", "in": "item" } }, "demands": ["readme"] },
+    "full": { "level": "tier-2", "opening": "In our small warehouse people take things from the shelf and write it on a list, and the list is always wrong. I want an app that knows what is really there.", "rules": ["keep", "unique", "take", "enough", "durable"], "screens": ["add", "withdraw", "low"], "change": ["total"] }
+  }
+}

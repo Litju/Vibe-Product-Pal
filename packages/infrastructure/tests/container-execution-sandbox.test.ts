@@ -14,6 +14,13 @@ import {
   type ContainerRuntimeOptions,
   type ContainerRuntimeResult,
 } from '../src';
+import {
+  holdOwnerLock,
+  isLocalDocker,
+  machineLabel,
+  ownerHost,
+  ownerHostIsGone,
+} from '../src/owner-lock';
 import { readinessProbeScript, waitForHttpReady } from '../src/preview-profile';
 
 /**
@@ -40,8 +47,10 @@ class FakeRuntime implements ContainerRuntime {
 }
 
 const engineAnswers = (args: readonly string[]): Partial<ContainerRuntimeResult> | undefined => {
-  if (args[0] === 'version') return { stdout: 'linux\n' };
+  if (args[0] === 'version') return { stdout: 'linux 29.1.0\n' };
   if (args[0] === 'image') return { stdout: 'sha256:abc\n' };
+  if (args[0] === 'run' && args.some((arg) => /^vpp-sbx-\w+-network-/u.test(arg)))
+    return { stdout: '{"egressBlocked":true,"hostBlocked":true}\n' };
   if (args.some((arg) => arg.includes('-containment-')))
     return { stdout: '{"uid":1000,"rootReadonly":true,"egressBlocked":true}\n' };
   if (args.includes('--read-only') && args.some((arg) => arg.endsWith(':/workspace:ro')))
@@ -65,6 +74,24 @@ const previous = process.env.VPP_UNIT_HOST_CANARY;
 afterEach(() => {
   if (previous === undefined) delete process.env.VPP_UNIT_HOST_CANARY;
   else process.env.VPP_UNIT_HOST_CANARY = previous;
+});
+
+describe('image preparation', () => {
+  const prepared = async (here: readonly string[]) => {
+    const runtime = new FakeRuntime((args) =>
+      args[0] === 'image'
+        ? { exitCode: here.some((name) => args[2]!.startsWith(name)) ? 0 : 1 }
+        : undefined,
+    );
+    await ContainerExecutionSandboxPort.prepareImage(runtime);
+    return runtime.calls.map(([command]) => command).filter((command) => command !== 'image');
+  };
+
+  it('downloads and builds only what is not here yet, so it works offline once set up', async () => {
+    expect(await prepared([])).toEqual(['pull', 'build']);
+    expect(await prepared(['node:24-slim@sha256:'])).toEqual(['build']);
+    expect(await prepared(['vpp-sandbox-runtime:'])).toEqual([]);
+  });
 });
 
 const syncedPort = async (
@@ -247,6 +274,56 @@ describe('containment self-check (probe)', () => {
     }
   });
 
+  it('measures the network an app gets, and fails when this computer answers on it', async () => {
+    const probeWith = async (
+      answer: Partial<ContainerRuntimeResult>,
+      on: (args: readonly string[]) => boolean,
+    ) => {
+      const runtime = new FakeRuntime((args) => (on(args) ? answer : engineAnswers(args)));
+      return { runtime, probe: await new ContainerExecutionSandboxPort(runtime).probe() };
+    };
+    const joined = (args: readonly string[]) =>
+      args[0] === 'run' && args.some((arg) => /^vpp-sbx-\w+-network-/u.test(arg));
+    const open = await probeWith(
+      { stdout: '{"egressBlocked":true,"hostBlocked":false}\n' },
+      joined,
+    );
+    expect(open.probe).toMatchObject({ ok: false });
+    expect(open.probe.detail).toMatch(/hostBlocked=false/u);
+    const created = open.runtime.calls.find(
+      ([command, action]) => command === 'network' && action === 'create',
+    )!;
+    expect(created).toContain('--internal');
+    expect(created).toContain('com.docker.network.bridge.gateway_mode_ipv4=isolated');
+    expect(open.runtime.calls).toContainEqual(['network', 'rm', created.at(-1)]);
+
+    const old = await probeWith(
+      { exitCode: 1, stderr: 'unknown gateway mode' },
+      ([command, action]) => command === 'network' && action === 'create',
+    );
+    expect(old.probe).toMatchObject({ ok: false });
+    expect(old.probe.detail).toMatch(/isolated network/u);
+  });
+
+  it.each(['26.1.4', '27.5.1', '5.2.0', ''])(
+    'refuses Docker "%s" before it creates anything',
+    async (version) => {
+      const runtime = new FakeRuntime((args) =>
+        args[0] === 'version' ? { stdout: `linux ${version}\n` } : engineAnswers(args),
+      );
+      const port = new SelectedLocalExecutionSandboxPort({}, () => runtime);
+      const refused = port.ensurePrototypeSession({ projectId: 'p', sessionId: 's' });
+      await expect(refused).rejects.toThrow(/too old for that.*Update Docker Desktop/u);
+      await expect(refused).rejects.not.toThrow(/Install or start/u);
+      expect(runtime.calls.some(([command]) => command === 'run' || command === 'create')).toBe(
+        false,
+      );
+      expect(runtime.calls.some((args) => args[0] === 'network' && args[1] === 'create')).toBe(
+        false,
+      );
+    },
+  );
+
   it('says what to do when the engine is down or the image was never prepared', async () => {
     const down = await new ContainerExecutionSandboxPort(
       new FakeRuntime(() => ({ exitCode: 1, stderr: 'cannot connect' })),
@@ -329,6 +406,84 @@ describe('orphan reaping', () => {
     expect(runtime.calls).toContainEqual(['rm', '-f', 'deadc1']);
     expect(runtime.calls).toContainEqual(['volume', 'rm', '-f', 'vpp-sbx-aaaaaaaa-x-work-1']);
     expect(runtime.calls.some((args) => args.includes('livec1'))).toBe(false);
+  });
+
+  it('is not fooled by a process number that another program has now', async () => {
+    const here = await ownerHost();
+    const label = (instance: string, host: string) =>
+      `com.vibeproductpal.owner=vpp-sandbox,com.vibeproductpal.instance=${instance},com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerhost=${host},com.vibeproductpal.ownerlock=held`;
+    const unique = `t${process.pid}`;
+    expect(await holdOwnerLock(`${unique}held`)).toBe(true);
+    const runtime = new FakeRuntime((args) =>
+      args[0] === 'ps'
+        ? {
+            stdout: [
+              `held|${label(`${unique}held`, here)}`,
+              `reused|${label(`${unique}gone`, here)}`,
+              // Another dev container on the same Docker: its name cannot be seen from here.
+              `elsewhere|${label(`${unique}other`, here.replace(/[^.]+$/u, 'othernetwork'))}`,
+            ].join('\n'),
+          }
+        : undefined,
+    );
+    expect(await new ContainerExecutionSandboxPort(runtime).reapAbandonedResources()).toBe(1);
+    expect(runtime.calls.filter(([command]) => command === 'rm')).toEqual([['rm', '-f', 'reused']]);
+  });
+
+  it('counts every other host as alive, except this machine before it was started again', () => {
+    const here = 'linux.m1.b2.n1';
+    const verdict = (owner: string, local = true) => ownerHostIsGone(owner, here, local);
+    expect(verdict(here)).toBeNull();
+    expect(verdict('linux.m1.b2.n2')).toBe(false);
+    expect(verdict('linux.m2.b1.n1')).toBe(false);
+    expect(verdict('win32.m1.any.any')).toBe(false);
+    expect(verdict('linux')).toBe(false);
+    expect(verdict('linux.m1.b1.n1')).toBe(true);
+    // Machines made from one image share an id, and may share a Docker that is not theirs.
+    expect(verdict('linux.m1.b1.n1', false)).toBe(false);
+    expect(ownerHostIsGone('linux.none.b1.n1', 'linux.none.b2.n1', true)).toBe(false);
+  });
+
+  it('names a machine by its id, and by a name that can change only without one', () => {
+    expect(machineLabel('an-id', 'mac.home')).toBe(machineLabel('an-id', 'mac.office'));
+    expect(machineLabel('', 'one')).not.toBe(machineLabel('', 'two'));
+    expect(machineLabel('one', '')).not.toBe(machineLabel('', 'one'));
+  });
+
+  it.each([
+    ['unix:///var/run/docker.sock\n', 1],
+    ['ssh://build.example\n', 0],
+    ['tcp://127.0.0.1:2375\n', 0],
+    ['', 0],
+  ])(
+    'asks Docker where it is before it calls an earlier start gone: %j',
+    async (endpoint, reaped) => {
+      const [system, machine, , network] = (await ownerHost()).split('.');
+      const earlier = [system, machine, 'earlier', network].join('.');
+      const runtime = new FakeRuntime((args) => {
+        if (args[0] === 'context') return { stdout: endpoint, exitCode: endpoint === '' ? 1 : 0 };
+        return args[0] === 'ps'
+          ? {
+              stdout: `old|com.vibeproductpal.instance=earlier,com.vibeproductpal.ownerpid=${process.pid},com.vibeproductpal.ownerhost=${earlier}`,
+            }
+          : undefined;
+      });
+      expect(isLocalDocker(endpoint)).toBe(reaped === 1);
+      // A machine without an id proves nothing, wherever its Docker is.
+      expect(await new ContainerExecutionSandboxPort(runtime).reapAbandonedResources()).toBe(
+        machine === 'none' ? 0 : reaped,
+      );
+    },
+  );
+
+  it('labels what it creates with the lock it holds', async () => {
+    const runtime = new FakeRuntime(engineAnswers);
+    await syncedPort(runtime);
+    const volume = runtime.calls.find(
+      ([kind, action]) => kind === 'volume' && action === 'create',
+    )!;
+    expect(volume).toContain('com.vibeproductpal.ownerlock=held');
+    expect(volume).toContain(`com.vibeproductpal.ownerhost=${await ownerHost()}`);
   });
 });
 

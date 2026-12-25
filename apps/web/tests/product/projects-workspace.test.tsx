@@ -135,7 +135,7 @@ describe('projects workspace', () => {
     );
     await screen.findByRole('heading', { name: 'Your projects' });
 
-    const rows = screen.getAllByRole('listitem');
+    const rows = await screen.findAllByRole('listitem');
     await userEvent.click(within(rows[1]!).getByRole('button', { name: 'Open' }));
 
     expect(opened).toHaveBeenCalledWith('project-other');
@@ -146,7 +146,7 @@ describe('projects workspace', () => {
     await screen.findByRole('heading', { name: 'Your projects' });
 
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );
@@ -166,7 +166,7 @@ describe('projects workspace', () => {
     await screen.findByRole('heading', { name: 'Your projects' });
 
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );
@@ -178,7 +178,7 @@ describe('projects workspace', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Archived projects (1)' }));
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );
@@ -192,7 +192,7 @@ describe('projects workspace', () => {
     await screen.findByRole('heading', { name: 'Your projects' });
 
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );
@@ -204,7 +204,7 @@ describe('projects workspace', () => {
     expect(directory.state.projects).toHaveLength(1);
 
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );
@@ -220,7 +220,7 @@ describe('projects workspace', () => {
     await screen.findByRole('heading', { name: 'Your projects' });
 
     await userEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'More actions for A shared route log for climbing partners',
       }),
     );

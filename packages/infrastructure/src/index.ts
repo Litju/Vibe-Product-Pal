@@ -27,6 +27,7 @@ export {
   RemoteProductionSandboxBackend,
   VercelSandboxExecutionAdapter,
   validateRemoteDiffPromotion,
+  RemoteSandboxGoneError,
   type RemoteSandboxFactory,
   type RemoteSandboxMachine,
   type VercelSandboxCredentials,
@@ -38,3 +39,8 @@ export {
   type PostgresPool,
   type PostgresQueryResult,
 } from './neon-postgres-project-repository';
+export { AppBrowser } from './app-browser/browser';
+export { APP_VIEWER_SNAPSHOT_ENV, RemoteAppBrowser } from './app-browser/remote-browser';
+export { APP_BROWSER_PATH_ENV, InstalledChromeHost } from './app-browser/chrome-host';
+export { DesktopWindowHost, type DesktopPort } from './app-browser/desktop-host';
+export { NoBrowserHost, type AppBrowserHost, type AppBrowserTab } from './app-browser/host';

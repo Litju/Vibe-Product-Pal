@@ -50,3 +50,47 @@ export const designAction = z.discriminatedUnion('type', [
   z.object({ type: z.literal('submitInput'), key: id }),
   z.object({ type: z.literal('noop') }),
 ]);
+
+/** The person's own words. VibeProductPal looks them up in the conversation. */
+export const said = z
+  .string()
+  .max(500)
+  .optional()
+  .describe(
+    "The person's exact words behind this, copied from one of their messages. The item counts as theirs only when its text is a whole sentence of their latest message, word for word, and the rest of that message is in the plan too. Leave it out when it is your idea: it is then kept as your proposal.",
+  );
+
+export const criteriaList = z.array(z.string().min(1).max(2_000)).max(12).optional();
+
+/** Optional details shared by the discovery tools. Each kind of item takes only some of them. */
+export const discoveryDetails = {
+  links: z
+    .array(z.string().min(1).max(200))
+    .max(16)
+    .optional()
+    .describe(
+      'Ids or keys of what this is about. requirement: the need or person it serves. question: the requirements it holds up. contradiction: the two or more that conflict. assumption: what rests on it.',
+    ),
+  type: z
+    .enum(['functional', 'nonfunctional'])
+    .optional()
+    .describe(
+      'requirement: nonfunctional is a quality, such as speed, privacy or working offline.',
+    ),
+  priority: z.enum(['must', 'should', 'could']).optional().describe('requirement'),
+  scope: z
+    .enum(['mvp', 'later', 'out'])
+    .optional()
+    .describe('requirement: mvp is the first version, out is ruled out. mvp when left out.'),
+  reason: z
+    .string()
+    .max(2_000)
+    .optional()
+    .describe('question: why it matters. concept or decision: why it was chosen or rejected.'),
+  tradeoff: z.string().max(2_000).optional().describe('concept: what you give up with it.'),
+  feasibility: z.enum(['easy', 'moderate', 'hard']).optional().describe('concept'),
+  status: z.enum(['open', 'chosen', 'rejected']).optional().describe('concept'),
+  strength: z.enum(['observed', 'reported', 'guess']).optional().describe('evidence'),
+  role: z.enum(['user', 'stakeholder']).optional().describe('person'),
+  detail: z.string().max(2_000).optional().describe('Anything else worth keeping.'),
+};

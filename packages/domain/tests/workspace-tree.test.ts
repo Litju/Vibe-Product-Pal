@@ -72,6 +72,7 @@ describe('workspace path rules', () => {
     rejectedWith('src/a\u0000.ts', 'INVALID_PATH');
     rejectedWith('src/a\u0007.ts', 'INVALID_PATH');
     rejectedWith('src/a.ts.', 'INVALID_PATH');
+    rejectedWith('NODE_M~1/a.ts', 'INVALID_PATH');
     rejectedWith('src/a.ts ', 'INVALID_PATH');
     rejectedWith('src/dir./a.ts', 'INVALID_PATH');
     rejectedWith(`${'a'.repeat(WORKSPACE_LIMITS.maxPathLength)}.ts`, 'INVALID_PATH');
@@ -213,6 +214,26 @@ describe('workspace tree validation', () => {
     });
     expect(secret('const u = "postgres://app:hunter2@localhost:5432/app";').ok).toBe(true);
     expect(secret('const task = "task-management-system-setup";').ok).toBe(true);
+    const found = { ok: false, error: { code: 'SECRET_CONTENT' } };
+    // A local address inside the password is not the host.
+    expect(secret('"postgres://u:p@127.0.0.1:5432@db.example.com/app"')).toMatchObject(found);
+    expect(secret(`"github_pat_${'c'.repeat(40)}"`)).toMatchObject(found);
+    expect(secret(`"xoxb-${'1'.repeat(24)}"`)).toMatchObject(found);
+    expect(secret('-----begin private key-----')).toMatchObject(found);
+  });
+
+  it('looks for credentials in time that grows with the content, not faster', () => {
+    const size = WORKSPACE_LIMITS.maxFileBytes - 100;
+    const started = performance.now();
+    for (const piece of ['postgres://a', 'postgres://a:b', '-----BEGIN A ', 'sk-a', 'xoxb-1'])
+      applyWorkspaceOperations(files, [
+        {
+          type: 'create',
+          path: 'src/long.ts',
+          content: piece.repeat(Math.floor(size / piece.length)),
+        },
+      ]);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 
@@ -378,6 +399,134 @@ describe('applyWorkspaceOperations', () => {
     expect(
       create(Array.from({ length: count }, (_, i) => ({ path: `src/big${i}.ts`, content: big }))),
     ).toBe(false);
+  });
+
+  it('lets source saved over the count limit be reduced one file at a time, never enlarged', () => {
+    const old = Array.from({ length: WORKSPACE_LIMITS.maxFiles + 2 }, (_, index) => ({
+      path: `src/f${String(index).padStart(4, '0')}.ts`,
+      content: 'x',
+    }));
+    const one = applyWorkspaceOperations(old, [
+      { type: 'delete', path: 'src/f0000.ts', baseSha256: sha256Text('x') },
+    ]);
+    expect(one.ok && one.value.files.length).toBe(WORKSPACE_LIMITS.maxFiles + 1);
+    expect(
+      applyWorkspaceOperations(old, [
+        { type: 'modify', path: 'src/f0001.ts', baseSha256: sha256Text('x'), content: 'y' },
+      ]).ok,
+    ).toBe(true);
+    const more = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/new.ts', content: 'x' },
+    ]);
+    expect(!more.ok && more.error.code).toBe('LIMIT_EXCEEDED');
+  });
+
+  it('lets source saved over the byte limits be cut down in steps, never enlarged', () => {
+    const big = 'x'.repeat(WORKSPACE_LIMITS.maxFileBytes);
+    const count = WORKSPACE_LIMITS.maxTotalBytes / WORKSPACE_LIMITS.maxFileBytes + 2;
+    const old = Array.from({ length: count }, (_, index) => ({
+      path: `src/big${index}.ts`,
+      content: big,
+    }));
+    const modify = (path: string, base: string, content: string) =>
+      applyWorkspaceOperations(path === 'src/huge.ts' ? [{ path, content: base }] : old, [
+        { type: 'modify', path, baseSha256: sha256Text(base), content },
+      ]);
+    expect(modify('src/big0.ts', big, 'small').ok).toBe(true);
+    const enlarged = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/more.ts', content: 'x' },
+    ]);
+    expect(!enlarged.ok && enlarged.error.code).toBe('LIMIT_EXCEEDED');
+    // One file over the per-file limit.
+    const huge = `${big}${'y'.repeat(1000)}`;
+    expect(modify('src/huge.ts', huge, huge.slice(0, -500)).ok).toBe(true);
+    const grown = modify('src/huge.ts', huge, `${huge}z`);
+    expect(!grown.ok && grown.error.code).toBe('LIMIT_EXCEEDED');
+    const secret = modify('src/huge.ts', huge, `AKIAABCDEFGHIJKLMNOP ${huge.slice(0, -500)}`);
+    expect(!secret.ok && secret.error.code).toBe('SECRET_CONTENT');
+  });
+
+  it('refuses a file under, over or beside an older file no disk could hold it with', () => {
+    const refuses = (oldPath: string, path: string) => {
+      const result = applyWorkspaceOperations(
+        [...files, { path: oldPath, content: 'x' }],
+        [{ type: 'create', path, content: 'y' }],
+      );
+      expect(!result.ok && result.error.code, `${path} with ${oldPath}`).toBe('PATH_COLLISION');
+    };
+    refuses('notes.jsx', 'notes.jsx/b.ts');
+    refuses('notes.jsx', 'NOTES.JSX/b.ts');
+    refuses('lib/a.jsx/c.jsx', 'lib/a.jsx/c.jsx/d.ts');
+    // The older file is the deeper one: its folder may not become a file.
+    refuses('docs.md/a.jsx', 'docs.md');
+  });
+
+  it('repairs an older collision without letting it block or excuse other changes', () => {
+    const old = [
+      ...files,
+      { path: 'src/View.ts', content: 'a' },
+      { path: 'src/view.ts', content: 'b' },
+    ];
+    expect(
+      applyWorkspaceOperations(old, [{ type: 'create', path: 'src/ok.ts', content: 'x' }]).ok,
+    ).toBe(true);
+    const third = applyWorkspaceOperations(old, [
+      { type: 'create', path: 'src/VIEW.ts', content: 'x' },
+    ]);
+    expect(third.ok).toBe(false);
+    const repaired = applyWorkspaceOperations(old, [
+      { type: 'rename', path: 'src/view.ts', to: 'src/view-model.ts', baseSha256: sha256Text('b') },
+    ]);
+    expect(repaired.ok && validateWorkspaceTree(repaired.value.files).ok).toBe(true);
+    expect(repaired.ok && repaired.value.changed.map(({ path }) => path)).toEqual([
+      'src/view-model.ts',
+      'src/view.ts',
+    ]);
+  });
+
+  it('renames a file or its folder by case only', () => {
+    const base = [...files, { path: 'src/Foo.ts', content: 'foo' }];
+    const rename = (to: string, tree = base) =>
+      applyWorkspaceOperations(tree, [
+        { type: 'rename', path: 'src/Foo.ts', to, baseSha256: sha256Text('foo') },
+      ]);
+    for (const to of ['src/foo.ts', 'src/FOO.ts', 'SRC/Foo.ts']) {
+      const result = rename(to);
+      if (!result.ok) throw new Error(result.error.message);
+      expect(result.value.files).toHaveLength(base.length);
+      expect(result.value.changed).toHaveLength(2);
+      expect(result.value.changed).toEqual(
+        expect.arrayContaining([
+          { path: 'src/Foo.ts', before: 'foo', after: null },
+          { path: to, before: null, after: 'foo' },
+        ]),
+      );
+    }
+    // Another file that differs only by case is still in the way.
+    const twice = rename('src/FOO.ts', [...base, { path: 'src/foo.ts', content: 'other' }]);
+    expect(!twice.ok && twice.error.code).toBe('PATH_COLLISION');
+  });
+
+  it('refuses names that become another name on disk', () => {
+    for (const path of [
+      'src/COM1 .ts',
+      'src/aux  .ts',
+      'NUL ./x.ts',
+      'src/a\ud800.ts',
+      'src/\udc00a.ts',
+    ])
+      rejectedWith(path, 'INVALID_PATH');
+    expect(validateWorkspacePath('src/\u{1f600}.ts').ok).toBe(true);
+    expect(validateWorkspacePath('src/COM1 notes.ts').ok).toBe(true);
+  });
+
+  it('treats reserved names the same in any case, as Windows does', () => {
+    for (const path of ['Data/x.ts', 'DIST/x.ts', '.VPP/x.json', '.Git/x.ts', 'src/Dist/x.ts'])
+      rejectedWith(path, 'RESERVED_PATH');
+    for (const path of ['.ENV', '.Env.local', 'config/.ENV.production'])
+      rejectedWith(path, 'RESERVED_PATH');
+    for (const path of ['com¹.ts', 'src/LPT³.md', 'CONOUT$.ts', 'conin$.txt'])
+      rejectedWith(path, 'INVALID_PATH');
   });
 
   it('is deterministic: the same input gives the same output and changes', () => {

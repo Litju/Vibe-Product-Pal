@@ -1,0 +1,529 @@
+{
+  "schema": "vppbench.registry.v1",
+  "tasks": [
+    {
+      "id": "VPP-IDEA-001",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "ba5d2ab4a7af2d87faab309217d6dee9e24773a6f5e85112dc81b59ebcc5af89"
+    },
+    {
+      "id": "VPP-BE-001",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "b7b4b11af2130afcdb31d4c0e3096f9fbb6063629f1a8066b149d54c9e35b106"
+    },
+    {
+      "id": "VPP-FE-001",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "a1d067f3cf4d33beb79e339f28d6c3d973fdacd52ee3b20ff96f64adb220890d"
+    },
+    {
+      "id": "VPP-QA-001",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "88f2516e233094db3e1234b9f26748125b21f41f6689c23185b33ca288384a7b"
+    },
+    {
+      "id": "VPP-DEL-001",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "20600fa6a9c52eb1eecfb2228bdc8cf3b0de7385e08ef881180ce28b3c0da40e"
+    },
+    {
+      "id": "VPP-FULL-001",
+      "suite": "full",
+      "mode": "joint",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "123c770c2f197baf10b0beb72119a7cacaebe8c952636d782c8730a3e87dbacc"
+    },
+    {
+      "id": "VPP-IDEA-002",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "1a087513158075f264157fb41c74ec5cdddfe6a8bb18842e8fdf3f0b9023386d"
+    },
+    {
+      "id": "VPP-BE-002",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "2ef21a386d51d626cb13f5f981bcf4acf9eb606811d8c454be4240da1db00345"
+    },
+    {
+      "id": "VPP-FE-002",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "b468d99b96af1b998bedd755a072b5880b1fe2af4f0e3f9ac48e334069248f84"
+    },
+    {
+      "id": "VPP-QA-002",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "b4d21e2c7dac36582f40f8e58821503576d3b74c106e1bf048c0d06719dcfe64"
+    },
+    {
+      "id": "VPP-DEL-002",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "dd990d622a6687727ae1b2f0b8d68d395a2fce200954db45dbbed60a9162127a"
+    },
+    {
+      "id": "VPP-FULL-002",
+      "suite": "full",
+      "mode": "joint",
+      "family": "pulse-metrics",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "30fb47dea1274ed523ddb676713e6af4e05f0fde5b453e55ad8216817bd78ce9"
+    },
+    {
+      "id": "VPP-IDEA-003",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "1d883ba486bf6fc63af040084019ceaa0596432e7154faa3336d538e68703240"
+    },
+    {
+      "id": "VPP-BE-003",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "f28882eb7dcef3a01c31be06650af0d40be45aa39dac330006c5db4e21f6d1d3"
+    },
+    {
+      "id": "VPP-FE-003",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "925b6f553660ccce2a7fbf9f6af6b673f5b38c9fac7af589e748eeb30e885cb1"
+    },
+    {
+      "id": "VPP-QA-003",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "7b91321090256bdea4b5b5de53b0acc8a2df785934074ef50551e610e444bda2"
+    },
+    {
+      "id": "VPP-DEL-003",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "05d342c76007a23dfe2b1254aaa94692db11fd9a5629b374fa8100060ba83236"
+    },
+    {
+      "id": "VPP-FULL-003",
+      "suite": "full",
+      "mode": "joint",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "087515236b24af991bddc93352827e4d34a142287be78ae8033575def40b6216"
+    },
+    {
+      "id": "VPP-IDEA-004",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "cd50e4457fedff653af3f7f1035c832505d35dacc0feff37da92bc6882174959"
+    },
+    {
+      "id": "VPP-BE-004",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "cd865c9a37074eb4c8bdca41908acdef162f1e8694f4942b3e332eca25ab6292"
+    },
+    {
+      "id": "VPP-FE-004",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "e4a696d90c90e94659f78613f733a18b84b5bcd552f19578ddab4003192a75f7"
+    },
+    {
+      "id": "VPP-QA-004",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "26fe0349a95f11026a704b6be8c6bc648feb005c9d8ed24c73583d8fd362c2b3"
+    },
+    {
+      "id": "VPP-DEL-004",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "539531259be596e60bec7a48f19b04348c6f78e72a7d03787d7739c4729139ea"
+    },
+    {
+      "id": "VPP-FULL-004",
+      "suite": "full",
+      "mode": "joint",
+      "family": "review-desk",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "c52bbc30364027bf509fd11af29f58efa2a7f1f12c503760427ea962a66f8399"
+    },
+    {
+      "id": "VPP-IDEA-005",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "f646cc23e487cf8fcd84605a6116cef01f4dcd3fb2cfdcca006634a87bb2d510"
+    },
+    {
+      "id": "VPP-BE-005",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "fe593f3ca934246d07a6234478f80eafaa34a3f1e7bb1d8246927f7d4a846606"
+    },
+    {
+      "id": "VPP-FE-005",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "6b966e890155ebfe829070f97a8bc1ca3999ab6536d90355d8373e5b48ed7e0a"
+    },
+    {
+      "id": "VPP-QA-005",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "7f67f6a4c5fdad1e134d983ca6030dda401d3eeb290e68d6f0ebef768640ef17"
+    },
+    {
+      "id": "VPP-DEL-005",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "364d4391ca8acecbb7b82a1462d573c171f2ee02fb70db99354054ea1d4e61b4"
+    },
+    {
+      "id": "VPP-FULL-005",
+      "suite": "full",
+      "mode": "joint",
+      "family": "field-notes",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "a0a939930f97cc0da488c55adf22c6849b422b2602767621c8025913f685d3ba"
+    },
+    {
+      "id": "VPP-IDEA-006",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "64ff0a9f5b7c5941c229a8b07459347f945bef761f0eeff7e7f060c8dc7d64eb"
+    },
+    {
+      "id": "VPP-BE-006",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "ab744825441bfcf444ec2d9f89c4a72d692a15298d828e8a7376ad28ca9de0cd"
+    },
+    {
+      "id": "VPP-FE-006",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "8a8e1eecb628b11ce43f283a372a39ff64b7a8e660b82b1da62405dbebd0fcb0"
+    },
+    {
+      "id": "VPP-QA-006",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "502172c3ade5f733900569f320dbb5e8c7b88afe0b88cf4914ef2a218d6e2f8f"
+    },
+    {
+      "id": "VPP-DEL-006",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "original",
+      "fingerprint": "5edeffe511bc93f902edaf94115b5ac86016d9f1be36d25f76f7c0fb6a6fafb3"
+    },
+    {
+      "id": "VPP-FULL-006",
+      "suite": "full",
+      "mode": "joint",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "4e00989d801b585c602eae2566ad15aa6940f44ef1fd38861ee391673179878b"
+    },
+    {
+      "id": "VPP-IDEA-007",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "ea21fe5e62fb04139dc68b37c2864a589595026f6a6f6f500b8a271b963df0b2"
+    },
+    {
+      "id": "VPP-BE-007",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "acce899bf551cbbe4d518ab1938151a87d5b4254060ab7c4fab9fc4a8d7d1b3b"
+    },
+    {
+      "id": "VPP-FE-007",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "047ae12d34e1ef8ae6439ed818911fb6fc1cd01e12e6c9c6ebf5490f69e07b7f"
+    },
+    {
+      "id": "VPP-QA-007",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "46c9f85af3cb07891b50f3cb4a84eef96a7262ddd1f619ebd47e7fe64b5f61bb"
+    },
+    {
+      "id": "VPP-DEL-007",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "b0f904f77e70e5c940b4972793db63bfd51a73de1ba798b6de72c732960becb5"
+    },
+    {
+      "id": "VPP-FULL-007",
+      "suite": "full",
+      "mode": "joint",
+      "family": "sprint-pulse",
+      "split": "validation",
+      "level": "tier-2",
+      "track": "original",
+      "fingerprint": "f0d90e68dca303bb0421be2cc915ff7dc3ea8ca05d4b980f8c701948e1ac37f3"
+    },
+    {
+      "id": "VPP-IDEA-008",
+      "suite": "idea",
+      "mode": "isolated",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "767786458ccb98aebe1abd8e1b2ee243990767efaa6776168e790827d5ccfc8d"
+    },
+    {
+      "id": "VPP-BE-008",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "922bc7a6798d6669f1be4b67fa0d397d04d792df2438fb34c744f7e12fe59849"
+    },
+    {
+      "id": "VPP-FE-008",
+      "suite": "frontend",
+      "mode": "isolated",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "ef59227a619fce864942021a99f1fbaaf7a208378e61eb11e8117b22f0f79248"
+    },
+    {
+      "id": "VPP-QA-008",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "aa6e316ded85be5be4cdba62dda382761d48ba02ebd4ba243a81276e4787c8be"
+    },
+    {
+      "id": "VPP-DEL-008",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "9513d5db9cf3bc80a207220f526c6f67c923bf9f8c5b9f7f971b99b857002cc7"
+    },
+    {
+      "id": "VPP-FULL-008",
+      "suite": "full",
+      "mode": "joint",
+      "family": "room-grid",
+      "split": "validation",
+      "level": "tier-1",
+      "track": "original",
+      "fingerprint": "7203447f86a294f3200b339ffd73fb05728ca33854e48520effcafb168a2806b"
+    },
+    {
+      "id": "UPSTREAM-BF-001",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "upstream-adapted",
+      "source": "backendforge",
+      "fingerprint": "944182956db0e52b9288ffabef25540e671dca9113cafd1a4e59afaf713bb890"
+    },
+    {
+      "id": "UPSTREAM-BAX-001",
+      "suite": "backend",
+      "mode": "isolated",
+      "family": "stock-shelf",
+      "split": "dev",
+      "level": "tier-3",
+      "track": "upstream-adapted",
+      "source": "baxbench",
+      "fingerprint": "52e3d6d8d8c069762859e0d94cacf8dcd4290fbc8fa4a2a953caa1301d421bd8"
+    },
+    {
+      "id": "UPSTREAM-SWT-001",
+      "suite": "qa",
+      "mode": "isolated",
+      "family": "ledger-ops",
+      "split": "dev",
+      "level": "tier-2",
+      "track": "upstream-adapted",
+      "source": "swt-bench",
+      "fingerprint": "bd1e7c5ec7a9377fe05f2f4a350289d21a22c91b3c5d47683d8ef5decaa0ab82"
+    },
+    {
+      "id": "UPSTREAM-Z2R-001",
+      "suite": "delivery",
+      "mode": "isolated",
+      "family": "clinic-slot",
+      "split": "dev",
+      "level": "tier-1",
+      "track": "upstream-adapted",
+      "source": "zero2repo",
+      "fingerprint": "9e09f3b48a08f8179d5fae563ca7f1aadcf6ffbd5ead05105d7972f5dcd0eca3"
+    }
+  ]
+}

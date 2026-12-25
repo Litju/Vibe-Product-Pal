@@ -9,7 +9,7 @@ const trace = z
   .max(32)
   .optional()
   .describe(
-    'REQUIRED on actors, capabilities, components and responsibilities. Ids of accepted Brainstorm decisions this element answers to, taken from the accepted brief — for example product-direction, primary-user, problem, core-use-cases, constraints-and-boundaries. Only ids the accepted snapshot actually contains are allowed; a proposal where nothing traces back is rejected.',
+    'REQUIRED on actors, capabilities, components and responsibilities. Ids of accepted Brainstorm decisions this element answers to, taken from the accepted brief — for example req-001, problem or constraints-and-boundaries. When the brief has req- ids, trace each one from every part and entity that fulfils it, so a later change to it finds them. Only ids the accepted snapshot actually contains are allowed; a proposal where nothing traces back is rejected.',
   );
 
 const endpoint = z.object({
@@ -58,7 +58,42 @@ const entityField = z.object({
     .describe('The value used when a create omits this field. Not allowed on reference fields.'),
 });
 
+const enumCondition = z.object({
+  field: identifier.describe('An enum field with a transitions rule or a defaultValue.'),
+  values: z.array(z.string().min(1)).min(1),
+});
+
 const entityInvariant = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('required-when'),
+    id: identifier,
+    message: boundedText,
+    field: identifier.describe('An optional field, for example the reason of a rejection.'),
+    when: enumCondition.describe('It must be filled in while the enum holds one of these.'),
+  }),
+  z.object({
+    kind: z.literal('locked-when'),
+    id: identifier,
+    message: boundedText,
+    when: enumCondition.describe(
+      'While the enum holds one of these, nothing else changes and nobody deletes the row, for example a returned loan.',
+    ),
+  }),
+  z.object({
+    kind: z.literal('limit'),
+    id: identifier,
+    message: boundedText,
+    max: z.number().int().min(1).max(20),
+    scope: z
+      .array(identifier)
+      .min(1)
+      .describe(
+        'Rows are counted for each of these, for example the member. One must be a required reference.',
+      ),
+    ignoreWhen: enumCondition
+      .optional()
+      .describe('Rows that do not count, for example returned loans.'),
+  }),
   z.object({
     kind: z.literal('unique-together'),
     id: identifier,
@@ -109,6 +144,14 @@ const entityInvariant = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const enforcedBy = z
+  .array(z.string().min(1))
+  .max(12)
+  .optional()
+  .describe(
+    'What makes the server keep this: invariants of dataModel as "entity.invariant_id", for example "loan.one_at_a_time", or "access". Leave it out when nothing does; the person is then told that it is not enforced.',
+  );
+
 const dataModelEntity = z.object({
   name: identifier.describe('Singular snake_case entity name, for example booking.'),
   plural: identifier.describe(
@@ -130,8 +173,62 @@ const dataModelEntity = z.object({
     .max(20)
     .optional()
     .describe(
-      'Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row.',
+      'Synthetic example rows keyed by field name. A reference holds the 1-based position of the seeded target row. The rows must keep every rule of this data model, for example no more open rows than a limit allows and every field a state requires; otherwise the proposal is refused.',
     ),
+  traceIds: trace,
+});
+
+const roleList = z.array(identifier).min(1).max(8);
+
+const dataModelAccess = z.object({
+  roles: z
+    .array(z.object({ name: identifier, label: z.string().min(1).max(60) }))
+    .min(2)
+    .max(8)
+    .describe(
+      'admin and member are required. Add a role only when the brief names one, for example finance.',
+    ),
+  entities: z
+    .array(
+      z.object({
+        entity: identifier.describe('The name of an entity in this model.'),
+        allow: z
+          .partialRecord(z.enum(['list', 'read', 'create', 'update', 'delete']), roleList)
+          .describe(
+            'For each operation the entity has, the roles that may use it. admin is in every list.',
+          ),
+        ownRows: z
+          .object({
+            roles: roleList,
+            operations: z
+              .array(z.enum(['read', 'update', 'delete']))
+              .min(1)
+              .max(3),
+          })
+          .optional()
+          .describe(
+            'These roles may use the operations only on rows they created. read covers lists. Never admin.',
+          ),
+        guards: z
+          .array(
+            z.object({
+              id: identifier,
+              field: identifier.describe('An enum field.'),
+              values: z.array(z.string().min(1).max(64)).min(1).max(32),
+              roles: roleList,
+              message: boundedText.describe('The sentence shown when the rule refuses someone.'),
+            }),
+          )
+          .max(8)
+          .optional()
+          .describe(
+            'Only these roles may set the field to one of these values, and change or delete a row that has one. Use it for approvals. Include admin.',
+          ),
+      }),
+    )
+    .min(1)
+    .max(16)
+    .describe('Exactly one rule for each entity. What no rule allows is refused.'),
   traceIds: trace,
 });
 
@@ -235,6 +332,7 @@ export default defineTool({
           condition: boundedText,
           effect: boundedText,
           appliesTo: z.array(endpoint).max(24).optional(),
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -271,13 +369,17 @@ export default defineTool({
         }),
       )
       .max(16)
-      .optional(),
+      .optional()
+      .describe(
+        'How something moves between states. It counts as built only when an entity has a "transitions" invariant with the same state names, start and changes; otherwise it is reported as not enforced.',
+      ),
     constraints: z
       .array(
         z.object({
           name,
           description: boundedText,
           appliesTo: z.array(endpoint).max(24).optional(),
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -291,6 +393,7 @@ export default defineTool({
           affectedComponents: z.array(name).max(24).optional(),
           mitigations: z.array(boundedText).max(16).optional(),
           detection: boundedText,
+          enforcedBy,
           traceIds: trace,
         }),
       )
@@ -302,7 +405,12 @@ export default defineTool({
           .array(dataModelEntity)
           .max(16)
           .describe(
-            'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
+            'Supply whenever the product stores data: one entity per stored thing, with its fields, the operations the product needs and the business rules as invariants (no-overlap for bookings that may not collide, ordered for start before end, transitions for status workflows, unique-together for compound keys, required-when for a field a status needs, locked-when for closed records, limit for at most N per something). Omit only when the product stores nothing. Example entity: {"name":"room","plural":"rooms","label":"Room","description":"A bookable room","fields":[{"name":"name","label":"Name","type":"text","required":true,"unique":true,"maxLength":80}],"operations":["list","read","create","update","delete"],"invariants":[],"traceIds":["core-use-cases"]}',
+          ),
+        access: dataModelAccess
+          .optional()
+          .describe(
+            'Supply only when the brief asks for sign-in, roles or private data. It generates accounts, sessions, one organization for each customer, invitation links and these rules. It never includes email verification, password recovery, sign-in through another service, a second factor or several organizations for one account.',
           ),
       })
       .optional()

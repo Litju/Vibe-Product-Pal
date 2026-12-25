@@ -322,7 +322,7 @@ describe('contrast correction', () => {
     expect(reasons.join(' ')).not.toContain('leaves out');
   });
 
-  it('tests navigation at the address the client really links to', () => {
+  it('tests navigation at the address the plan names, which the client links to', () => {
     const scene = design();
     const untidy = {
       ...scene,
@@ -342,15 +342,30 @@ describe('contrast correction', () => {
         target: screen.id,
       })),
     };
-    const ui = generateTestFiles(wanted, generateClientFiles(wanted, untidy)).find(
+    const client = generateClientFiles(wanted, untidy);
+    const ui = generateTestFiles(wanted, client).find(
       ({ path }) => path === 'tests/ui.test.tsx',
     )!.content;
     const targets = [...ui.matchAll(/followLinksTo\(("[^"]*")\)/gu)].map((match) =>
       JSON.parse(match[1]!),
     );
-    expect(targets).toContain('/');
+    expect(targets).toContain('/home');
     expect(targets).toContain('/rooms');
-    expect(targets).not.toContain('/home');
+    // The start page also shows this screen, but that does not prove a link to its address.
+    expect(targets).not.toContain('/');
+    expect(client.some(({ content }) => content.includes('to={"/home"}'))).toBe(true);
+
+    // With no button leading there, the header links to it.
+    const unlinked = {
+      ...untidy,
+      nodes: untidy.nodes.map((node) =>
+        node.action?.type === 'navigate' && node.action.targetScreenId === untidy.screens[0]!.id
+          ? { ...node, action: undefined }
+          : node,
+      ),
+    } as unknown as DesignSceneArtifactV1;
+    const app = generateClientFiles(wanted, unlinked).find(({ path }) => path === 'src/App.tsx')!;
+    expect(app.content).toContain('{ to: "/home"');
   });
 
   it('links a screen no button leads to from the header, and only such a screen', () => {

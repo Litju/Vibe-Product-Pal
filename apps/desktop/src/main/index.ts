@@ -1,11 +1,13 @@
 import { app, session } from 'electron';
 import { join } from 'node:path';
+import { AppBrowserWindows } from './app-browser-window';
 import { createMainWindow } from './create-main-window';
 import {
   desktopServerEnvironment,
   startPackagedNextRuntime,
   type NextRuntimeHandle,
 } from './next-runtime-host';
+import { askServerToClose, endEverything } from './quit';
 import { startPackagedEveRuntime, type EveRuntimeHandle } from './eve-runtime-host';
 import { mintHostLaunchToken, registerHostCapabilityHandlers } from './host-capabilities';
 import { registerIpcHandlers } from './ipc-registry';
@@ -29,8 +31,9 @@ import {
  * revision and every proposal resolves there.
  *
  * This process owns only what a browser genuinely cannot do: the window, the
- * file system, native dialogs, notifications, and the two local server
- * processes -- the application server and the packaged Product Pal runtime.
+ * file system, native dialogs, notifications, the hidden windows a running app is
+ * looked at in, and the two local server processes -- the application server and the
+ * packaged Product Pal runtime.
  * It holds no project state, runs no application command, and answers no
  * question about the product.
  */
@@ -59,6 +62,7 @@ export const embeddedEveRuntimePort = (environment: NodeJS.ProcessEnv = process.
 };
 
 let mainWindow: ReturnType<typeof createMainWindow> | null = null;
+let appBrowser: AppBrowserWindows | null = null;
 let nextRuntime: NextRuntimeHandle | null = null;
 let eveRuntime: EveRuntimeHandle | null = null;
 // Minted once per launch. The application server, and the Product Pal runtime
@@ -166,6 +170,11 @@ const boot = async (): Promise<void> => {
       app.quit();
       return;
     }
+    if (nextRuntime.channel !== undefined)
+      appBrowser = new AppBrowserWindows(nextRuntime.channel, [
+        nextRuntime.origin,
+        `http://127.0.0.1:${String(embeddedEveRuntimePort())}`,
+      ]);
     await startProductPalRuntime(nextRuntime.origin);
   }
   // Each launch serves the application from a fresh ephemeral port, so a cached
@@ -185,6 +194,8 @@ const boot = async (): Promise<void> => {
     activeOrigin,
     hostLaunchToken,
   );
+  // A hidden window still open would keep the app running after its own window closed.
+  mainWindow.once('closed', () => appBrowser?.closeAll());
   registerHostCapabilityHandlers(() => mainWindow);
   registerIpcHandlers({
     activeOrigin,
@@ -195,9 +206,17 @@ const boot = async (): Promise<void> => {
 };
 
 void app.whenReady().then(boot);
-app.on('will-quit', () => {
-  if (eveRuntime !== null) void eveRuntime.shutdown();
-  if (nextRuntime !== null) void nextRuntime.shutdown();
+let quitting = false;
+app.on('will-quit', (event) => {
+  if (eveRuntime === null && nextRuntime === null) return;
+  event.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  appBrowser?.closeAll();
+  void endEverything(
+    nextRuntime === null ? null : askServerToClose(nextRuntime.origin, hostLaunchToken),
+    [eveRuntime, nextRuntime].flatMap((runtime) => (runtime === null ? [] : [runtime.shutdown])),
+  ).finally(() => app.exit(0));
 });
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

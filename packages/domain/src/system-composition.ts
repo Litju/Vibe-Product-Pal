@@ -17,7 +17,9 @@ import {
   type SystemStateModel,
   SYSTEM_COMPONENT_KINDS,
 } from './system';
-import { parseSystemDataModel, type SystemDataModel, type SystemEntity } from './system-data-model';
+import type { SystemAccess } from './system-access';
+import { parseNewSystemDataModel } from './seed-rules';
+import { enforcementTargets, type SystemDataModel, type SystemEntity } from './system-data-model';
 
 /**
  * A proposed architecture, as authored by Product Pal.
@@ -50,8 +52,13 @@ export interface SystemArchitectureDraft {
 export type DraftDataEntity = Omit<SystemEntity, 'brainstormRefs'> & {
   readonly traceIds?: readonly string[];
 };
+export type DraftAccess = Omit<SystemAccess, 'brainstormRefs'> & {
+  readonly traceIds?: readonly string[];
+};
 export interface DraftDataModel {
   readonly entities: readonly DraftDataEntity[];
+  /** Sign-in, roles and separate organizations. */
+  readonly access?: DraftAccess;
 }
 
 interface DraftBase {
@@ -98,7 +105,11 @@ export interface DraftFlow extends DraftBase {
   readonly flowType: string;
   readonly steps: readonly DraftFlowStep[];
 }
-export interface DraftRule extends DraftBase {
+/** `enforcedBy` names what makes the server keep it: `entity.rule_id` from the data model, or `access`. */
+interface DraftEnforceable extends DraftBase {
+  readonly enforcedBy?: readonly string[];
+}
+export interface DraftRule extends DraftEnforceable {
   readonly condition: string;
   readonly effect: string;
   readonly appliesTo?: readonly DraftEndpoint[];
@@ -119,11 +130,11 @@ export interface DraftStateModel extends DraftBase {
   readonly initialState: string;
   readonly transitions?: readonly DraftTransition[];
 }
-export interface DraftConstraint extends DraftBase {
+export interface DraftConstraint extends DraftEnforceable {
   readonly description: string;
   readonly appliesTo?: readonly DraftEndpoint[];
 }
-export interface DraftFailureMode extends DraftBase {
+export interface DraftFailureMode extends DraftEnforceable {
   readonly description: string;
   readonly affectedComponents?: readonly string[];
   readonly mitigations?: readonly string[];
@@ -422,6 +433,7 @@ export const composeSystemArchitecture = (
       effect: entry.effect,
       appliesTo,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     } satisfies SystemRule);
   }
 
@@ -504,6 +516,7 @@ export const composeSystemArchitecture = (
       description: entry.description,
       appliesTo,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     });
   }
 
@@ -528,6 +541,7 @@ export const composeSystemArchitecture = (
       mitigations: (entry.mitigations ?? []).filter(text),
       detection: entry.detection,
       brainstormRefs: trace.value,
+      ...enforcement(entry),
     });
   }
 
@@ -549,10 +563,29 @@ export const composeSystemArchitecture = (
 
   // Replaces the previous model rather than merging with it: a data model is part of the
   // architecture it was composed for, so an omitted one must not survive a recomposition.
-  const { dataModel: _previousModel, ...carried } = payload;
+  // Parts waiting for a second look are answered by the new architecture too.
+  const { dataModel: _previousModel, staleParts: _staleParts, ...carried } = payload;
   void _previousModel;
+  void _staleParts;
   const model = composeDataModel(draft.dataModel, acceptedIds);
   if (!model.ok) return model;
+  const targets = enforcementTargets(model.value ?? { entities: [] });
+  const claims = [
+    ...(draft.rules ?? []),
+    ...(draft.constraints ?? []),
+    ...(draft.failureModes ?? []),
+  ];
+  for (const { name, enforcedBy } of claims) {
+    if (enforcedBy === undefined) continue;
+    const missing = Array.isArray(enforcedBy)
+      ? enforcedBy.filter((target) => !targets.includes(target))
+      : ['(not a list)'];
+    if (missing.length > 0)
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        `"${name}" says it is enforced by ${missing.join(', ')}, which this data model does not have. Add that invariant, or leave enforcedBy out so that the rule is reported as not enforced. There is: ${targets.join(', ') || 'nothing yet'}.`,
+      );
+  }
 
   return parseSystemPayload(
     {
@@ -572,6 +605,9 @@ export const composeSystemArchitecture = (
     projectId,
   );
 };
+
+const enforcement = ({ enforcedBy }: DraftEnforceable): Pick<DraftEnforceable, 'enforcedBy'> =>
+  enforcedBy === undefined || enforcedBy.length === 0 ? {} : { enforcedBy };
 
 const composeDataModel = (
   draft: DraftDataModel | undefined,
@@ -603,7 +639,25 @@ const composeDataModel = (
       );
     entities.push({ ...rest, brainstormRefs: [...(traceIds ?? [])] } as SystemEntity);
   }
-  const parsed = parseSystemDataModel({ entities });
+  let access: SystemAccess | undefined;
+  if (draft.access !== undefined) {
+    if (draft.access === null || typeof draft.access !== 'object')
+      return fail('INVALID_SYSTEM_OPERATION', 'dataModel.access must be an object.');
+    const { traceIds, ...rest } = draft.access;
+    if (traceIds !== undefined && !Array.isArray(traceIds))
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        'dataModel.access.traceIds must be a list of decision ids.',
+      );
+    const unknown = (traceIds ?? []).filter((id) => !acceptedIds.has(id));
+    if (unknown.length > 0)
+      return fail(
+        'INVALID_SYSTEM_OPERATION',
+        `The access rules trace decisions that the accepted Brainstorm Snapshot does not contain: ${unknown.join(', ')}.`,
+      );
+    access = { ...rest, brainstormRefs: [...(traceIds ?? [])] };
+  }
+  const parsed = parseNewSystemDataModel({ entities, ...(access === undefined ? {} : { access }) });
   if (!parsed.ok)
     return fail('INVALID_SYSTEM_OPERATION', `dataModel ${parsed.path}: ${parsed.message}`);
   return { ok: true, value: parsed.value };

@@ -1,15 +1,17 @@
 import type { SystemDataModel } from '../system-data-model';
+import { swap } from './access-server';
+import { accessHelpers, ownReadRoles } from './access-tests';
+import { CAREFUL_HELPERS, needsCare, sampleHints } from './sample-rows';
 
 /**
  * tests/helpers.ts for a generated repository. Fixture building and HTTP calls
  * through `createApp(db).request(...)`, with a fresh database directory per test.
  * The generated source avoids template literals so this file stays plain text.
  */
-const HELPERS = `import { rmSync } from 'node:fs';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+const HELPERS = `import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect } from 'vitest';
+import { afterAll, expect } from 'vitest';
 import { createApp } from '../server/app.ts';
 import { openDatabase } from '../server/db.ts';
 import { runMigrations } from '../server/migrate.ts';
@@ -65,6 +67,9 @@ const open = async (ctx: TestContext): Promise<void> => {
 // Migrations run once per test file, into a template database that is copied for each test.
 // Every test still gets its own fresh, migrated database directory.
 let template: string | null = null;
+afterAll(async () => {
+  if (template !== null) await rm(template, { recursive: true, force: true });
+});
 
 const templateData = async (): Promise<string> => {
   if (template === null) {
@@ -74,9 +79,6 @@ const templateData = async (): Promise<string> => {
     await runMigrations(handle);
     await handle.close();
     template = dir;
-    process.on('exit', () => {
-      rmSync(dir, { recursive: true, force: true });
-    });
   }
   return join(template, 'data');
 };
@@ -223,15 +225,78 @@ export const expectRowMatches = (
 };
 `;
 
+/** Replaces the plain sample rows by the ones that keep every rule. */
+const careful = (source: string, access: boolean): string => {
+  const from = source.indexOf('export const sampleValue = (');
+  const to = source.indexOf('export const expectRowMatches = (');
+  if (from < 0 || to < from) throw new Error('tests/helpers.ts has another shape.');
+  const steps: (readonly [string, string])[] = [
+    [
+      "import { runMigrations } from '../server/migrate.ts';\n",
+      "import { runMigrations } from '../server/migrate.ts';\nimport { schema } from '../server/schema.ts';\n",
+    ],
+    [
+      '  defaultValue?: string | number | boolean;\n',
+      '  defaultValue?: string | number | boolean;\n  /** The numbers that keep the rules about order. */\n  low?: number;\n  high?: number;\n  /** Values that bring other rules with them. */\n  avoid?: string[];\n',
+    ],
+  ];
+  // With accounts the context has a database, and each row an owner.
+  if (access)
+    steps.push(
+      [
+        '  return rows.sort((left, right) => left.id - right.id);\n',
+        [
+          '  // Only those of the organization that asks, as in the app.',
+          "  const { session } = (await call(ctx, 'GET', '/api/auth/session')).body;",
+          '  return rows',
+          '    .filter((row) => row.organization_id === session.organization.id)',
+          '    .map(({ organization_id: _organization, ...row }) => row)',
+          '    .sort((left, right) => left.id - right.id);',
+          '',
+        ].join('\n'),
+      ],
+      [
+        '  let row: Row;\n',
+        [
+          "  const { session } = (await call(ctx, 'GET', '/api/auth/session')).body;",
+          '  Object.assign(values, { organization_id: session.organization.id, created_by: session.user.id });',
+          '  let row: Row;',
+          '',
+        ].join('\n'),
+      ],
+    );
+  else
+    steps.push(
+      ['  app: any;\n', '  app: any;\n  db: any;\n'],
+      [
+        '  ctx.app = createApp(handle.db);\n',
+        '  ctx.db = handle.db;\n  ctx.app = createApp(handle.db);\n',
+      ],
+      ['app: undefined, close', 'app: undefined, db: undefined, close'],
+    );
+  return steps.reduce(
+    (text, [old, next]) => swap(text, old, next),
+    source.slice(0, from) + CAREFUL_HELPERS + '\n' + source.slice(to),
+  );
+};
+
 export const helpersSource = (model: SystemDataModel): string => {
+  const care = needsCare(model);
   const slim = model.entities.map((entity) => ({
     name: entity.name,
     plural: entity.plural,
     label: entity.label,
-    fields: entity.fields.map((field) => ({ ...field })),
+    fields: entity.fields.map((field) =>
+      care ? { ...field, ...sampleHints(entity, field, model.access) } : { ...field },
+    ),
     operations: [...entity.operations],
     invariants: entity.invariants.map((invariant) => ({ ...invariant })),
+    ...(model.access === undefined
+      ? {}
+      : { ownReadRoles: ownReadRoles(model.access, entity.name) }),
   }));
   const json = JSON.stringify(slim, null, 2);
-  return HELPERS.replace('__ENTITIES__', () => json) + '\n';
+  const plain = HELPERS.replace('__ENTITIES__', () => json) + '\n';
+  const source = care ? careful(plain, model.access !== undefined) : plain;
+  return model.access === undefined ? source : accessHelpers(source, model.access, care);
 };

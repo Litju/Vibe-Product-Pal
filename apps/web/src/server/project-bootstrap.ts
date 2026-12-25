@@ -1,5 +1,10 @@
 import type { CanonicalProjectRecord } from '@vibeproductpal/application';
-import { type Arena, type JsonValue, type ProductProject } from '@vibeproductpal/domain';
+import {
+  BRIEF_LINE_IDS,
+  type Arena,
+  type JsonValue,
+  type ProductProject,
+} from '@vibeproductpal/domain';
 
 /**
  * The empty decision ledger every new project starts from.
@@ -10,16 +15,7 @@ import { type Arena, type JsonValue, type ProductProject } from '@vibeproductpal
  * whose value is blank, so an untouched project shows an empty brief and a
  * "Forming" confidence until the conversation actually fills it in.
  */
-export const BRAINSTORM_CATEGORY_IDS = [
-  'product-direction',
-  'primary-user',
-  'problem',
-  'value-proposition',
-  'core-use-cases',
-  'constraints-and-boundaries',
-  'success-signals',
-  'open-decisions',
-] as const;
+export const BRAINSTORM_CATEGORY_IDS = BRIEF_LINE_IDS;
 
 export const brainstormPayload = () => ({
   decisions: BRAINSTORM_CATEGORY_IDS.map((id, index) => ({

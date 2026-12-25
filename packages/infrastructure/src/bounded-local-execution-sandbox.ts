@@ -1,3 +1,4 @@
+import { globRegExp } from './glob';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, type Dirent } from 'node:fs';
@@ -18,6 +19,7 @@ import {
   type CleanroomQualificationResult,
   type ExecutionSandboxPort,
   type PrototypeSandboxIdentity,
+  type RunningApp,
   type SandboxDiagnostics,
   type SandboxHandle,
   type SandboxInspectionRequest,
@@ -26,6 +28,7 @@ import {
   type SandboxTaskResult,
   type SandboxWorkingTreeDiff,
   normalizeSandboxPath,
+  workspaceFingerprintFor,
 } from '@vibeproductpal/application';
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -45,6 +48,9 @@ interface LocalPreview {
   logs: string;
   /** Null while the server runs; the exit code once it has stopped on its own. */
   exitCode: number | null;
+  readonly runId: string;
+  readonly startedAt: string;
+  readonly sourceFingerprint: string;
 }
 
 /**
@@ -80,7 +86,13 @@ interface LocalState {
   readonly base: Map<string, string>;
   readonly files: Map<string, string>;
   preview: LocalPreview | null;
+  /** Raised by every stop, so a start that was asked for before one does not go on after it. */
+  stops: number;
+  /** What the start under way runs now. */
+  step: ChildProcess | null;
 }
+
+const STOPPED = 'The app was stopped while it was starting.';
 
 const redact = (value: string): string =>
   value
@@ -167,12 +179,6 @@ const reservePort = (): Promise<number> =>
     });
   });
 
-const globRegExp = (pattern: string): RegExp => {
-  const normalized = pattern.replace(/^\.\//u, '');
-  const escaped = normalized.replace(/[.+^${}()|[\]\\]/gu, '\\$&').replaceAll('*', '.*');
-  return new RegExp(`^${escaped}$`, 'u');
-};
-
 const safeInside = (root: string, path: string): string => {
   const normalized = normalizeSandboxPath(path);
   const candidate = resolve(root, ...normalized.split('/'));
@@ -187,6 +193,7 @@ const runProcess = (
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  started: (child: ChildProcess) => void = () => undefined,
 ): Promise<ProcessResult> =>
   new Promise((resolveProcess, reject) => {
     const child = spawn(command, [...args], {
@@ -196,6 +203,7 @@ const runProcess = (
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    started(child);
     let output = '';
     let timedOut = false;
     const append = (chunk: Buffer): void => {
@@ -287,6 +295,9 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       );
       if (unique.size !== input.files.length)
         throw new Error('Sandbox source contains duplicate paths.');
+      // An app whose folder is replaced under it would run on, from source nobody has any more.
+      if (state.preview !== null) killProcessTree(state.preview.child);
+      state.preview = null;
       await rm(state.sessionRoot, { recursive: true, force: true });
       await mkdir(state.runtimeRoot, { recursive: true });
       await mkdir(state.stagingRoot, { recursive: true });
@@ -357,6 +368,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
               'install',
               input.task.task === 'lock_dependencies' ? '--lockfile-only' : '--frozen-lockfile',
               '--ignore-scripts',
+              '--ignore-pnpmfile',
               ...(projectLockfile ? [] : [`--lockfile-dir=${lockDirectory}`]),
             ]
           : ['run', script!],
@@ -384,10 +396,13 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
     readonly workspaceFingerprint: string;
     readonly action: 'start' | 'restart' | 'stop';
   }): Promise<{ readonly status: string; readonly url?: string }> {
+    const { stops } = this.state(input.sandbox);
     return this.serialized(input.sandbox.id, async () => {
       const state = this.state(input.sandbox);
+      const stopped = () => state.stops !== stops;
+      if (input.action !== 'stop' && stopped()) throw new Error(STOPPED);
       this.assertSynchronized(input.sandbox, input.canonicalRevision, input.workspaceFingerprint);
-      if (state.preview !== null && (input.action === 'stop' || input.action === 'restart')) {
+      if (state.preview !== null) {
         killProcessTree(state.preview.child);
         state.preview = null;
       }
@@ -395,6 +410,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       const plan = previewPlanFor(this.currentFiles(state));
       if (plan.buildScript !== null) {
         const built = await this.runPackageScript(state, plan.buildScript);
+        if (stopped()) throw new Error(STOPPED);
         if (built.exitCode !== 0 || built.timedOut)
           throw new Error(`Preview build failed: ${built.output}`);
       }
@@ -419,6 +435,7 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
           ? fullstackServeEnvironment({ port, host: '127.0.0.1', dataDirectory })
           : {}),
       };
+      if (stopped()) throw new Error(STOPPED);
       const child = spawn(invocation.command, [...invocation.args], {
         cwd: state.stagingRoot,
         windowsHide: true,
@@ -426,7 +443,16 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
         env: environment,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const preview: LocalPreview = { child, port, plan, logs: '', exitCode: null };
+      const preview: LocalPreview = {
+        child,
+        port,
+        plan,
+        logs: '',
+        exitCode: null,
+        runId: randomUUID(),
+        startedAt: new Date().toISOString(),
+        sourceFingerprint: workspaceFingerprintFor(this.currentFiles(state)),
+      };
       const append = (chunk: Buffer): void => {
         preview.logs = redact((preview.logs + chunk.toString('utf8')).slice(-MAX_OUTPUT_BYTES));
       };
@@ -440,11 +466,12 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       const ready = await waitForHttpReady(`http://127.0.0.1:${port}${plan.healthPath}`, {
         requireStatus200: plan.requireStatus200,
         timeoutMs: 60_000,
-        stillAlive: () => preview.exitCode === null,
+        stillAlive: () => preview.exitCode === null && !stopped(),
       });
       if (!ready) {
         killProcessTree(child);
         if (state.preview === preview) state.preview = null;
+        if (stopped()) throw new Error(STOPPED);
         throw new Error(`Preview did not answer ${plan.healthPath}. ${preview.logs}`);
       }
       return {
@@ -454,6 +481,55 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
         ready: true,
       };
     });
+  }
+
+  public async runningApps(projectId: string): Promise<readonly RunningApp[]> {
+    return [...this.prototypes.values()].flatMap(({ handle, preview, files }) =>
+      handle.projectId !== projectId || preview === null || preview.exitCode !== null
+        ? []
+        : [
+            {
+              runId: preview.runId,
+              sandboxId: handle.id,
+              sessionId: handle.sessionId,
+              url: `http://127.0.0.1:${preview.port}`,
+              // A development server shows the files as they are now.
+              sourceFingerprint:
+                preview.plan.kind === 'script'
+                  ? workspaceFingerprintFor(
+                      [...files].map(([path, content]) => ({ path, content })),
+                    )
+                  : preview.sourceFingerprint,
+              startedAt: preview.startedAt,
+            },
+          ],
+    );
+  }
+
+  public async appCrashed(projectId: string): Promise<boolean> {
+    return [...this.prototypes.values()].some(
+      ({ handle, preview }) =>
+        handle.projectId === projectId && preview !== null && preview.exitCode !== null,
+    );
+  }
+
+  /** Ends a start under way too. It does not wait for a check. */
+  public async stopApps(projectId: string): Promise<number> {
+    let stopped = 0;
+    for (const state of this.prototypes.values()) {
+      if (state.handle.projectId !== projectId) continue;
+      state.stops += 1;
+      if (state.step !== null) killProcessTree(state.step);
+      if (state.preview === null) continue;
+      if (state.preview.exitCode === null) stopped += 1;
+      killProcessTree(state.preview.child);
+      state.preview = null;
+    }
+    return stopped;
+  }
+
+  public async close(): Promise<void> {
+    for (const { handle } of [...this.byHandle.values()]) await this.destroy(handle);
   }
 
   public async readDiagnostics(input: {
@@ -493,7 +569,12 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       state.stagingRoot,
       sandboxEnvironment(state.runtimeRoot, false),
       DEFAULT_TIMEOUT_MS,
-    );
+      (child) => {
+        state.step = child;
+      },
+    ).finally(() => {
+      state.step = null;
+    });
   }
 
   public async inspectWorkingTree(input: {
@@ -678,6 +759,8 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
   public async destroy(handle: SandboxHandle): Promise<void> {
     const state = this.byHandle.get(handle.id);
     if (state === undefined) return;
+    state.stops += 1;
+    if (state.step !== null) killProcessTree(state.step);
     if (state.preview !== null) killProcessTree(state.preview.child);
     state.preview = null;
     this.byHandle.delete(handle.id);
@@ -708,6 +791,8 @@ export class BoundedLocalExecutionSandboxPort implements ExecutionSandboxPort {
       base: new Map(),
       files: new Map(),
       preview: null,
+      stops: 0,
+      step: null,
     };
     this.byHandle.set(handle.id, state);
     return state;

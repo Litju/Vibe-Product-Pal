@@ -1,6 +1,10 @@
 import {
   ARENAS,
   applyDesignSceneMutation,
+  applyDiscoveryChanges,
+  briefLineIds,
+  discoveryAuthorityOf,
+  readPlanDiscovery,
   applySystemOperation,
   createDesignSceneArtifact,
   buildFullstackSource,
@@ -40,6 +44,15 @@ import {
   parseSystemGraphArtifact,
   type SystemGraphArtifactV1,
 } from '@vibeproductpal/contracts';
+import {
+  DISCOVERY_STANDING,
+  planDiscoveryChanges,
+  readinessForAgent,
+  type DiscoveryRequest,
+  planTexts,
+} from './discovery-requests';
+import { personWordsFrom, replaces, saysNowOrAgrees, wordsBehind } from './person-words';
+import { questionFor } from './said';
 import { ExportService, type ExportPackage, type ExportSnapshotInput } from './export-service';
 import {
   CanonicalProjectService,
@@ -145,6 +158,26 @@ export interface UpdateBrainstormCommand extends SemanticCommandContext {
 export interface UpdateBrainstormFieldsCommand extends SemanticCommandContext {
   readonly arena: 'Brainstorm';
   readonly changes: Partial<Record<BrainstormField, string | readonly string[]>>;
+  /** Lines Product Pal worked out itself. They stay proposals until the person agrees. */
+  readonly suggested?: readonly BrainstormField[];
+}
+
+/** Adds, revises, removes, confirms or settles discovery items as one change. */
+export interface RecordDiscoveryCommand extends SemanticCommandContext {
+  readonly arena: 'Brainstorm';
+  readonly actor: 'person' | 'product-pal';
+  readonly request: DiscoveryRequest;
+}
+
+export interface RecordedDiscovery {
+  readonly items: readonly {
+    readonly id: string;
+    readonly action: string;
+    readonly text: string;
+    readonly standing: string;
+  }[];
+  readonly notes: readonly string[];
+  readonly readiness: ReturnType<typeof readinessForAgent>;
 }
 
 export interface SystemPatchChanges {
@@ -155,6 +188,11 @@ export interface SystemPatchChanges {
   readonly notes?: string;
   readonly x?: number;
   readonly y?: number;
+}
+
+export interface AcknowledgeSystemPartsCommand extends SemanticCommandContext {
+  readonly arena: 'System';
+  readonly partIds: readonly string[];
 }
 
 export interface CreateSystemElementCommand extends SemanticCommandContext {
@@ -534,6 +572,15 @@ const lineageEntry = (
     : { instructionReference: command.authority.sourceUserInstructionId }),
 });
 
+/** What a brief line said before this change, so a revision never loses the earlier words. */
+const previousValue = (
+  line: Readonly<Record<string, unknown>>,
+  value: unknown,
+): { readonly previousValue?: string } =>
+  typeof line.value === 'string' && line.value.trim() !== '' && line.value !== value
+    ? { previousValue: line.value }
+    : {};
+
 const stylePatch = (style: DesignStyleInput | undefined): Record<string, JsonValue> => {
   if (style === undefined) return {};
   const allowed = [
@@ -645,6 +692,21 @@ const manifestFields = (content: string) => {
   };
 };
 
+/** The plan says who stands behind each item. What they typed stays in the project. */
+const withoutConversation = (value: JsonValue): JsonValue =>
+  Array.isArray(value)
+    ? value.map(withoutConversation)
+    : isRecord(value)
+      ? (Object.fromEntries(
+          Object.entries(value)
+            .filter(
+              ([key]) =>
+                !('authority' in value) || (key !== 'quote' && key !== 'instructionReference'),
+            )
+            .map(([key, entry]) => [key, withoutConversation(entry as JsonValue)]),
+        ) as JsonValue)
+      : value;
+
 const acceptedExportPayload = (
   projectId: string,
   arena: ExportSnapshotInput['arena'],
@@ -690,6 +752,7 @@ const acceptedExportPayload = (
       unresolvedItems: strings(source.unresolvedItems),
       contradictions: strings(source.contradictions),
       notes: [],
+      ...(source.discovery === undefined ? {} : { discovery: source.discovery }),
     } as unknown as JsonValue;
   }
   if (arena !== 'system') return payload;
@@ -819,7 +882,10 @@ export class SemanticApplicationService {
             status,
             lineage: [
               ...(Array.isArray(candidate.lineage) ? candidate.lineage : []),
-              lineageEntry(command, revision, this.options.now()),
+              {
+                ...(lineageEntry(command, revision, this.options.now()) as object),
+                ...previousValue(candidate, value),
+              },
             ],
           } as unknown as JsonValue;
         return { ...candidate, value, status: status.toLowerCase() } as unknown as JsonValue;
@@ -844,7 +910,7 @@ export class SemanticApplicationService {
 
   public async updateBrainstormFields(
     command: UpdateBrainstormFieldsCommand,
-  ): Promise<SemanticMutationResult> {
+  ): Promise<SemanticMutationResult<{ readonly notes: readonly string[] }>> {
     const entries = Object.entries(command.changes).flatMap(([field, raw]) => {
       const value = Array.isArray(raw) ? raw.join('\n') : raw;
       return typeof value === 'string' && value.trim().length > 0 ? [[field, value] as const] : [];
@@ -869,6 +935,47 @@ export class SemanticApplicationService {
           'TARGET_NOT_FOUND',
           `The Brainstorm brief has no field named ${unknown.join(', ')}.`,
         );
+      const person = {
+        ...personWordsFrom(record.productPal, command.authority.sourceUserInstructionId),
+        beside: [...updates.values(), ...planTexts(current)],
+      };
+      const suggested = new Set<string>(command.suggested ?? []);
+      const overwritten = decisions.flatMap((candidate) => {
+        if (!isRecord(candidate) || typeof candidate.id !== 'string') return [];
+        const next = updates.get(candidate.id) ?? updates.get(String(candidate.category));
+        const before = String(candidate.value);
+        if (
+          next === undefined ||
+          next === before ||
+          String(candidate.status).toLowerCase() !== 'confirmed'
+        )
+          return [];
+        return suggested.has(candidate.id) || !replaces(person, before, next)
+          ? [{ id: candidate.id, before, next }]
+          : [];
+      });
+      if (overwritten.length > 0)
+        return candidateFailure(
+          'AUTHORITY_REJECTED',
+          `The person already confirmed ${overwritten.map(({ id }) => id).join(', ')}. Keep the words, or ask for one line at a time, as your only question: ${questionFor('change', [overwritten[0]!.before, overwritten[0]!.next])} After a yes, send that line alone. The person can also edit it in the plan.`,
+        );
+      /**
+       * A line is the person's when they agreed to it, or wrote all of what it says. Sending an
+       * unconfirmed proposal again does not confirm it.
+       */
+      const standsBehind = (
+        candidate: Readonly<Record<string, unknown>>,
+        field: string,
+        value: string,
+      ): boolean => {
+        if (candidate.status === 'Proposed' && candidate.value === value)
+          return wordsBehind(person, value, undefined) !== null;
+        if (suggested.has(field)) return false;
+        return (
+          saysNowOrAgrees(person, value) || replaces(person, String(candidate.value ?? ''), value)
+        );
+      };
+      const proposed: string[] = [];
       const revision = command.expectedWorkingRevision + 1;
       const nextDecisions = decisions.map((candidate) => {
         if (!isRecord(candidate)) return candidate;
@@ -877,17 +984,27 @@ export class SemanticApplicationService {
         );
         if (field === undefined) return candidate;
         const value = updates.get(field)!;
+        const confirmed = standsBehind(candidate, field, value);
+        if (!confirmed) proposed.push(field);
         if ('label' in candidate || 'lineage' in candidate)
           return {
             ...candidate,
             value,
-            status: 'Confirmed',
+            status: confirmed ? 'Confirmed' : 'Proposed',
             lineage: [
               ...(Array.isArray(candidate.lineage) ? candidate.lineage : []),
-              lineageEntry(command, revision, this.options.now()),
+              {
+                ...(lineageEntry(command, revision, this.options.now()) as object),
+                authority: confirmed ? 'user' : 'product-pal',
+                ...previousValue(candidate, value),
+              },
             ],
           } as unknown as JsonValue;
-        return { ...candidate, value, status: 'confirmed' } as unknown as JsonValue;
+        return {
+          ...candidate,
+          value,
+          status: confirmed ? 'confirmed' : 'exploring',
+        } as unknown as JsonValue;
       });
       const edited = editArenaWorking(
         record.project,
@@ -906,6 +1023,122 @@ export class SemanticApplicationService {
           id: field,
           summary: `Brainstorm decision ${field} updated.`,
         })),
+        ...(proposed.length === 0
+          ? {}
+          : {
+              data: {
+                notes: [
+                  `Kept as your proposals until the person agrees: ${proposed.join(', ')}. Show them these lines. When they say yes, confirm each with brainstorm_revise.`,
+                ],
+              },
+            }),
+      };
+    });
+  }
+
+  /**
+   * Changes the discovery part of the plan. The same path serves the workspace, where the
+   * person's own edit is their word, and Product Pal, whose claims are checked against what
+   * the person wrote.
+   */
+  public async recordDiscovery(
+    command: RecordDiscoveryCommand,
+  ): Promise<SemanticMutationResult<RecordedDiscovery>> {
+    return this.commitSemanticCommand(command, command.arena, command, (record) => {
+      const area = record.project.arenas.Brainstorm;
+      const current = area.workingState?.payload;
+      if (!isRecord(current) || !Array.isArray(current.decisions))
+        return candidateFailure('INVALID_OPERATION', 'Brainstorm working state is unavailable.');
+      const at = this.options.now();
+      const revision = command.expectedWorkingRevision + 1;
+      const planned = planDiscoveryChanges(current, command.request, {
+        actor: command.actor,
+        person: personWordsFrom(record.productPal, command.authority.sourceUserInstructionId),
+        at,
+        revision,
+        ...(command.authority.sourceUserInstructionId === undefined
+          ? {}
+          : { instructionReference: command.authority.sourceUserInstructionId }),
+      });
+      if (!planned.ok) return candidateFailure('INVALID_OPERATION', planned.message);
+      const before = readPlanDiscovery(current);
+      if (!before.ok) return candidateFailure('INVALID_OPERATION', before.error.message);
+      const applied = applyDiscoveryChanges(before.value, planned.changes, {
+        lineIds: briefLineIds(current),
+        reservedIds: area.acceptedSnapshots.flatMap(({ payload }) => {
+          const accepted = readPlanDiscovery(payload);
+          return accepted.ok ? (accepted.value?.items ?? []).map(({ id }) => id) : [];
+        }),
+      });
+      if (!applied.ok)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          `Nothing was saved. ${applied.error.message} Correct that and send the whole call again.`,
+        );
+      const confirmed = new Map(planned.confirmedLines.map((line) => [line.id, line.stamp]));
+      const payload = {
+        ...current,
+        decisions: current.decisions.map((decision) => {
+          const agreed =
+            isRecord(decision) && typeof decision.id === 'string'
+              ? confirmed.get(decision.id)
+              : undefined;
+          return !isRecord(decision) || agreed === undefined
+            ? decision
+            : {
+                ...decision,
+                status: 'Confirmed',
+                lineage: [
+                  ...(Array.isArray(decision.lineage) ? decision.lineage : []),
+                  {
+                    ...(lineageEntry(command, revision, at) as object),
+                    authority: agreed.authority,
+                    ...(agreed.quote === undefined ? {} : { quote: agreed.quote }),
+                  },
+                ],
+              };
+        }),
+        ...(applied.value.discovery.items.length === 0
+          ? {}
+          : { discovery: applied.value.discovery }),
+      } as unknown as JsonValue;
+      const items = new Map(applied.value.discovery.items.map((item) => [item.id, item]));
+      const real = applied.value.changed.filter(({ action }) => action !== 'unchanged');
+      if (real.length + confirmed.size === 0)
+        return candidateFailure(
+          'INVALID_OPERATION',
+          `Nothing changed: the plan already says this. ${planned.notes.join(' ')}`.trim(),
+        );
+      const edited = editArenaWorking(
+        record.project,
+        command.projectId,
+        'Brainstorm',
+        payload,
+        command.expectedWorkingRevision,
+        command.actor === 'person' ? 'user-manual' : workingOrigin,
+        at,
+      );
+      if (!edited.ok) return candidateDomainFailure(edited.error.code, edited.error.message);
+      return {
+        ok: true,
+        project: edited.value.project,
+        changed: [
+          ...real.map(({ id, action }) => ({ id, summary: `${id} ${action}.` })),
+          ...[...confirmed.keys()].map((id) => ({ id, summary: `${id} confirmed.` })),
+        ],
+        data: {
+          items: real.map(({ id, action }) => {
+            const item = items.get(id)!;
+            return {
+              id,
+              action,
+              text: item.content.text,
+              standing: DISCOVERY_STANDING[discoveryAuthorityOf(item)],
+            };
+          }),
+          notes: planned.notes,
+          readiness: readinessForAgent(payload),
+        },
       };
     });
   }
@@ -939,6 +1172,23 @@ export class SemanticApplicationService {
         element,
       };
       return this.commitSystemOperation(record, command, parsed.value, operation);
+    });
+  }
+
+  /** The person looked at parts the changed plan put in doubt, and they still fit. */
+  public async acknowledgeSystemParts(
+    command: AcknowledgeSystemPartsCommand,
+  ): Promise<SemanticMutationResult> {
+    return this.commitSemanticCommand(command, command.arena, command, (record) => {
+      const parsed = parseSystemPayload(
+        record.project.arenas.System.workingState?.payload,
+        command.projectId,
+      );
+      if (!parsed.ok) return candidateFailure('INVALID_OPERATION', parsed.error.message);
+      return this.commitSystemOperation(record, command, parsed.value, {
+        type: 'acknowledge-system-parts',
+        partIds: [...new Set(command.partIds)],
+      });
     });
   }
 
@@ -1270,8 +1520,6 @@ export class SemanticApplicationService {
           'The accepted architecture has no data model, so there is no full-stack app to regenerate.',
         );
       const previous = working.value.implementation;
-      if (previous?.specFingerprint === spec.value.specFingerprint)
-        return candidateFailure('CONFLICT', 'The app already matches the accepted architecture.');
       const next = createFullstackProductArtifact(spec.value, design.value);
       const base =
         previous === undefined
@@ -1299,6 +1547,31 @@ export class SemanticApplicationService {
         base: [...base.files.filter(({ path }) => !untouched.has(path)), ...untouched.values()],
         next: next.source!.files,
       });
+      // An earlier version of this product wrote the files nobody edited otherwise than this one
+      // would. What it wrote of an edited file is not known, so the person has to look at each.
+      const written = new Map(base.files.map((file) => [file.path, file.content]));
+      const byEarlier = [...untouched.values()].some(
+        ({ path, content }) => written.has(path) && written.get(path) !== content,
+      );
+      const wanted = new Set(next.source!.files.map(({ path }) => path));
+      const conflicts = byEarlier
+        ? reconciled.entries
+            .filter(
+              ({ path, outcome }) =>
+                outcome === 'conflict' || (outcome === 'kept-edited' && wanted.has(path)),
+            )
+            .map(({ path }) => path)
+        : reconciled.conflicts;
+      // The same plan gives other files when a newer version of this product generates them.
+      const contents = (files: readonly { readonly path: string; readonly content: string }[]) =>
+        new Map(files.map(({ path, content }) => [path, content]));
+      const [now, then] = [contents(reconciled.files), contents(current?.files ?? [])];
+      if (
+        previous?.specFingerprint === spec.value.specFingerprint &&
+        now.size === then.size &&
+        [...now].every(([path, content]) => then.get(path) === content)
+      )
+        return candidateFailure('CONFLICT', 'The app already matches the accepted architecture.');
       const source = {
         ...next.source!,
         files: reconciled.files,
@@ -1328,8 +1601,10 @@ export class SemanticApplicationService {
         changed: reconciled.entries.map(({ path, outcome }) => ({ id: path, summary: outcome })),
         data: {
           specFingerprint: spec.value.specFingerprint,
-          entries: reconciled.entries,
-          conflicts: reconciled.conflicts,
+          entries: reconciled.entries.map((entry) =>
+            conflicts.includes(entry.path) ? { ...entry, outcome: 'conflict' as const } : entry,
+          ),
+          conflicts,
         },
       };
     });
@@ -1461,12 +1736,14 @@ export class SemanticApplicationService {
           id: snapshot.id,
           projectId: snapshot.projectId,
           arena: arena.toLowerCase() as ExportSnapshotInput['arena'],
-          payload: acceptedExportPayload(
-            command.projectId,
-            arena.toLowerCase() as ExportSnapshotInput['arena'],
-            snapshot.id,
-            snapshot.payload,
-            brainstorm.id,
+          payload: (arena === 'Brainstorm' ? withoutConversation : (same: JsonValue) => same)(
+            acceptedExportPayload(
+              command.projectId,
+              arena.toLowerCase() as ExportSnapshotInput['arena'],
+              snapshot.id,
+              snapshot.payload,
+              brainstorm.id,
+            ),
           ),
           sourceRevision: snapshot.sourceWorkingRevision,
         });

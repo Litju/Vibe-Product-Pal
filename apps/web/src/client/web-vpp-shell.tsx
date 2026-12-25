@@ -47,6 +47,11 @@ const persistTurn = async (
 
 /** A screenshot is advisory; it never delays a turn for long. */
 const VISUAL_CAPTURE_TIMEOUT_MS = 3_000;
+/**
+ * A browser is started to look at the running app, which takes a few seconds. The rail gives
+ * up on the whole message after 15, so this ends well before that.
+ */
+const APP_CAPTURE_TIMEOUT_MS = 10_000;
 
 export const WebVppShell = ({
   projectId,
@@ -67,17 +72,20 @@ export const WebVppShell = ({
   const reducedMotion = useReducedMotion();
   const visual = useMemo(
     () =>
-      new BrowserVisualContextAdapter({
-        read: async (_projectId, arena) => {
-          const record = controller.get(arena);
-          if (record === null) throw new Error('Your workspace is still loading.');
-          return {
-            canonicalRevision: record.canonicalRevision,
-            workingRevision: record.workingRevision,
-            workspaceFingerprint: record.workspaceFingerprint,
-          };
+      new BrowserVisualContextAdapter(
+        {
+          read: async (_projectId, arena) => {
+            const record = controller.get(arena);
+            if (record === null) throw new Error('Your workspace is still loading.');
+            return {
+              canonicalRevision: record.canonicalRevision,
+              workingRevision: record.workingRevision,
+              workspaceFingerprint: record.workspaceFingerprint,
+            };
+          },
         },
-      }),
+        () => controller.observeRunningApp(),
+      ),
     [controller],
   );
   const [activeArena, setActiveArena] = useState<PresentationArena>('Brainstorm');
@@ -302,7 +310,7 @@ export const WebVppShell = ({
       const record = controller.get(arena);
       if (record === null) return null;
       if (arena === 'Brainstorm') {
-        runtime.setVisualContext(undefined);
+        runtime.setVisualCapture(undefined);
         return record.workingRevision;
       }
       try {
@@ -319,18 +327,18 @@ export const WebVppShell = ({
           new Promise<never>((_resolve, reject) =>
             globalThis.setTimeout(
               () => reject(new Error('VISUAL_CAPTURE_TIMEOUT')),
-              VISUAL_CAPTURE_TIMEOUT_MS,
+              arena === 'Product' ? APP_CAPTURE_TIMEOUT_MS : VISUAL_CAPTURE_TIMEOUT_MS,
             ),
           ),
         ]);
-        runtime.setVisualContext(capture.context);
+        runtime.setVisualCapture(capture);
       } catch {
         // A screenshot is ephemeral context that helps Product Pal target what
         // the user is looking at. It carries no authority — revision and
         // fingerprint come from the canonical record — so a capture that fails
         // drops the context and the turn continues. Failing the turn here made
         // every arena past Brainstorm unusable whenever capture was unavailable.
-        runtime.setVisualContext(undefined);
+        runtime.setVisualCapture({ note: 'No picture could be taken of what is on screen.' });
       }
       return record.workingRevision;
     },

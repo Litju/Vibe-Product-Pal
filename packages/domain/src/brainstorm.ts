@@ -1,4 +1,17 @@
 import type { JsonValue } from './model';
+import { parseProductDiscovery, type ProductDiscovery } from './product-discovery';
+
+/** The eight lines of the brief, in the order the plan shows them. */
+export const BRIEF_LINE_IDS = [
+  'product-direction',
+  'primary-user',
+  'problem',
+  'value-proposition',
+  'core-use-cases',
+  'constraints-and-boundaries',
+  'success-signals',
+  'open-decisions',
+] as const;
 
 export type BrainstormDecisionStatus = 'unresolved' | 'exploring' | 'confirmed' | 'rejected';
 export interface BrainstormDecisionV1 {
@@ -29,6 +42,8 @@ export interface BrainstormArtifactV1 {
   readonly unresolvedItems: readonly string[];
   readonly contradictions: readonly string[];
   readonly notes: readonly string[];
+  /** Requirements and everything behind them. Absent in plans saved before it existed. */
+  readonly discovery?: ProductDiscovery;
 }
 
 export interface BrainstormValidationError {
@@ -132,6 +147,13 @@ export const validateBrainstormArtifact = (
     !artifact.notes.every(text)
   )
     return fail('INVALID_VALUE', 'notes', 'Supporting text must be strings.');
+  if (artifact.discovery !== undefined) {
+    const discovery = parseProductDiscovery(artifact.discovery, [
+      ...artifact.decisions.flatMap((decision) => [decision.id, decision.category]),
+      ...BRIEF_LINE_IDS,
+    ]);
+    if (!discovery.ok) return fail('INVALID_VALUE', discovery.error.path, discovery.error.message);
+  }
   return { ok: true, value: artifact as BrainstormArtifactV1 };
 };
 

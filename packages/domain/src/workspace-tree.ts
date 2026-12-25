@@ -101,7 +101,7 @@ const RESERVED_ROOTS: ReadonlySet<string> = new Set([
 ]);
 /** Tools skip these folders wherever they are, so source inside one would be lost. */
 const RESERVED_ANYWHERE: ReadonlySet<string> = new Set(['.git', 'node_modules', 'dist']);
-const DEVICE_NAME = /^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/u;
+const DEVICE_NAME = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])$/u;
 const EXTENSION_LANGUAGE: ReadonlyMap<string, WorkspaceLanguage> = new Map([
   ['ts', 'typescript'],
   ['tsx', 'tsx'],
@@ -132,6 +132,9 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
     return fail('INVALID_PATH', path, 'Workspace path is longer than the allowed limit.');
   if (/[\u0000-\u001f\u007f]/u.test(path))
     return fail('INVALID_PATH', path, 'Workspace path contains control characters.');
+  // Half of a surrogate pair is no character: written to disk it becomes another name.
+  if (/\p{Surrogate}/u.test(path))
+    return fail('INVALID_PATH', path, 'Workspace path contains a broken character.');
   if (path.includes('\\'))
     return fail('INVALID_PATH', path, 'Workspace paths use forward slashes only.');
   if (path.startsWith('/'))
@@ -152,27 +155,38 @@ const classify = (path: string): WorkspaceResult<WorkspaceLanguage> => {
         path,
         'Workspace paths must not contain empty, "." or ".." segments.',
       );
+    // `NODE_M~1` is how Windows can spell `node_modules`.
+    if (/~\d/u.test(segment))
+      return fail(
+        'INVALID_PATH',
+        path,
+        'Workspace path segments must not contain "~" and a digit.',
+      );
     if (/[. ]$/u.test(segment))
       return fail(
         'INVALID_PATH',
         path,
         'Workspace path segments must not end with a dot or space.',
       );
-    const stem = segment.split('.')[0]!.toUpperCase();
+    // Windows drops spaces before the extension, so `COM1 .ts` is the device too.
+    const stem = segment.split('.')[0]!.trimEnd().toUpperCase();
     if (DEVICE_NAME.test(stem))
       return fail('INVALID_PATH', path, 'Workspace path uses a reserved Windows device name.');
   }
-  if (RESERVED_ROOTS.has(segments[0]!))
+  // Windows treats `Data` and `data` as one folder, so reserved names ignore case everywhere.
+  if (RESERVED_ROOTS.has(keyOf(segments[0]!)))
     return fail('RESERVED_PATH', path, 'That top-level folder is reserved for generated metadata.');
-  if (segments.slice(0, -1).some((segment) => RESERVED_ANYWHERE.has(segment.toLowerCase())))
+  if (segments.slice(0, -1).some((segment) => RESERVED_ANYWHERE.has(keyOf(segment))))
     return fail(
       'RESERVED_PATH',
       path,
       'Folders named .git, node_modules or dist are never part of generated source.',
     );
-  for (const segment of segments)
-    if (segment === '.env' || (segment.startsWith('.env.') && segment !== '.env.example'))
+  for (const segment of segments) {
+    const name = keyOf(segment);
+    if (name === '.env' || (name.startsWith('.env.') && segment !== '.env.example'))
       return fail('RESERVED_PATH', path, 'Environment files are never part of generated source.');
+  }
   const name = segments[segments.length - 1]!;
   const extensionless = EXTENSIONLESS_LANGUAGE.get(name);
   if (extensionless !== undefined) return ok(extensionless);
@@ -197,14 +211,18 @@ export const validateWorkspacePath = (path: string): WorkspaceResult<string> => 
 export const workspaceLanguageFor = (path: string): WorkspaceResult<WorkspaceLanguage> =>
   classify(path);
 
+// Every repetition is bounded: this runs on content nobody has checked, up to the size limit.
 const SECRET_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/u,
-  /\bsk-[A-Za-z0-9_-]{20,}/u,
-  /\bghp_[A-Za-z0-9]{20,}/u,
+  /-----BEGIN (?:[A-Z]{1,20} ){0,4}PRIVATE KEY-----/iu,
+  /\bsk-[A-Za-z0-9_-]{20,200}/u,
+  /\bgh[opusr]_[A-Za-z0-9]{20,200}/u,
+  /\bgithub_pat_[A-Za-z0-9_]{20,200}/u,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,200}/u,
   /\bAKIA[0-9A-Z]{16}\b/u,
 ];
+/** The host follows the last `@`, so an address inside the password cannot pass for it. */
 const POSTGRES_WITH_PASSWORD =
-  /postgres(?:ql)?:\/\/[^:\s/@'"`]+:[^@\s'"`]+@(\[[^\]]*\]|[^/\s'"`:?]+)/giu;
+  /postgres(?:ql)?:\/\/[^:\s/@'"`]{1,200}:[^\s/'"`]{1,200}@(\[[^\]]{1,60}\]|[^/\s'"`:?@]{1,255})/giu;
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 const hasSecret = (content: string): boolean => {
@@ -237,6 +255,41 @@ export const validateWorkspaceTree = (
   files: readonly WorkspaceFile[],
 ): WorkspaceResult<readonly WorkspaceFile[]> => checkTree(files, true);
 
+interface PathCollision {
+  readonly path: string;
+  readonly other: string;
+  readonly message: string;
+}
+
+/** Every pair of files that no disk can hold together, whatever else is wrong with them. */
+const collisionsIn = (files: readonly WorkspaceFile[]): readonly PathCollision[] => {
+  const keys = new Map<string, string>();
+  const collisions: PathCollision[] = [];
+  for (const { path } of files) {
+    const existing = keys.get(keyOf(path));
+    if (existing === undefined) keys.set(keyOf(path), path);
+    else
+      collisions.push({
+        path,
+        other: existing,
+        message: `Path collides with ${existing} after case and Unicode normalization.`,
+      });
+  }
+  for (const [key, path] of keys) {
+    const parts = key.split('/');
+    for (let index = 1; index < parts.length; index += 1) {
+      const file = keys.get(parts.slice(0, index).join('/'));
+      if (file !== undefined)
+        collisions.push({
+          path,
+          other: file,
+          message: `${file} is a file, so ${path} cannot live under it.`,
+        });
+    }
+  }
+  return collisions;
+};
+
 const checkTree = (
   files: readonly WorkspaceFile[],
   scanContent: boolean,
@@ -245,55 +298,65 @@ const checkTree = (
     return fail('MALFORMED_OPERATION', '', 'The tree must be a list of files.');
   if (files.length > WORKSPACE_LIMITS.maxFiles)
     return fail('LIMIT_EXCEEDED', '', 'The workspace has more files than the allowed limit.');
-  const keys = new Map<string, string>();
   let total = 0;
   for (const file of files) {
     if (!isRecord(file)) return fail('MALFORMED_OPERATION', '', 'Each file must be an object.');
     const path = validateWorkspacePath(file.path as string);
     if (!path.ok) return path;
-    const key = keyOf(path.value);
-    const existing = keys.get(key);
-    if (existing !== undefined)
-      return fail(
-        'PATH_COLLISION',
-        path.value,
-        `Path collides with ${existing} after case and Unicode normalization.`,
-      );
-    keys.set(key, path.value);
     const content = checkContent(path.value, file.content, scanContent);
     if (!content.ok) return content;
     total += utf8Length(content.value);
     if (total > WORKSPACE_LIMITS.maxTotalBytes)
       return fail('LIMIT_EXCEEDED', '', 'The workspace is larger than the total byte limit.');
   }
-  for (const [key, path] of keys) {
-    const parts = key.split('/');
-    for (let index = 1; index < parts.length; index += 1)
-      if (keys.has(parts.slice(0, index).join('/')))
-        return fail(
-          'PATH_COLLISION',
-          path,
-          `${parts.slice(0, index).join('/')} is a file, so ${path} cannot live under it.`,
-        );
-  }
+  const [collision] = collisionsIn(files);
+  if (collision !== undefined) return fail('PATH_COLLISION', collision.path, collision.message);
   return ok(files.map((file) => ({ path: file.path, content: file.content })).sort(byPath));
 };
 
 /**
- * Whole-tree rules for source in which some file breaks a rule that is newer than the file.
- * Such a file is overlooked only while nobody touches it. Counts, sizes and collisions still
- * hold for everything else, and may not get worse where the older source already broke them.
+ * The rules for one new or changed file. A file that was saved over the size limit may be
+ * cut down in steps, so a smaller version is accepted even while it is still too large.
+ */
+export const checkChangedFile = (
+  path: string,
+  before: string | null,
+  after: string,
+): WorkspaceResult<true> => {
+  const valid = validateWorkspacePath(path);
+  if (!valid.ok) return valid;
+  const checked = checkContent(path, after);
+  if (checked.ok) return ok(true);
+  const shrinks =
+    checked.error.code === 'LIMIT_EXCEEDED' &&
+    before !== null &&
+    utf8Length(after) < utf8Length(before);
+  if (!shrinks) return checked;
+  return hasSecret(after)
+    ? fail('SECRET_CONTENT', path, 'File content appears to contain a credential.')
+    : ok(true);
+};
+
+/**
+ * Whole-tree rules for source that already breaks a rule, for example one newer than the source.
+ * What nobody touches is overlooked. A change must itself be sound, may not add a collision, and
+ * may not take the source further over a limit; bringing it closer to the limit is always allowed.
  */
 export const checkChangedOlderTree = (
   before: readonly WorkspaceFile[],
   after: readonly WorkspaceFile[],
 ): WorkspaceResult<true> => {
   const old = new Map(before.map(({ path, content }) => [path, content]));
-  const kept = after.filter(
-    (file) => old.get(file.path) !== file.content || checkTree([file], false).ok,
-  );
-  const tree = checkTree(kept, false);
-  if (!tree.ok) return tree;
+  for (const { path, content } of after) {
+    const previous = old.get(path);
+    if (previous === content) continue;
+    const checked = checkChangedFile(path, previous ?? null, content);
+    if (!checked.ok) return checked;
+  }
+  const pair = ({ path, other }: PathCollision): string => JSON.stringify([path, other].sort());
+  const known = new Set(collisionsIn(before).map(pair));
+  const added = collisionsIn(after).find((collision) => !known.has(pair(collision)));
+  if (added !== undefined) return fail('PATH_COLLISION', added.path, added.message);
   const bytes = after.reduce((total, { content }) => total + utf8Length(content), 0);
   if (after.length > Math.max(WORKSPACE_LIMITS.maxFiles, before.length))
     return fail('LIMIT_EXCEEDED', '', 'The workspace has more files than the allowed limit.');
@@ -384,12 +447,17 @@ export const applyWorkspaceOperations = (
   // removes the file, or any other change, so only the operations are held to today's rules.
   const baseIsValid = checkTree(files, false).ok;
   const original = new Map<string, WorkspaceFile>(
-    files.map(({ path, content }) => [keyOf(path), { path, content }]),
+    files.map(({ path, content }) => [path, { path, content }]),
   );
   if (original.size !== files.length)
-    return fail('PATH_COLLISION', '', 'Two files share one path after normalization.');
+    return fail('PATH_COLLISION', '', 'Two files share one path.');
+  // Files are held by exact path, so older source in which two paths differ only by case can
+  // still be repaired. A new path is compared with all of them without regard to case.
   const state = new Map<string, WorkspaceFile>(original);
+  const occupantOf = (path: string): WorkspaceFile | undefined =>
+    state.get(path) ?? [...state.values()].find((file) => keyOf(file.path) === keyOf(path));
   const touched = new Set<string>();
+  const touchedPaths = new Set<string>();
 
   for (const operation of parsed.value) {
     const keys = [keyOf(operation.path)];
@@ -409,8 +477,9 @@ export const applyWorkspaceOperations = (
     }
     for (const key of local) touched.add(key);
 
-    const key = keyOf(operation.path);
-    const current = state.get(key);
+    touchedPaths.add(operation.path);
+    if (operation.type === 'rename') touchedPaths.add(operation.to);
+    const current = state.get(operation.path);
     // Taking a file away is allowed even when its path would not be allowed today.
     if (operation.type === 'create' || operation.type === 'modify' || current === undefined) {
       const path = validateWorkspacePath(operation.path);
@@ -418,19 +487,20 @@ export const applyWorkspaceOperations = (
     }
 
     if (operation.type === 'create') {
-      if (current !== undefined)
+      const occupant = occupantOf(operation.path);
+      if (occupant !== undefined)
         return fail(
-          current.path === operation.path ? 'TARGET_EXISTS' : 'PATH_COLLISION',
+          occupant.path === operation.path ? 'TARGET_EXISTS' : 'PATH_COLLISION',
           operation.path,
           'Create target already exists.',
         );
       const content = checkContent(operation.path, operation.content);
       if (!content.ok) return content;
-      state.set(key, { path: operation.path, content: operation.content });
+      state.set(operation.path, { path: operation.path, content: operation.content });
       continue;
     }
 
-    if (current === undefined || current.path !== operation.path)
+    if (current === undefined)
       return fail('TARGET_NOT_FOUND', operation.path, 'The file to change does not exist.');
     if (sha256Text(current.content) !== operation.baseSha256)
       return fail(
@@ -440,11 +510,11 @@ export const applyWorkspaceOperations = (
       );
 
     if (operation.type === 'modify') {
-      const content = checkContent(operation.path, operation.content);
+      const content = checkChangedFile(operation.path, current.content, operation.content);
       if (!content.ok) return content;
-      state.set(key, { path: operation.path, content: operation.content });
+      state.set(operation.path, { path: operation.path, content: operation.content });
     } else if (operation.type === 'delete') {
-      state.delete(key);
+      state.delete(operation.path);
     } else {
       if (operation.to === operation.path)
         return fail(
@@ -452,8 +522,9 @@ export const applyWorkspaceOperations = (
           operation.path,
           'Rename target must differ from its source.',
         );
-      const toKey = keyOf(operation.to);
-      const occupant = state.get(toKey);
+      // A change of case only is no collision: the file it meets is the one that moves.
+      state.delete(operation.path);
+      const occupant = occupantOf(operation.to);
       if (occupant !== undefined)
         return fail(
           occupant.path === operation.to ? 'TARGET_EXISTS' : 'PATH_COLLISION',
@@ -463,8 +534,7 @@ export const applyWorkspaceOperations = (
       const content = operation.content ?? current.content;
       const checked = checkContent(operation.to, content);
       if (!checked.ok) return checked;
-      state.delete(key);
-      state.set(toKey, { path: operation.to, content });
+      state.set(operation.to, { path: operation.to, content });
     }
   }
 
@@ -476,17 +546,10 @@ export const applyWorkspaceOperations = (
   }
 
   const changed: WorkspaceChange[] = [];
-  for (const key of touched) {
-    const before = original.get(key);
-    const after = state.get(key);
-    if (before !== undefined && after !== undefined && before.path === after.path) {
-      if (before.content !== after.content)
-        changed.push({ path: after.path, before: before.content, after: after.content });
-      continue;
-    }
-    if (before !== undefined)
-      changed.push({ path: before.path, before: before.content, after: null });
-    if (after !== undefined) changed.push({ path: after.path, before: null, after: after.content });
+  for (const path of touchedPaths) {
+    const before = original.get(path)?.content ?? null;
+    const after = state.get(path)?.content ?? null;
+    if (before !== after) changed.push({ path, before, after });
   }
   changed.sort(byPath);
   return ok({

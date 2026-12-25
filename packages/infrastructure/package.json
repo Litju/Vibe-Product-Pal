@@ -14,6 +14,8 @@
     "@neondatabase/serverless": "1.1.0",
     "@vercel/sandbox": "3.0.0",
     "@vibeproductpal/application": "workspace:*",
+    "@vibeproductpal/contracts": "workspace:*",
+    "axe-core": "4.10.2",
     "ws": "8.18.3"
   },
   "devDependencies": {

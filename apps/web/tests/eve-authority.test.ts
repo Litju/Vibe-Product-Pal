@@ -14,6 +14,7 @@ import {
   projectFingerprintFor,
   semanticApplicationService,
   finishProductPalTurn,
+  productPalMemory,
   eveBindingFor,
   projectAuthorityService,
   openWebProject,
@@ -22,7 +23,8 @@ import {
   resetEveBindings,
 } from '../src/server/services';
 import { executeBoundTool } from '../src/server/eve-tools';
-import { applyArchitectureProposal } from '../src/server/system-proposals';
+import type { PendingArchitectureProposal } from '@vibeproductpal/application';
+import { applyArchitectureProposal, approvalMissing } from '../src/server/system-proposals';
 
 const completeBrief = {
   productDirection: 'Product planning workspace',
@@ -33,6 +35,43 @@ const completeBrief = {
   constraints: 'Use existing infrastructure',
   successCriteria: 'The brief reaches Structure intact',
   notes: 'No open decisions',
+};
+
+/** The browser saves what the person wrote before a turn starts, so their words are on record. */
+const personWrites = async (
+  projectId: string,
+  turnId: string,
+  content = `- ${Object.values(completeBrief).flat().join('\n- ')}`,
+) => {
+  const saved = await canonicalProjectService.updateProductPal(
+    projectId,
+    (current) =>
+      productPalMemory.appendTurn(current, {
+        turnId,
+        projectId,
+        arena: 'brainstorm',
+        actor: 'user',
+        content,
+        status: 'completed',
+      }).persistence,
+  );
+  if (!saved.ok) throw new Error(saved.error.message);
+};
+
+const palSays = async (projectId: string, turnId: string, content: string) => {
+  const saved = await canonicalProjectService.updateProductPal(
+    projectId,
+    (current) =>
+      productPalMemory.appendTurn(current, {
+        turnId,
+        projectId,
+        arena: 'brainstorm',
+        actor: 'product-pal',
+        content,
+        status: 'completed',
+      }).persistence,
+  );
+  if (!saved.ok) throw new Error(saved.error.message);
 };
 
 const originalEnvironment = { ...process.env };
@@ -278,6 +317,7 @@ describe('Eve user-principal authority', () => {
     expect(await incomplete.json()).toMatchObject({ code: 'INCOMPLETE_PRODUCT_BRIEF' });
     expect((await openWebProject(projectId)).project.activeArena).toBe('Brainstorm');
 
+    await personWrites(projectId, 'navigation-message');
     const mutation = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -448,6 +488,7 @@ describe('Eve user-principal authority', () => {
       ]),
     });
     expect(editable.arenas.System.workingState).toEqual(preserved);
+    await personWrites(projectId, 'reopen-and-save');
     expect((await tool('brainstorm_update', 'save', { changes: completeBrief })).status).toBe(200);
     expect((await tool('navigate_arena', 'advance', { target: 'System' })).status).toBe(200);
     const repaired = (await openWebProject(projectId)).project;
@@ -568,6 +609,7 @@ describe('Eve user-principal authority', () => {
       messageId: 'system-approval-message',
       boundAt: '2026-08-12T00:00:00.000Z',
     });
+    await personWrites(projectId, 'system-approval-message');
     const brief = await executeBoundTool(
       new NextRequest('http://localhost/api/eve/tools', {
         method: 'POST',
@@ -743,6 +785,22 @@ describe('Eve user-principal authority', () => {
     const rejected = await approve('older-proposal-id');
     expect(await rejected.json()).toMatchObject({ ok: false, code: 'STALE_SYSTEM_PROPOSAL' });
     expect(await openWebProject(projectId)).toEqual(withProposal);
+    // Nobody has seen it yet, so the message it was made for cannot approve it.
+    expect(await (await approve(proposed.id)).json()).toMatchObject({
+      ok: false,
+      code: 'APPROVAL_NEEDED',
+    });
+    expect(await openWebProject(projectId)).toEqual(withProposal);
+    await finishProductPalTurn(projectId, 'system-approval-message', 'completed', 'gate3-local');
+    await personWrites(projectId, 'approval-message', 'Yes, apply it');
+    await bindEveSession(sessionId, {
+      projectId,
+      principalSubject: 'gate3-local',
+      arena: 'Design',
+      expectedWorkingRevision: withProposal.project.arenas.Design.workingRevision,
+      messageId: 'approval-message',
+      boundAt: '2026-08-12T00:01:00.000Z',
+    });
     const response = await approve(proposed.id);
     const responseBody = await response.json();
     expect({ status: response.status, body: responseBody }).toMatchObject({
@@ -774,5 +832,32 @@ describe('Eve user-principal authority', () => {
         },
       },
     });
+  });
+});
+
+describe('approving who may do what', () => {
+  it('takes a later message that approves it', async () => {
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    resetWebDevelopmentState();
+    const projectId = 'project-access-approval';
+    await openWebProject(projectId);
+    await personWrites(projectId, 'm1', 'Members and admins, please');
+    await personWrites(projectId, 'm2', 'What colour is it?');
+    await personWrites(projectId, 'm3', 'Yes, apply it');
+    const record = await openWebProject(projectId);
+    const proposal = (draft: object) =>
+      ({ id: 'p', draft, instructionId: 'm1' }) as unknown as PendingArchitectureProposal;
+    const access = { roles: [{ name: 'member' }], entities: [] };
+    const rules = proposal({ components: [], dataModel: { entities: [], access } });
+    const plain = proposal({ components: [] });
+    expect(approvalMissing(record, rules, 'm1')).toContain('has not seen');
+    expect(approvalMissing(record, rules, 'm2')).toContain('who may do what');
+    // The yes answers nothing here. After the question about applying it, it does.
+    expect(approvalMissing(record, rules, 'm3')).toContain('Shall I apply this structure?');
+    await palSays(projectId, 'p1', 'Members see their own loans. Shall I apply this structure?');
+    await personWrites(projectId, 'm4', 'Yes, apply it');
+    expect(approvalMissing(await openWebProject(projectId), rules, 'm4')).toBeNull();
+    expect(approvalMissing(record, plain, 'm1')).toContain('has not seen');
+    expect(approvalMissing(record, plain, 'm2')).toBeNull();
   });
 });

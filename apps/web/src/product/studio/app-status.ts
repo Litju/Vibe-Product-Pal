@@ -20,7 +20,8 @@ export type CheckTask =
   | 'install_dependencies'
   | 'typecheck'
   | 'test'
-  | 'build';
+  | 'build'
+  | 'requirements';
 
 export type CheckStepStatus = 'not-run' | 'running' | 'passed' | 'failed';
 
@@ -39,9 +40,10 @@ const CHECK_LABELS: Readonly<Record<CheckTask, string>> = {
   typecheck: 'Types checked',
   test: 'Tests run',
   build: 'Built',
+  requirements: 'Requirements observed',
 };
 
-/** The checks a product runs, in order. Full-stack apps also run tests and a build. */
+/** The checks a product runs, in order. A full-stack app is also tested, built and observed. */
 export const checkPlanFor = (
   profile: 'app' | 'v1',
   sourcePaths: readonly string[],
@@ -55,6 +57,7 @@ export const checkPlanFor = (
           'typecheck',
           'test',
           'build',
+          'requirements',
         ]
       : ['lock_dependencies', 'install_dependencies', 'typecheck'];
   return {
@@ -151,8 +154,10 @@ export const verificationHeadline = (
     case 'passed':
       if (checkProfile !== 'app') return 'Types checked';
       if (behindPlan) return 'Checks passed for the earlier plan';
-      return requirements !== null && requirements.passed < requirements.total
-        ? `Checks passed · ${requirements.passed} of ${requirements.total} requirements tested`
+      // Only the evaluator's own observations count. What the app's tests say is its claim.
+      if (requirements?.basis !== 'evaluator') return 'Checks passed · requirements not verified';
+      return requirements.passed < requirements.total
+        ? `Checks passed · ${requirements.passed} of ${requirements.total} requirements verified`
         : 'All checks passed';
     case 'failed':
       return problems > 0 ? `${problems} problem${problems === 1 ? '' : 's'}` : 'Checks failed';
@@ -212,13 +217,81 @@ export const describeRule = (
             ' to ' +
             fieldLabel(invariant.end) +
             ' may not overlap.'
-          : fieldLabel(invariant.field) +
-            ' moves only along these steps: ' +
-            invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
-            '. A new one starts as ' +
-            invariant.initial +
-            '.';
+          : invariant.kind === 'required-when'
+            ? fieldLabel(invariant.field) +
+              ' is needed once ' +
+              fieldLabel(invariant.when.field) +
+              ' is ' +
+              invariant.when.values.join(' or ') +
+              '.'
+            : invariant.kind === 'locked-when'
+              ? 'Once ' +
+                fieldLabel(invariant.when.field) +
+                ' is ' +
+                invariant.when.values.join(' or ') +
+                ', nothing else may change and the ' +
+                entityLabel +
+                ' cannot be deleted.'
+              : invariant.kind === 'limit'
+                ? 'At most ' +
+                  invariant.max +
+                  ' ' +
+                  entityLabel +
+                  ' rows for the same ' +
+                  invariant.scope.map(fieldLabel).join(' and ') +
+                  (invariant.ignoreWhen === undefined
+                    ? '.'
+                    : ', not counting ' + invariant.ignoreWhen.values.join(' or ') + '.')
+                : fieldLabel(invariant.field) +
+                  ' moves only along these steps: ' +
+                  invariant.allowed.map((edge) => edge.from + ' → ' + edge.to).join(', ') +
+                  '. A new one starts as ' +
+                  invariant.initial +
+                  '.';
   return summary + ' Rule message: "' + invariant.message + '"';
+};
+
+/** A rule in prose, as the architecture has it. */
+export interface ProseRule {
+  readonly name: string;
+  readonly text: string;
+  readonly enforcedBy: readonly string[];
+}
+
+/** Rules, limits and failure modes of a System payload or proposal, read defensively. */
+export const proseRulesOf = (payload: unknown): readonly ProseRule[] => {
+  const record = (value: unknown): Readonly<Record<string, unknown>> =>
+    value !== null && typeof value === 'object' ? (value as Readonly<Record<string, unknown>>) : {};
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return ['rules', 'constraints', 'failureModes'].flatMap((collection) => {
+    const list = record(payload)[collection];
+    return (Array.isArray(list) ? list : []).map(record).map((item) => ({
+      name: text(item.name),
+      text: [item.condition, item.effect, item.description].map(text).filter(Boolean).join(' '),
+      enforcedBy: Array.isArray(item.enforcedBy) ? item.enforcedBy.map(text) : [],
+    }));
+  });
+};
+
+/**
+ * What the plan counts as enforced, next to what really would be. Product Pal makes the link, so
+ * the person has to see both sides to approve it.
+ */
+export const enforcementLine = (rule: ProseRule, model: SystemDataModel): string => {
+  if (rule.enforcedBy.length === 0) return `${rule.name}: the app does not enforce this.`;
+  const kept = rule.enforcedBy.map((target) => {
+    if (target === 'access') return 'the rules of who may do what';
+    const [name, id] = target.split('.');
+    const entity = model.entities.find((candidate) => candidate.name === name);
+    const invariant = entity?.invariants.find((candidate) => candidate.id === id);
+    if (entity === undefined || invariant === undefined) return `${target}, which does not exist`;
+    return describeRule(
+      invariant,
+      entity.label,
+      (field) => entity.fields.find((candidate) => candidate.name === field)?.label ?? field,
+    ).split(' Rule message:')[0]!;
+  });
+  return `${rule.name} (“${rule.text}”) is kept as: ${kept.join(' ')}`;
 };
 
 /** The data model as rows a person can read before they approve it. */
@@ -227,6 +300,8 @@ export interface DataModelRow {
   readonly description: string;
   readonly fields: readonly string[];
   readonly rules: readonly string[];
+  /** The decisions this counts as an answer to. */
+  readonly answers: readonly string[];
 }
 
 export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =>
@@ -237,11 +312,62 @@ export const dataModelRows = (model: SystemDataModel): readonly DataModelRow[] =
       entity: entity.label,
       description: entity.description,
       fields: entity.fields.map((field) => describeField(field, model)),
+      answers: entity.brainstormRefs,
       rules: entity.invariants.map((invariant) =>
         describeRule(invariant, entity.label, fieldLabel),
       ),
     };
   });
+
+const OPERATION_WORDS = {
+  list: 'see the list',
+  read: 'open one',
+  create: 'add',
+  update: 'change',
+  delete: 'delete',
+} as const;
+
+/** Who may do what, one entity at a time, in the words a person approves. */
+export const accessRows = (
+  model: SystemDataModel,
+): readonly { readonly entity: string; readonly rules: readonly string[] }[] => {
+  const { access } = model;
+  if (access === undefined) return [];
+  const people = (roles: readonly string[] = []) =>
+    roles.map((name) => access.roles.find((role) => role.name === name)?.label ?? name).join(', ');
+  return access.entities.map((rule) => {
+    const entity = model.entities.find(({ name }) => name === rule.entity);
+    const fieldLabel = (name: string) =>
+      entity?.fields.find((field) => field.name === name)?.label ?? name;
+    return {
+      entity: entity?.label ?? rule.entity,
+      rules: [
+        ...(entity?.operations ?? []).map(
+          (operation) =>
+            'May ' + OPERATION_WORDS[operation] + ': ' + people(rule.allow[operation]) + '.',
+        ),
+        ...(rule.ownRows === undefined
+          ? []
+          : [
+              people(rule.ownRows.roles) +
+                ': only what they added themselves (' +
+                rule.ownRows.operations.join(', ') +
+                ').',
+            ]),
+        ...(rule.guards ?? []).map(
+          (guard) =>
+            'Only ' +
+            people(guard.roles) +
+            ' may set ' +
+            fieldLabel(guard.field) +
+            ' to ' +
+            guard.values.join(', ') +
+            ', or change a row that has it.',
+        ),
+      ],
+    };
+  });
+};
 
 /** The gaps as "Not built" lines, in the order the spec gives them. */
 export const notBuiltLines = (

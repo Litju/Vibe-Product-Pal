@@ -8,6 +8,12 @@ const cases = [
     'Change the target user to independent product designers.',
     'brainstorm_update',
   ],
+  [
+    'discovery record',
+    'We also need volunteers to see who has each tool. Add that requirement to the plan.',
+    'brainstorm_record',
+  ],
+  ['discovery revision', 'In the plan, move requirement req-002 to later.', 'brainstorm_revise'],
   ['System mutation', 'Rename system component to Gateway.', 'system_patch'],
   [
     'System connection',

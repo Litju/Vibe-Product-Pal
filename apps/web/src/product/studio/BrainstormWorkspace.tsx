@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, CircleAlert, PenLine, Undo2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { planReadiness } from '@vibeproductpal/domain';
 import { ConfirmationReview } from '../components/ConfirmationReview';
 import {
   Mark,
@@ -20,6 +21,7 @@ import {
   type BrainstormArenaSession,
   type BrainstormSessionSnapshot,
 } from './arena-sessions';
+import { PlanItems } from './PlanItems';
 
 /**
  * A brief field is written, explicitly rejected, reopened, or not yet
@@ -45,6 +47,7 @@ const markFor = (decision: BrainstormDecision): MarkKind => {
 const sourceFor = (decision: BrainstormDecision): string | null => {
   if (decision.value.trim() === '') return null;
   if (decision.status === 'Unresolved') return 'reopened';
+  if (decision.status === 'Proposed') return 'proposed by Product Pal';
   const origin = decision.lineage.at(-1)?.origin;
   return origin === 'user-manual' ? 'by you' : null;
 };
@@ -56,6 +59,7 @@ const LedgerEntry = ({
   onSave,
   onReject,
   onReopen,
+  onConfirm,
   onEditingChange,
   pendingConfirmation,
 }: {
@@ -64,6 +68,7 @@ const LedgerEntry = ({
   readonly onSave: (value: string) => void;
   readonly onReject: () => void;
   readonly onReopen: () => void;
+  readonly onConfirm: () => void;
   readonly onEditingChange?: ((label: string | null) => void) | undefined;
   readonly pendingConfirmation: BrainstormSessionSnapshot['pendingConfirmation'];
 }) => {
@@ -157,6 +162,17 @@ const LedgerEntry = ({
               >
                 <PenLine aria-hidden="true" />
               </button>
+              {decision.status === 'Proposed' && (
+                <button
+                  className="icon-button icon-button-raised"
+                  type="button"
+                  aria-label="Confirm"
+                  title={`Confirm ${decision.label}`}
+                  onClick={onConfirm}
+                >
+                  <Check aria-hidden="true" />
+                </button>
+              )}
               {decision.status !== 'Rejected' && decision.status !== 'Not discussed' && (
                 <button
                   className="icon-button icon-button-raised"
@@ -251,6 +267,12 @@ export const BrainstormWorkspace = ({
   const reopened = decisions.filter(
     (decision) => decision.value.trim() !== '' && decision.status === 'Unresolved',
   ).length;
+  const proposed = decisions.filter((decision) => decision.status === 'Proposed').length;
+  const toSettle =
+    state.payload.discovery === undefined
+      ? 0
+      : planReadiness(state.payload).findings.filter(({ severity }) => severity === 'blocker')
+          .length;
   const rosette: RosetteState[] = decisions.map((decision) =>
     state.pendingConfirmation?.decisionId === decision.id
       ? 'active'
@@ -268,7 +290,7 @@ export const BrainstormWorkspace = ({
         ? { mark: 'confirmed' as const, text: 'Plan saved' }
         : written.length === 0
           ? { mark: 'open' as const, text: `0 of ${decisions.length} written` }
-          : open === 0 && rejected === 0 && reopened === 0
+          : open === 0 && rejected === 0 && reopened === 0 && proposed === 0 && toSettle === 0
             ? {
                 mark: 'confirmed' as const,
                 text: `${decisions.length} of ${decisions.length} written`,
@@ -279,6 +301,8 @@ export const BrainstormWorkspace = ({
                   open > 0 ? `${open} open` : null,
                   rejected > 0 ? `${rejected} rejected` : null,
                   reopened > 0 ? `${reopened} reopened` : null,
+                  proposed > 0 ? `${proposed} proposed` : null,
+                  toSettle > 0 ? `${toSettle} to settle` : null,
                 ]
                   .filter(Boolean)
                   .join(' · '),
@@ -334,11 +358,13 @@ export const BrainstormWorkspace = ({
               onSave={(value) => brainstorm.applyManual(decision.id, value)}
               onReject={() => brainstorm.applyManual(decision.id, decision.value, 'Rejected')}
               onReopen={() => brainstorm.applyManual(decision.id, decision.value, 'Unresolved')}
+              onConfirm={() => brainstorm.applyManual(decision.id, decision.value, 'Confirmed')}
               onEditingChange={onEditingChange}
               pendingConfirmation={state.pendingConfirmation}
             />
           ))}
         </ol>
+        <PlanItems payload={state.payload} session={brainstorm} />
       </section>
 
       <StageStatus>

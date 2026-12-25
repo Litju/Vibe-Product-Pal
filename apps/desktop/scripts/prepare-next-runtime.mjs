@@ -1,4 +1,4 @@
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -68,6 +68,21 @@ await mkdir(destination, { recursive: true });
 // The standalone tree carries its own minimal node_modules; static and public
 // assets are copied alongside it exactly as Next documents for self-hosting.
 await cp(standalone, destination, { recursive: true });
+// Next links the packages it leaves unbundled, and the copy above turns those links into paths
+// of the computer that built the package. The app needs the files themselves.
+const unbundled = path.join('apps', 'web', '.next', 'node_modules');
+if (existsSync(path.join(standalone, unbundled))) {
+  await rm(path.join(destination, unbundled), { recursive: true, force: true });
+  await cp(path.join(standalone, unbundled), path.join(destination, unbundled), {
+    recursive: true,
+    dereference: true,
+  });
+}
+const links = (await readdir(destination, { recursive: true, withFileTypes: true })).filter(
+  (entry) => entry.isSymbolicLink(),
+);
+if (links.length > 0)
+  throw new Error(`The staged runtime links outside itself: ${links.map(({ name }) => name)}`);
 await cp(staticAssets, path.join(destination, 'apps', 'web', '.next', 'static'), {
   recursive: true,
 });

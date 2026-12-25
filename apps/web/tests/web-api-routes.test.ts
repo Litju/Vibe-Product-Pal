@@ -410,6 +410,44 @@ describe('typed web API routes', () => {
     expect((await design.json()).artifact).toBeNull();
   });
 
+  it('stops a running app from any step and at any revision, for a member only', async () => {
+    const stop = { action: 'preview', previewAction: 'stop', expectedWorkingRevision: 9_999 };
+    const path = `/api/projects/${projectId}/commands/prototype`;
+    // The project is still in Brainstorm, where every other preview action is refused.
+    for (const attempt of [1, 2]) {
+      const response = await postPrototype(requestFor(path, stop), projectParams());
+      expect([attempt, response.status]).toEqual([attempt, 200]);
+      expect(await response.json()).toEqual({
+        success: true,
+        data: { status: 'stopped', stopped: 0 },
+      });
+    }
+    const status = await postPrototype(
+      requestFor(path, { action: 'preview', previewAction: 'status' }),
+      projectParams(),
+    );
+    expect(await status.json()).toEqual({ success: true, data: { status: 'stopped' } });
+    const stranger = await postPrototype(
+      new NextRequest(`http://localhost${path}`, { method: 'POST', body: JSON.stringify(stop) }),
+      projectParams(),
+    );
+    expect(stranger.status).toBe(401);
+  });
+
+  it('saves nothing for a page that does not say which revision it changed', async () => {
+    for (const body of [
+      { action: 'save', files: [{ path: 'src/App.tsx', patch: 'x' }] },
+      { action: 'promote', promotion: {} },
+    ]) {
+      const response = await postPrototype(
+        requestFor(`/api/projects/${projectId}/commands/prototype`, body),
+        projectParams(),
+      );
+      expect(response.status).toBe(400);
+      expect(JSON.stringify(await response.json())).toMatch(/expectedWorkingRevision/u);
+    }
+  });
+
   it('keeps Prototype operations behind the fail-closed sandbox boundary', async () => {
     const response = await postPrototype(
       requestFor(`/api/projects/${projectId}/commands/prototype`, {

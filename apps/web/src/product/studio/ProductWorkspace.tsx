@@ -248,6 +248,7 @@ const CHECK_STATUS_WORDS = {
 export const FullStackPreview = ({
   preview,
   outOfDateWithPlan,
+  checksFailed,
   planArenas,
   gaps,
   regeneration,
@@ -260,6 +261,7 @@ export const FullStackPreview = ({
 }: {
   readonly preview: ProductSessionSnapshot['appPreview'];
   readonly outOfDateWithPlan: boolean;
+  readonly checksFailed: boolean;
   readonly planArenas: readonly ('System' | 'Design')[];
   readonly gaps: readonly string[];
   readonly regeneration: ProductSessionSnapshot['regeneration'];
@@ -307,7 +309,13 @@ export const FullStackPreview = ({
         <div className="preview-browser-bar">
           <span className="preview-address">
             <Lock aria-hidden="true" />
-            <span className="mono">{running ? preview.url : 'The app is not running'}</span>
+            <span className="mono">
+              {running
+                ? preview.url
+                : preview.status === 'unknown'
+                  ? 'An app may be running'
+                  : 'The app is not running'}
+            </span>
           </span>
           <span className="runtime-live-state" role="status">
             <span className="live-dot" aria-hidden="true" />
@@ -321,11 +329,13 @@ export const FullStackPreview = ({
                     ? shown
                       ? 'Running'
                       : 'Opening'
-                    : preview.status === 'failed' || preview.status === 'ended'
-                      ? 'Not running'
-                      : 'Stopped'}
+                    : preview.status === 'unknown'
+                      ? 'Not known'
+                      : preview.status === 'failed' || preview.status === 'ended'
+                        ? 'Not running'
+                        : 'Stopped'}
           </span>
-          {running || starting ? (
+          {running || starting || preview.status === 'unknown' ? (
             <button type="button" className="button button-sm" disabled={stopping} onClick={onStop}>
               <Square aria-hidden="true" />
               Stop the app
@@ -355,6 +365,16 @@ export const FullStackPreview = ({
           ) : null}
         </div>
 
+        {preview.error !== null && running ? (
+          <div className="alert canvas-alert" role="alert">
+            <CircleX aria-hidden="true" />
+            <div>
+              <strong>The app is still running</strong>
+              <span>{preview.error}</span>
+            </div>
+          </div>
+        ) : null}
+
         {preview.outOfDate && running ? (
           <div className="alert canvas-alert" role="status">
             <TriangleAlert aria-hidden="true" />
@@ -383,6 +403,26 @@ export const FullStackPreview = ({
             >
               <RotateCw aria-hidden="true" />
               {regenerating ? 'Rebuilding…' : 'Rebuild from the new plan'}
+            </button>
+          </div>
+        ) : checksFailed ? (
+          <div className="alert canvas-alert" role="status">
+            <CircleAlert aria-hidden="true" />
+            <div>
+              <strong>Some checks failed</strong>
+              <span>
+                If an earlier version of this product made the app, rebuilding can fix that. It
+                keeps your hand edits and names the files it could not merge.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="button button-sm"
+              disabled={regenerating}
+              onClick={onRegenerate}
+            >
+              <RotateCw aria-hidden="true" />
+              {regenerating ? 'Rebuilding…' : 'Rebuild from the same plan'}
             </button>
           </div>
         ) : null}
@@ -470,6 +510,7 @@ export const FullStackPreview = ({
             </div>
           ) : (
             <div className="app-preview-empty">
+              {preview.error !== null ? <p role="status">{preview.error}</p> : null}
               <p>Start the app to try it in a browser. It runs from your current source.</p>
               <button
                 type="button"
@@ -831,6 +872,9 @@ export const ProductWorkspace = ({
         <FullStackPreview
           preview={state.appPreview}
           outOfDateWithPlan={planStatus.behind}
+          checksFailed={
+            state.verification === 'failed' && state.artifact.implementation !== undefined
+          }
           planArenas={planStatus.arenas}
           gaps={gapLines}
           regeneration={state.regeneration}

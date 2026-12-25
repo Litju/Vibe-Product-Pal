@@ -1,0 +1,90 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: #14213d;
+  background: #f4f6fb;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.75rem 1rem;
+  background: #14213d;
+}
+header a {
+  color: #fff;
+}
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#lists,
+.tabs,
+.tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+#menu {
+  display: none;
+}
+main {
+  max-width: 60rem;
+  margin: auto;
+  padding: 1rem;
+}
+.card,
+.tile {
+  background: #fff;
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+.tile strong {
+  display: block;
+  font-size: 1.6rem;
+}
+.badge {
+  background: #7a1f00;
+  color: #fff;
+  border-radius: 1rem;
+  padding: 0 0.6rem;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  max-width: 100%;
+}
+button {
+  background: #1d4ed8;
+  color: #fff;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.9rem;
+}
+button:disabled {
+  background: #5b6478;
+}
+dialog {
+  border: 0;
+  border-radius: 1rem;
+  width: min(30rem, 94vw);
+}
+@media (max-width: 500px) {
+  #menu {
+    display: block;
+  }
+  #menu[aria-expanded='false'] + #lists {
+    display: none;
+  }
+}

@@ -189,6 +189,9 @@ importers:
       prettier:
         specifier: 3.5.3
         version: 3.5.3
+      resedit:
+        specifier: 2.0.3
+        version: 2.0.3
       ts-loader:
         specifier: 9.5.2
         version: 9.5.2(typescript@6.0.3)(webpack@5.109.0)
@@ -418,6 +421,12 @@ importers:
       '@vibeproductpal/application':
         specifier: workspace:*
         version: link:../application
+      '@vibeproductpal/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      axe-core:
+        specifier: 4.10.2
+        version: 4.10.2
       ws:
         specifier: 8.18.3
         version: 8.18.3

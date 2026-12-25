@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { doesNotKnow, wordsBehind, wordsSince, type PersonWords } from '../src';
+
+const talk = (messages: readonly string[], answered?: string): PersonWords => {
+  const list = messages.map((text, index) => ({ id: `m${index + 1}`, text }));
+  const current = list.at(-1);
+  return {
+    messages: list,
+    ...(current === undefined ? {} : { current }),
+    ...(answered === undefined ? {} : { answered }),
+  };
+};
+
+describe('what the person said', () => {
+  it('finds a quote whatever its case, accents and punctuation', () => {
+    const person = talk(['¡Nadie sabe quién tiene la escalera!']);
+    expect(
+      wordsBehind(person, 'Nadie sabe quién tiene la escalera', 'quien tiene la ESCALERA'),
+    ).toMatchObject({ quote: 'quien tiene la ESCALERA', messageId: 'm1' });
+  });
+
+  it('refuses an invented quote, half a word, and a real quote about something else', () => {
+    const person = talk(['We lend ladders. The garage is cold.']);
+    expect(wordsBehind(person, 'Lend ladders to members', 'we rent ladders')).toBeNull();
+    expect(wordsBehind(person, 'Lend ladders', 'end ladders')).toBeNull();
+    expect(wordsBehind(person, 'Members pay by card', 'The garage is cold')).toBeNull();
+    expect(wordsBehind(person, 'Lend ladders', undefined)).toBeNull();
+  });
+
+  it('accepts a quote with the middle left out', () => {
+    const text = 'We lend ladders, drills and saws to the whole street';
+    expect(wordsBehind(talk([text]), text, 'We lend ladders ... the whole street')).not.toBeNull();
+  });
+
+  it('ties a plain yes to what was just said, and to nothing else', () => {
+    const person = talk(
+      ['Something for tools', 'Yes, exactly'],
+      'Shall I put this in the plan: "Volunteers see overdue tools in red"?',
+    );
+    expect(wordsBehind(person, 'Volunteers see overdue tools in red', undefined)?.messageId).toBe(
+      'm2',
+    );
+    expect(wordsBehind(person, 'Borrowers pay a deposit', undefined)).toBeNull();
+  });
+
+  it('only lets words from after an item was written change it', () => {
+    const person = talk(['Loans last 7 days', 'Thanks', 'Make it 14 days']);
+    expect(wordsSince(person, 'm1', 'Make it 14 days')?.messageId).toBe('m3');
+    expect(wordsSince(person, 'm1', 'Loans last 7 days')).toBeNull();
+    expect(wordsSince(person, 'm3', 'Make it 14 days')?.messageId).toBe('m3');
+    // Written in the workspace, so there is no message to count from: only the latest one counts.
+    expect(wordsSince(person, 'web-command', 'Thanks')).toBeNull();
+    expect(wordsSince(person, 'web-command', '14 days')?.messageId).toBe('m3');
+  });
+
+  it('tells not knowing from an answer', () => {
+    for (const unknown of ["I don't know", 'no idea', 'Not really sure', 'No lo sé', 'ni idea'])
+      expect(doesNotKnow(unknown), unknown).toBe(true);
+    expect(doesNotKnow('I know what I want')).toBe(false);
+  });
+});

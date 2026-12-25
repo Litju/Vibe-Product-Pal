@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setAsideWhenFull } from './bounded-log';
 import { reportProductPalDiagnostic, OPENCODE_GO_PROVIDER } from './product-pal-provider';
 import type { MainProviderOptions } from './product-pal-provider';
 import { reserveLoopbackPort, waitUntilHealthy } from './next-runtime-host';
@@ -50,6 +51,10 @@ export interface StartEveRuntimeOptions {
   readonly waitHealthy?: (origin: string) => Promise<boolean>;
 }
 
+const LOG_CHECK_MS = 10 * 60_000;
+const providerDiagnosticsLog = (stateRoot: string): string =>
+  join(stateRoot, 'eve-provider-diagnostics.log');
+
 const providerBaseUrlForEve = (endpoint: string | undefined): string | undefined => {
   if (endpoint === undefined) return undefined;
   try {
@@ -83,8 +88,12 @@ export const eveRuntimeEnvironment = (
     WORKFLOW_TARGET_WORLD: 'local',
     WORKFLOW_LOCAL_RECOVER_ACTIVE_RUNS: '0',
     WORKFLOW_LOCAL_BASE_URL: `http://127.0.0.1:${String(port)}`,
-    WORKFLOW_LOCAL_DATA_DIR: join(options.stateRoot, '.workflow-data'),
-    VPP_EVE_DIAGNOSTICS_FILE: join(options.stateRoot, 'eve-provider-diagnostics.log'),
+    // Eve keeps its memory of conversations under the folder it is started in.
+    VPP_RUNTIME_DIRECTORY: options.stateRoot,
+    WORKFLOW_LOCAL_DATA_DIR: join(options.stateRoot, '.eve', '.workflow-data'),
+    // Screenshots sent with a message. The runtime bounds what is kept there.
+    VPP_ATTACHMENT_ROOT: join(options.stateRoot, 'attachments'),
+    VPP_EVE_DIAGNOSTICS_FILE: providerDiagnosticsLog(options.stateRoot),
     VPP_EVE_PROVIDER: provider.providerId ?? OPENCODE_GO_PROVIDER,
     ...(provider.apiKey === undefined ? {} : { OPENCODE_API_KEY: provider.apiKey }),
     ...(baseUrl === undefined ? {} : { VPP_EVE_BASE_URL: baseUrl }),
@@ -128,6 +137,9 @@ export const startPackagedEveRuntime = async (
   )
     throw new Error('EVE_RUNTIME_MISSING');
   mkdirSync(options.stateRoot, { recursive: true });
+  // The runtime writes this one itself, for as long as it runs.
+  const checkLog = () => setAsideWhenFull(providerDiagnosticsLog(options.stateRoot));
+  checkLog();
   const port = await (options.reservePort ?? reserveLoopbackPort)();
   const origin = `http://127.0.0.1:${String(port)}`;
   const child = (options.spawn ?? forkUtilityRuntime)(entry, eveRuntimeEnvironment(options, port));
@@ -148,10 +160,13 @@ export const startPackagedEveRuntime = async (
     child.kill();
     throw new Error('EVE_RUNTIME_UNHEALTHY');
   }
+  const logTimer = setInterval(checkLog, LOG_CHECK_MS);
+  logTimer.unref();
   return {
     port,
     origin,
     shutdown: async () => {
+      clearInterval(logTimer);
       if (exited) return;
       child.kill();
       await new Promise<void>((resolve) => {

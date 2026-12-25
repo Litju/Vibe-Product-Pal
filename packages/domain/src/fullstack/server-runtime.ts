@@ -79,6 +79,17 @@ const databaseFault = (error: unknown): DatabaseFault | null => {
   return null;
 };
 
+/** The database ends one of two requests that wait for each other and undoes it, so it can run again. */
+export const retried = async <T>(work: () => PromiseLike<T>): Promise<T> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt === 3 || !['40P01', '40001'].includes(databaseFault(error)?.code ?? '')) throw error;
+    }
+  }
+};
+
 const fieldMessages = (constraint: string, message: string): FieldErrors => {
   const fields: FieldErrors = {};
   for (const name of constraintFields[constraint] ?? []) fields[name] = message;
@@ -102,6 +113,11 @@ export const databaseError = (error: unknown, method: string): ApiError | null =
       return new ApiError(422, 'VALIDATION_FAILED', rule ?? 'A value breaks a business rule.', fieldMessages(fault.constraint, rule ?? 'breaks a business rule'));
     case '23502':
       return new ApiError(422, 'VALIDATION_FAILED', 'A required value is missing.', fieldMessages(fault.constraint, 'is required'));
+    case '40P01':
+    case '40001':
+      return new ApiError(409, 'CONFLICT', 'Someone else changed this at the same time. Try again.');
+    case '22021':
+      return new ApiError(422, 'VALIDATION_FAILED', 'Text contains a character that cannot be stored.');
     case '22001':
     case '22003':
     case '22007':
@@ -341,7 +357,9 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 `;
 
-export const DEV_TS = `import { createServer } from 'node:http';
+export const DEV_TS = `import { realpathSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve, sep } from 'node:path';
 import { getRequestListener } from '@hono/node-server';
 import { createServer as createViteServer } from 'vite';
 import { createApp } from './app.ts';
@@ -350,25 +368,80 @@ import { runMigrations } from './migrate.ts';
 
 const host = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 3000);
+const root = process.cwd();
 const opened = await openDatabase();
 await runMigrations(opened);
 const apiListener = getRequestListener(createApp(opened.db).fetch);
 
+/** The folders the page is made of. Vite would send every other file of this folder as well. */
+const PAGE_FOLDERS = ['src', 'public', 'node_modules'].map((name) => join(root, name));
+const real = (path: string): string => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+};
+const dataDir = real(resolve(process.env.DATA_DIR ?? './data'));
+const isInside = (folder: string, path: string): boolean => path === folder || path.startsWith(folder + sep);
+const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+
+/**
+ * The address Vite may answer, or null. The database, the server and everything else in this
+ * folder stay out of reach, whatever the address asks for in its query or however it is encoded.
+ */
+const pageAddress = (url: string): string | null => {
+  let path: string;
+  try {
+    path = decodeURIComponent(url.split('?')[0] ?? '');
+  } catch {
+    return null;
+  }
+  // Spellings that Vite could read as another file than the one checked here.
+  if (!path.startsWith('/') || path.split('/').some((part) => part === '.' || part === '..')) return null;
+  if (path.includes('//') || /[%#\\\\\\0]/u.test(path)) return null;
+  if (path.startsWith('/@vite/') || path === '/@react-refresh' || path.startsWith('/@id/__x00__')) return url;
+  const file = join(root, path);
+  if (PAGE_FOLDERS.some((folder) => isInside(folder, file)))
+    return isInside(dataDir, real(file)) ? null : url;
+  if (path === '/index.html') return url;
+  // A file of public/ has its address at the top. Any other path without an extension is a screen.
+  if (isFile(join(root, 'public', path))) return isInside(dataDir, real(join(root, 'public', path))) ? null : url;
+  return extname(path) !== '' || path.startsWith('/@') || isFile(file) ? null : '/index.html';
+};
+
 const httpServer = createServer((request, response) => {
   const path = request.url ?? '/';
-  if (path === '/api' || path.startsWith('/api/')) {
+  if (path === '/api' || path.startsWith('/api/') || path.startsWith('/api?')) {
     void apiListener(request, response);
     return;
   }
-  vite.middlewares(request, response, () => {
+  const address = pageAddress(path);
+  const notFound = (): void => {
     response.statusCode = 404;
     response.end('Not found');
-  });
+  };
+  if (address === null) return notFound();
+  request.url = address;
+  vite.middlewares(request, response, notFound);
 });
 const vite = await createViteServer({
-  root: process.cwd(),
+  root,
   appType: 'spa',
-  server: { middlewareMode: true, hmr: { server: httpServer } },
+  server: {
+    middlewareMode: true,
+    hmr: { server: httpServer },
+    fs: { strict: true, allow: [...PAGE_FOLDERS, join(root, 'index.html')] },
+  },
+  plugins: [
+    {
+      name: 'no-files-over-the-socket',
+      // Reloading needs only messages to the page. Vite also answers requests for any file there.
+      configureServer: (server) => {
+        server.environments.client.fetchModule = () => Promise.reject(new Error('Not available.'));
+      },
+    },
+  ],
 });
 
 httpServer.listen(port, host, () => {
