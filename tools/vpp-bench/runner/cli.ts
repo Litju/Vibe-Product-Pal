@@ -9,6 +9,7 @@ import { judge } from '../oracles/index.ts';
 import { SUITES, type Task } from '../spec/types.ts';
 import { buildImages, checkDocker, custody, leftovers, removeLeftovers, room } from './box.ts';
 import { BENCH, readTree, REPOSITORY, writeTree } from './files.ts';
+import { FITNESS } from './fitness.ts';
 import {
   findLeaks,
   HOLDOUT_VARIABLE,
@@ -45,6 +46,8 @@ const { positionals, values } = parseArgs({
     out: { type: 'string' },
     plan: { type: 'string' },
     approval: { type: 'string' },
+    ledger: { type: 'string' },
+    days: { type: 'string' },
     key: { type: 'string' },
     'stand-in': { type: 'string' },
     judge: { type: 'boolean', default: false },
@@ -296,8 +299,12 @@ const HELP = `usage: pnpm -C tools/vpp-bench run bench <command>
                                  --project <folder it worked in>, when nothing was to change
   export-check <folder>          judge the sample app the product exports without a model
   owner-key <file>               make the owner's key: the private half goes to <file>
+  ledger <plan>                  open the ledger of a plan on the computer that will run it,
+                                 once, and show its name
   statement <plan>               what an approval of this plan covers, as it stands now
-  approve <plan> --key <file> --out <file>     the owner signs that statement
+  approve <plan> --key <file> --out <file>     the owner signs that statement.
+                                 --days <n>: how long it is good for (3, at most 14)
+                                 --ledger <name>: when another computer runs the plan
   live --plan <file> --approval <file> <task>  one live trial of an approved plan
   live --stand-in <kind> <task>  the same path with no model behind it. <kind> is
                                  reference (does the task), talk or outage
@@ -399,8 +406,10 @@ const main = async (): Promise<boolean> => {
       say(
         `${result.outcome} ${result.checks.filter(({ status }) => status === 'met').length}/${result.checks.length}`,
       );
+      const reading = FITNESS[task.suite].say;
+      say(reading);
       if (values.out !== undefined)
-        writeFileSync(resolve(values.out), `${JSON.stringify(result, null, 2)}\n`);
+        writeFileSync(resolve(values.out), `${JSON.stringify({ ...result, reading }, null, 2)}\n`);
       return result.outcome === 'PASS';
     }
     case 'export-check': {
@@ -417,11 +426,17 @@ const main = async (): Promise<boolean> => {
       say(`The public half is in ${OWNER_KEY}. Commit it. Nobody but you needs ${args[0]}.`);
       return true;
     }
+    case 'ledger': {
+      const { readPlan } = await import('./trial.ts');
+      const { openLedger } = await import('./totals.ts');
+      say(openLedger(readPlan(resolve(args[0] ?? '')).plan.run));
+      return true;
+    }
     case 'statement': {
       const { statementOf } = await import('./trial.ts');
       say(
         JSON.stringify(
-          statementOf(resolve(args[0] ?? ''), resolve(values['product-root'])),
+          statementOf(resolve(args[0] ?? ''), resolve(values['product-root']), values.ledger),
           null,
           2,
         ),
@@ -429,16 +444,26 @@ const main = async (): Promise<boolean> => {
       return true;
     }
     case 'approve': {
-      const { signStatement } = await import('./approval.ts');
+      const { DAYS, signStatement } = await import('./approval.ts');
       const { statementOf } = await import('./trial.ts');
       if (values.key === undefined || values.out === undefined)
         throw new Error('approve takes --key <private key> and --out <file>');
-      const statement = statementOf(resolve(args[0] ?? ''), resolve(values['product-root']));
+      const statement = statementOf(
+        resolve(args[0] ?? ''),
+        resolve(values['product-root']),
+        values.ledger,
+      );
+      const days = values.days === undefined ? DAYS : Number(values.days);
       say(JSON.stringify(statement, null, 2));
+      say(
+        `Good for ${days} days from now. This guards against mistakes, not against whoever runs it:`,
+      );
+      say('only a limit on spending that you set at the provider does that.');
       const approval = signStatement(
         statement,
         resolve(values.key),
         await secret('To approve exactly this, give the passphrase of your key: '),
+        { days },
       );
       writeFileSync(resolve(values.out), `${JSON.stringify(approval, null, 2)}\n`, { flag: 'wx' });
       say(`Approved. The signature is in ${values.out}.`);
@@ -495,6 +520,7 @@ const main = async (): Promise<boolean> => {
         ...(values.project === undefined ? {} : { project: values.project }),
       });
       say(`${record.outcome} (${record.failure}) ${record.task.id}`);
+      say(record.reading ?? '');
       return record.outcome === 'PASS';
     }
     case 'replay': {

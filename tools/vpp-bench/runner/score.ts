@@ -1,20 +1,30 @@
 /** Counts results the way the frozen protocol says, and refuses what it rules out. */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Suite } from '../spec/types.ts';
 import { BENCH, sha256, stable } from './files.ts';
+import { FITNESS } from './fitness.ts';
 import { type Limits, OUTCOMES, type Outcome, type TrialRecord } from './record.ts';
 
-const PROTOCOL = join(BENCH, 'spec', 'protocol-v1.json');
-const PIN = join(BENCH, 'spec', 'protocol-v1.sha256');
+/** The version in force is the last. The earlier ones are kept as they were frozen. */
+const VERSIONS = ['protocol-v1', 'protocol-v2'] as const;
+const PROTOCOL = join(BENCH, 'spec', `${VERSIONS.at(-1)}.json`);
 
 /** The hash of what the protocol says, whatever its spacing or line ends. */
 export const protocolHash = (path = PROTOCOL): string =>
   sha256(stable(JSON.parse(readFileSync(path, 'utf8'))));
-export const pinnedProtocol = (): string => readFileSync(PIN, 'utf8').trim();
+export const pinnedProtocol = (name: string = VERSIONS.at(-1)!): string =>
+  readFileSync(join(BENCH, 'spec', `${name}.sha256`), 'utf8').trim();
+/** The hash of the version in force, when it and every earlier one are as they were frozen. */
 export const requireFrozen = (hash = protocolHash()): string => {
-  if (hash !== pinnedProtocol())
+  const changed = VERSIONS.filter(
+    (name) =>
+      (name === VERSIONS.at(-1) ? hash : protocolHash(join(BENCH, 'spec', `${name}.json`))) !==
+      pinnedProtocol(name),
+  );
+  if (changed.length > 0)
     throw new Error(
-      'PROTOCOL_CHANGED: spec/protocol-v1.json is not the frozen one. Make a new version instead.',
+      `PROTOCOL_CHANGED: spec/${changed[0]}.json is not the frozen one. Make a new version instead.`,
     );
   return hash;
 };
@@ -54,6 +64,8 @@ export const counted = (
   for (const [key, attempts] of groups) {
     if (attempts.length > 2)
       throw new Error(`${key} was tried ${attempts.length} times; one repeat is allowed`);
+    if (attempts.some(({ attempt }, at) => attempt !== at + 1))
+      throw new Error(`${key} has attempt ${attempts.at(-1)!.attempt} without the one before it`);
     if (attempts.length === 2 && attempts[0]!.outcome !== 'INVALID')
       throw new Error(`${key} was repeated although its first try was valid`);
     chosen.push(attempts.find(({ outcome }) => outcome !== 'INVALID') ?? attempts.at(-1)!);
@@ -69,7 +81,8 @@ export interface Tally {
   readonly tasks: number;
   /** Null below the smallest number of tasks the protocol allows a rate for. */
   readonly rate: { readonly value: number; readonly interval: readonly [number, number] } | null;
-  readonly range: readonly [number, number];
+  /** Null, like the rate and `consistent`, for a suite whose judge was not found fit for it. */
+  readonly range: readonly [number, number] | null;
   /** With several trials: tasks that passed every time, among those with a result every time. */
   readonly consistent: { readonly solved: number; readonly of: number } | null;
 }
@@ -83,7 +96,7 @@ const solved = (outcomes: readonly Outcome[]): boolean | undefined =>
   outcomes.some((outcome) => outcome !== 'PASS' && outcome !== 'FAIL')
     ? undefined
     : outcomes.every((outcome) => outcome === 'PASS');
-export const tally = (tried: readonly Tried[]): Tally => {
+export const tally = (tried: readonly Tried[], rates = true): Tally => {
   const counts = Object.fromEntries(
     OUTCOMES.map((name) => [name, tried.filter(({ outcome }) => outcome === name).length]),
   ) as Record<Outcome, number>;
@@ -103,10 +116,16 @@ export const tally = (tried: readonly Tried[]): Tally => {
     scorable,
     tasks,
     // The interval is as wide as the number of tasks makes it, however often each was tried.
-    rate: tasks < SMALLEST ? null : { value, interval: wilson(value * tasks, tasks) },
-    range: planned === 0 ? [0, 1] : [counts.PASS / planned, (planned - counts.FAIL) / planned],
+    rate: !rates || tasks < SMALLEST ? null : { value, interval: wilson(value * tasks, tasks) },
+    range: !rates
+      ? null
+      : planned === 0
+        ? [0, 1]
+        : [counts.PASS / planned, (planned - counts.FAIL) / planned],
     consistent:
-      byTask.length === planned ? null : { solved: every.filter(Boolean).length, of: every.length },
+      !rates || byTask.length === planned
+        ? null
+        : { solved: every.filter(Boolean).length, of: every.length },
   };
 };
 
@@ -122,6 +141,23 @@ export interface Planned {
 const groupOf = ({ mode, track, split, suite }: Omit<Planned, 'task' | 'trial'>): string =>
   `${mode} / ${track} / ${split} / ${suite}`;
 
+/** What a reader has to know about the results of a suite. Unknown suites are fit for nothing. */
+const fitnessOf = (suite: string): { readonly rates: boolean; readonly say: string } =>
+  FITNESS[suite as Suite] ?? { rates: false, say: 'Nobody has measured the judge of this suite.' };
+
+/** The records of one run by one product. Each side of a comparison has to be that. */
+const oneRun = (records: readonly TrialRecord[], refuse: (text: string) => never): void => {
+  if (new Set(records.map(({ run }) => run)).size > 1)
+    refuse('the records are from more than one run');
+  for (const { product, provenance, approvedBy, approval, task, trial } of records) {
+    if ('changed' in product && product.changed)
+      refuse(`${task.id}#${trial} was run on a product that had changes beside its commit`);
+    if (provenance === 'live' && (approvedBy === undefined || approval === undefined))
+      refuse(`${task.id}#${trial} is a live trial without the approval it ran under`);
+  }
+  if (new Set(records.map(({ approval, approvedBy }) => stable([approval, approvedBy]))).size > 1)
+    refuse('the records were not run under one approval');
+};
 /** What has to be the same in all records of one side before they are counted together. */
 const sameWay = (records: readonly TrialRecord[], refuse: (text: string) => never): void => {
   const same = (what: string, pick: (record: TrialRecord) => unknown): void => {
@@ -132,6 +168,7 @@ const sameWay = (records: readonly TrialRecord[], refuse: (text: string) => neve
   same('model', ({ model }) => model);
   same('evaluator', ({ versions }) => versions.evaluator);
   same('runner', ({ versions }) => versions.runner);
+  same('set of container images', ({ versions }) => versions.images);
   same('kind of run', ({ provenance }) => provenance);
   for (const [id, own] of Map.groupBy(records, ({ task }) => task.id)) {
     if (new Set(own.map(({ task }) => task.fingerprint)).size > 1)
@@ -149,6 +186,8 @@ export interface Report {
   /** Failures belong to their group and are not added up either. */
   readonly groups: readonly {
     readonly name: string;
+    /** What the results of this suite may be used for. */
+    readonly reading: string;
     readonly tally: Tally;
     readonly failures: Readonly<Record<string, number>>;
   }[];
@@ -166,6 +205,7 @@ export const report = (plan: readonly Planned[], records: readonly TrialRecord[]
   for (const record of records)
     if (record.versions.protocol !== protocol)
       refuse(`${record.task.id} was run under another protocol`);
+  oneRun(records, refuse);
   sameWay(records, refuse);
   const { chosen, setAside } = counted(records);
   const byKey = new Map(chosen.map((record) => [keyOf(record), record]));
@@ -185,11 +225,13 @@ export const report = (plan: readonly Planned[], records: readonly TrialRecord[]
       const own = entries.flatMap(({ task, trial }) => byKey.get(`${task}#${trial}`) ?? []);
       return {
         name,
+        reading: fitnessOf(entries[0]!.suite).say,
         tally: tally(
           entries.map(({ task, trial }) => ({
             task,
             outcome: byKey.get(`${task}#${trial}`)?.outcome ?? 'NOT_RUN',
           })),
+          fitnessOf(entries[0]!.suite).rates,
         ),
         failures: Object.fromEntries(
           [...Map.groupBy(own, ({ failure }) => failure)].map(([failure, items]) => [
@@ -211,6 +253,7 @@ export const report = (plan: readonly Planned[], records: readonly TrialRecord[]
     setAside: setAside.length,
     notes: [
       'Groups are not added up.',
+      'A group whose rate, range and comparison are missing on purpose says so under "reading".',
       "Whether a repository's own tests ran is read from its own output.",
       'Tasks of one family are alike, so an interval is narrower than it should be.',
       ...chosen.flatMap((record) =>
@@ -230,14 +273,27 @@ export interface Comparison {
   readonly neither: number;
   readonly onlyFirst: number;
   readonly onlySecond: number;
+  /** Trials that one side does not have, or that are no result on one side. */
+  readonly unpaired: readonly { readonly trial: string; readonly why: string }[];
   readonly p: number | null;
   readonly conclusion: string;
 }
+export interface Compared {
+  readonly groups: readonly Comparison[];
+  /** Suites whose judge was not found fit for a comparison. Their results are not set side by side. */
+  readonly notCompared: readonly {
+    readonly name: string;
+    readonly trials: number;
+    readonly why: string;
+  }[];
+}
+const isResult = (record: TrialRecord | undefined): boolean =>
+  record?.outcome === 'PASS' || record?.outcome === 'FAIL';
 /** Refuses to set side by side what was not measured in the same way. */
 export const compare = (
   first: readonly TrialRecord[],
   second: readonly TrialRecord[],
-): Comparison[] => {
+): Compared => {
   const frozen = requireFrozen();
   const all = [...first, ...second];
   const refuse = (text: string): never => {
@@ -246,8 +302,10 @@ export const compare = (
   if (first.length === 0 || second.length === 0) refuse('there is nothing to compare');
   if (all.some(({ versions }) => versions.protocol !== frozen))
     refuse('the protocol differs from the frozen one');
-  sameWay(first, refuse);
-  sameWay(second, refuse);
+  for (const side of [first, second]) {
+    oneRun(side, refuse);
+    sameWay(side, refuse);
+  }
   // Only the product may be another one on the other side.
   sameWay(
     all.map((record) => ({ ...record, product: all[0]!.product })),
@@ -256,39 +314,71 @@ export const compare = (
   const [a, b] = [first, second].map(
     (records) => new Map(counted(records).chosen.map((record) => [keyOf(record), record])),
   ) as [Map<string, TrialRecord>, Map<string, TrialRecord>];
-  const paired = [...a].flatMap(([key, one]) => {
-    const other = b.get(key);
-    return other === undefined ? [] : [{ one, other }];
-  });
-  return [...Map.groupBy(paired, ({ one }) => groupOf(one.task))].map(([name, group]) => {
-    const pairs = group.filter(({ one, other }) =>
-      [one, other].every(({ outcome }) => outcome === 'PASS' || outcome === 'FAIL'),
-    ).length;
-    let [both, neither, onlyFirst, onlySecond] = [0, 0, 0, 0];
-    for (const trials of Map.groupBy(group, ({ one }) => one.task.id).values()) {
-      const left = solved(trials.map(({ one }) => one.outcome));
-      const right = solved(trials.map(({ other }) => other.outcome));
-      if (left === undefined || right === undefined) continue;
-      if (left) right ? (both += 1) : (onlyFirst += 1);
-      else right ? (onlySecond += 1) : (neither += 1);
-    }
-    const different = onlyFirst + onlySecond;
-    const p = different < 6 ? null : mcnemar(onlyFirst, onlySecond);
-    return {
+  const trials = [...new Set([...a.keys(), ...b.keys()])].map((key) => ({
+    key,
+    one: a.get(key),
+    other: b.get(key),
+    task: (a.get(key) ?? b.get(key))!.task,
+  }));
+  const [fit, unfit] = [true, false].map((wanted) =>
+    trials.filter(({ task }) => fitnessOf(task.suite).rates === wanted),
+  ) as [typeof trials, typeof trials];
+  return {
+    groups: [...Map.groupBy(fit, ({ task }) => groupOf(task))].map(([name, group]) => {
+      const unpaired = group
+        .filter(({ one, other }) => !isResult(one) || !isResult(other))
+        .map(({ key, one, other }) => ({
+          trial: key,
+          why: [one, other]
+            .map((record, at) =>
+              isResult(record)
+                ? undefined
+                : `the ${at === 0 ? 'first' : 'second'} side ${record === undefined ? 'did not run it' : `has ${record.outcome}`}`,
+            )
+            .filter((why) => why !== undefined)
+            .join(', '),
+        }));
+      let [both, neither, onlyFirst, onlySecond, without] = [0, 0, 0, 0, 0];
+      for (const own of Map.groupBy(group, ({ task }) => task.id).values()) {
+        const [left, right] = [
+          solved(own.map(({ one }) => one?.outcome ?? 'NOT_RUN')),
+          solved(own.map(({ other }) => other?.outcome ?? 'NOT_RUN')),
+        ];
+        if (left === undefined || right === undefined) without += 1;
+        else if (left) right ? (both += 1) : (onlyFirst += 1);
+        else right ? (onlySecond += 1) : (neither += 1);
+      }
+      const different = onlyFirst + onlySecond;
+      const p = different < 6 ? null : mcnemar(onlyFirst, onlySecond);
+      const [more, less] = [Math.max(onlyFirst, onlySecond), Math.min(onlyFirst, onlySecond)];
+      // As if every task that cannot be compared had gone against the side that is ahead.
+      const holds = more > less + without && mcnemar(more, less + without) < 0.05;
+      const missing =
+        without === 0 ? '' : ` ${without} more had no result on both sides and are listed.`;
+      return {
+        name,
+        pairs: group.length - unpaired.length,
+        tasks: both + neither + different,
+        both,
+        neither,
+        onlyFirst,
+        onlySecond,
+        unpaired,
+        p,
+        conclusion:
+          p === null
+            ? `No conclusion: only ${different} tasks differ, and it takes 6.${missing}`
+            : p >= 0.05
+              ? `No difference was shown.${missing}`
+              : holds
+                ? `The ${onlyFirst > onlySecond ? 'first' : 'second'} side passed more of these tasks.${missing}`
+                : `No conclusion: the ${onlyFirst > onlySecond ? 'first' : 'second'} side passed more of the tasks that can be compared, but the ${without} without a result on both sides could turn that round.`,
+      };
+    }),
+    notCompared: [...Map.groupBy(unfit, ({ task }) => groupOf(task))].map(([name, group]) => ({
       name,
-      pairs,
-      tasks: both + neither + different,
-      both,
-      neither,
-      onlyFirst,
-      onlySecond,
-      p,
-      conclusion:
-        p === null
-          ? `No conclusion: only ${different} tasks differ, and it takes 6.`
-          : p < 0.05
-            ? `The ${onlyFirst > onlySecond ? 'first' : 'second'} side passed more of these tasks.`
-            : 'No difference was shown.',
-    };
-  });
+      trials: group.length,
+      why: fitnessOf(group[0]!.task.suite).say,
+    })),
+  };
 };

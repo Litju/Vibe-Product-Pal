@@ -6,6 +6,8 @@ export interface LedgerSlot {
   readonly slot: number;
   readonly outcome: string;
   readonly status?: number;
+  /** What was asked for, without the address of the provider. */
+  readonly route?: string;
   readonly session?: string;
   readonly tokens?: Spent;
 }
@@ -30,7 +32,11 @@ export interface Gateway {
   ledger(): RequestLedger;
   stop(): Promise<void>;
 }
-export declare function tokensOf(sentBytes: number, answer: string): Spent;
+export declare function tokensOf(
+  sentBytes: number,
+  answer: string,
+  more?: { readonly broken?: boolean; readonly text?: number },
+): Spent;
 export declare function readLedger(directory: string): RequestLedger;
 export declare function startProviderGateway(options: {
   readonly directory: string;

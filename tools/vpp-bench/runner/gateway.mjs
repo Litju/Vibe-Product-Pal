@@ -48,11 +48,15 @@ export const OUTCOMES = Object.freeze([
   'run-cancelled',
 ]);
 
+/** Plain text has four or so bytes to a token. A report of less than one for sixteen is not true. */
+const FEWEST_BYTES = 16;
 /**
- * Tokens as the provider reports them in the answer, streamed or not. Without a report the bytes
- * of both sides count, three to a token, so a silent provider can never make a run look cheap.
+ * Tokens as the provider reports them in the answer, streamed or not. A side it reports nothing or
+ * nought for counts by its bytes, three to a token, so a silent provider can never make a run look
+ * cheap. When the answer broke off, what came in counts at least as much, because a report given
+ * on the way does not hold the rest. `text` is what was sent without its pictures.
  */
-export const tokensOf = (sentBytes, answer) => {
+export const tokensOf = (sentBytes, answer, { broken = false, text = 0 } = {}) => {
   let input = null;
   let output = null;
   for (const [, name, count] of answer.matchAll(
@@ -62,12 +66,18 @@ export const tokensOf = (sentBytes, answer) => {
       input = Math.max(input ?? 0, Number(count));
     else output = Math.max(output ?? 0, Number(count));
   }
-  if (input !== null || output !== null)
+  const received = Buffer.byteLength(answer);
+  if (!input && !output)
     return {
-      reported: { input: input ?? 0, output: output ?? 0 },
-      counted: (input ?? 0) + (output ?? 0),
+      reported: input === null && output === null ? null : { input: 0, output: 0 },
+      counted: Math.ceil((sentBytes + received) / 3),
     };
-  return { reported: null, counted: Math.ceil((sentBytes + Buffer.byteLength(answer)) / 3) };
+  const sent = Math.max(input || Math.ceil(sentBytes / 3), Math.ceil(text / FEWEST_BYTES));
+  const back = Math.ceil(received / 3);
+  return {
+    reported: { input: input ?? 0, output: output ?? 0 },
+    counted: sent + (broken ? Math.max(output ?? 0, back) : output || back),
+  };
 };
 
 /** Creates a file only when it does not exist, and returns once it is on disk. */
@@ -208,6 +218,12 @@ export const startProviderGateway = async ({
     controller.cancelRun = () => abort('run-cancelled');
     controller.endTask = () => abort('task-ended');
     const from = Date.now();
+    const chunks = [];
+    const spentOn = (broken) =>
+      tokensOf(body.length, Buffer.concat(chunks).toString('utf8'), {
+        broken,
+        text: Buffer.byteLength(body.toString('utf8').replace(/data:[^"]*/gu, '')),
+      });
     const timer = setTimeout(() => abort('provider-timeout'), requestTimeoutMs);
     response.once('close', () => {
       // The product waits so long and no longer. Then it was the provider that did not answer.
@@ -232,7 +248,6 @@ export const startProviderGateway = async ({
       });
       const contentType = reply.headers.get('content-type') ?? 'application/json';
       response.writeHead(reply.status, { 'content-type': contentType });
-      const chunks = [];
       for await (const chunk of reply.body ?? []) {
         chunks.push(Buffer.from(chunk));
         response.write(chunk);
@@ -245,7 +260,7 @@ export const startProviderGateway = async ({
           ...answer,
           body: answer.body.toString('base64'),
         });
-      const spent = tokensOf(body.length, answer.body.toString('utf8'));
+      const spent = spentOn(false);
       tokens += spent.counted;
       finish(reply.ok ? 'answered' : 'provider-error', {
         status: reply.status,
@@ -255,8 +270,8 @@ export const startProviderGateway = async ({
       response.end();
       return reply.ok ? answer : null;
     } catch (error) {
-      // What was sent was spent, whether or not an answer came back.
-      const spent = { reported: null, counted: Math.ceil(body.length / 3) };
+      // What was sent and what came back was spent, whether or not the answer had an end.
+      const spent = spentOn(true);
       tokens += spent.counted;
       const outcome = finish(reason ?? 'connection-lost', {
         tokens: spent,
@@ -360,6 +375,7 @@ export const startProviderGateway = async ({
         key: key.slice(0, 16),
         session,
         bytes: body.length,
+        route,
         ...(task === null ? {} : { task: task.label }),
       });
       if (slot === null) {
