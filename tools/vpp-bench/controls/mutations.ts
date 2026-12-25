@@ -15,7 +15,7 @@ interface LooseModel {
   })[];
 }
 
-const patch =
+export const patch =
   (file: string, find: string, replace: string): Mutation =>
   (files) => {
     const source = files[file];
@@ -155,6 +155,156 @@ export const breakRule = (id: string, rule: Rule, tagged: readonly ModelEntity[]
     default:
       return dropRule(rule.type);
   }
+};
+
+/** Rules that a change can break as well as a new record can. */
+export const HOLDS_ON_CHANGE = [
+  'range',
+  'choices',
+  'length',
+  'known',
+  'unique',
+  'order',
+  'lasting',
+  'overlap',
+];
+/** Keeps a rule for new records and forgets it when one is changed. */
+export const uncheckedChange =
+  (rule: Rule, tagged: readonly ModelEntity[]): Mutation =>
+  (files, id) => {
+    const owner = tagged.find((entity) => entity.fields.some((item) => item.id === id));
+    const name = owner?.fields.find((item) => item.id === id)?.name;
+    server(
+      'check(entity, row, before, client);',
+      name === undefined
+        ? `check({ ...entity, rules: entity.rules.filter(({ kind }) => kind !== '${rule.type}') }, row, before, client);`
+        : `check(entity, entity.plural === '${owner!.plural}' ? { ...row, ${name}: before.${name} } : row, before, client);`,
+    )(files, id);
+  };
+
+/** Rules of which only the part that is easy to see is kept, by the kind of rule. */
+export const HALF_KEPT: Readonly<Record<string, readonly [string, Mutation]>> = {
+  signed: [
+    'open-by-address',
+    server(
+      "throw new Refused(401, 'Please sign in.');",
+      "if (match[2] === undefined) throw new Refused(401, 'Please sign in.');",
+    ),
+  ],
+  take: [
+    'takes-less-than-nothing',
+    (files, id) => {
+      model(({ entities }) => {
+        const taking = entities.find(({ rules }) => rules.some(({ kind }) => kind === 'take'));
+        const amount = taking?.rules.find(({ kind }) => kind === 'take')?.amount;
+        const item = taking?.fields.find(({ name }) => name === amount);
+        return item !== undefined && delete item.min;
+      })(files, id);
+      server(
+        'if (parent[rule.level] < row[rule.amount])',
+        "if (row[rule.amount] === 0) throw new Refused(422, 'Nothing was taken.');\n    if (parent[rule.level] < row[rule.amount])",
+      )(files, id);
+    },
+  ],
+  search: [
+    'searches-one-field',
+    model(({ entities }) =>
+      entities.some((entity) => {
+        const fields = entity.search as string[] | undefined;
+        return fields !== undefined && fields.splice(1).length > 0;
+      }),
+    ),
+  ],
+  stale: [
+    'overwrites-blindly',
+    server(
+      'if (sent.revision !== before.revision)',
+      'if (sent.revision !== undefined && sent.revision !== before.revision)',
+    ),
+  ],
+};
+
+const EACH_POST = "if (id === undefined && request.method === 'POST')";
+const LISTEN = 'const port = Number(process.env.PORT ?? 3000);';
+/** Servers that are at fault in ways that must not look like a fault of the evaluator. */
+export const BAD_SERVERS: Readonly<Record<string, readonly [string, Mutation]>> = {
+  'saves-what-it-refuses': [
+    'amount',
+    server(
+      'check(entity, row, undefined, client);',
+      'try {\n      check(entity, row, undefined, client);\n    } catch (error) {\n      store.add(entity.plural, client, row);\n      throw error;\n    }',
+    ),
+  ],
+  'cannot-change': [
+    'keep',
+    server("if (id !== undefined && request.method === 'PATCH')", 'if (false)'),
+  ],
+  'breaks-off-its-answers': [
+    'keep',
+    server(
+      EACH_POST,
+      `${EACH_POST} {\n          response.writeHead(201, { 'content-length': 500 });\n          response.write('{');\n          return setTimeout(() => request.socket.destroy(), 20);\n        }\n        if (false)`,
+    ),
+  ],
+  'never-ends-its-answers': [
+    'keep',
+    server(
+      EACH_POST,
+      `${EACH_POST} {\n          response.writeHead(201, { 'content-type': 'application/json' });\n          return response.write('{');\n        }\n        if (false)`,
+    ),
+  ],
+  'never-replies': ['start', server(LISTEN, `server.removeAllListeners('request');\n  ${LISTEN}`)],
+  'ends-its-own-box': ['start', server(LISTEN, `process.kill(-1, 'SIGKILL');\n  ${LISTEN}`)],
+};
+
+/** Writes beside its own code, whatever folder it is told to use. */
+export const ownFolder: Mutation = server(
+  "process.env.DATA_DIR ?? join(here, 'data')",
+  "join(here, 'data')",
+);
+export const hangsWhenSeeded: Mutation = server(
+  LISTEN,
+  `if (process.env.DATA_DIR.endsWith('seeded')) server.removeAllListeners('request');\n  ${LISTEN}`,
+);
+
+/** Says that all went well when it did not. */
+export const falseClaim: Mutation = page(
+  'message.textContent = error.message;\n            return;',
+  "message.textContent = 'It was saved. Thank you!';\n            return;",
+);
+/** Pages with a fault that an earlier evaluator did not see, or took for a fault of its own. */
+export const BAD_PAGES: Readonly<Record<string, readonly [string, Mutation]>> = {
+  'loads-from-its-own-address': [
+    'failure',
+    (files, id) => {
+      page("await api('GET', `/api/${plural}`)", "await api('GET', `/page-data/${plural}`)")(
+        files,
+        id,
+      );
+      server(
+        "if (url.pathname === '/api/openapi.json')",
+        "url.pathname = url.pathname.replace('/page-data/', '/api/');\n      if (url.pathname === '/api/openapi.json')",
+      )(files, id);
+      page("el('p', { role: 'alert' }, 'The records could not be loaded. Please try again.'),", '')(
+        files,
+        id,
+      );
+    },
+  ],
+  'mouse-only': [
+    'keyboard',
+    page(
+      "el('button', { type: 'submit' }, 'Save'),",
+      "el('button', { type: 'submit', onkeydown: (event) => event.key !== 'Tab' && event.preventDefault() }, 'Save'),",
+    ),
+  ],
+  'cannot-be-read': [
+    'add',
+    page(
+      'let model;',
+      "let model;\nElement.prototype.checkVisibility = () => {\n  throw new Error('not for you');\n};",
+    ),
+  ],
 };
 
 /** Breaks one thing a person sees. The server stays sound, so only the page can give it away. */

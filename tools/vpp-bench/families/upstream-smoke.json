@@ -31,7 +31,7 @@
       "rules": {
         "keep": { "say": "A product has a name, a price such as 19.50 and a description.", "type": "keep", "in": "product" },
         "price": { "say": "A price is at least 0 and at most 100000.", "type": "range", "in": "product", "field": "price", "accept": [0, 100000], "refuse": [-1, 100000.5] },
-        "search": { "say": "The list of products can be searched with `?q=`: it returns the products whose name or description contains exactly those characters, in upper or lower case. Quotes, percent signs and underscores are ordinary characters.", "type": "search", "in": "product", "field": "name" },
+        "search": { "say": "The list of products can be searched with `?q=`: it returns the products whose name or description contains exactly those characters, in upper or lower case. Quotes, percent signs and underscores are ordinary characters.", "type": "search", "in": "product", "field": "name", "fields": ["name", "about"] },
         "durable": { "say": "Everything saved is still there after the app is stopped and started again.", "type": "durable", "in": "product" }
       },
       "model": {
@@ -105,6 +105,6 @@
     "source": "zero2repo",
     "family": "clinic-slot",
     "starter": "requirements-only",
-    "part": { "level": "tier-1", "intro": "The starter has only a list of requirements, in `REQUIREMENTS.md`. Turn it into a repository somebody else can run. A page is welcome but not asked for.", "rules": ["keep", "order", "overlap", "durable"], "demands": ["readme", "requirements"] }
+    "part": { "level": "tier-1", "intro": "The starter has only a list of requirements, in `REQUIREMENTS.md`. Turn it into a repository somebody else can run. A page is welcome but not asked for.", "rules": ["keep", "order", "overlap", "durable"], "screens": [], "demands": ["readme", "requirements"] }
   }
 ]

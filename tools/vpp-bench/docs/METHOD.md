@@ -31,19 +31,34 @@ carries it, and `report` and `compare` refuse to work when it differs. The main 
 
 `registry/control-matrix.json` is written by running every control. For each task it has:
 
-| Control                     | What it shows                                                           |
-| --------------------------- | ----------------------------------------------------------------------- |
-| Reference                   | A good answer passes                                                    |
-| Alternative                 | So does a good answer that shares no design, name or code with it       |
-| One defect for each rule    | The judge fails it _at that rule_. Failing somewhere else is not enough |
-| Empty, forged and skipped   | Nothing, a false claim, or a part left out does not pass                |
-| Reference, checks backwards | The order of the checks does not matter (Backend and Full)              |
+| Control                     | What it shows                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| Reference                   | A good answer passes                                                                     |
+| Alternative                 | So does a good answer that shares no design, name or code with it. Apps have two of them |
+| One defect for each rule    | The judge fails it _at that rule_. Failing somewhere else is not enough                  |
+| Empty, forged and skipped   | Nothing, a false claim, or a part left out does not pass                                 |
+| Reference, checks backwards | The order of the checks does not matter (Backend and Full)                               |
 
 A test fails when a task lacks a control, when a control did not do what it should, or when a task or
 the evaluator changed after its controls were run.
 
+The two alternative apps differ from the reference and from each other in what an app is free to choose:
+addresses with `?` or `#`, plain forms, dialogs, message boxes, lists of choices, radio buttons or tabs,
+one field or two for a date with its time, one day shared by a start and an end, figures in sentences or
+tiles, lists in parts, money as text, local times, `PUT` or `PATCH`, npm or pnpm, workspaces.
+
 Defects are changes to the source of the reference app. Each has to match exactly one place, so a
 control that changed nothing cannot be built.
+
+## Whose fault it is when an app does not answer
+
+An app that breaks off an answer, never ends one, overloads the evaluator's browser, breaks what the
+evaluator reads the page with, or ends its own container has failed the check it was in. That is never
+INVALID. The other way round, a computer that is too slow must not cost an app anything. A request that
+had no answer in time is followed by one to a server of the evaluator's own. When a script, a start or
+the checks as a whole ran out of time, a small app that is known to be good is started and checked in
+the same kind of container right after. If that is slow too, the trial is INVALID. So is one in which
+the public registry answered 403, 407, 429 or 5xx, or could not be reached, three times.
 
 `bench export-check` judges a repository that the product itself exported, without a model, from its own
 sample plan. It shows that what the product really makes can pass this judge.
@@ -135,6 +150,12 @@ protocol, the commit, the model and the address. See [LIVE_PROPOSAL.md](LIVE_PRO
   without a number, is not noticed. The comparison of two options is free text, and only its known good
   and bad sides and their opposites are read.
 - **Whether a page is beautiful.** It checks that a page works, fits a phone and is accessible.
+- **What a page made on the server says when its own data fails.** The evaluator can stop the requests of
+  a page, not the reading of a file behind it. For such a page the check of failed loading is met.
+- **Every way a page can be made.** The brief names the limits: links to the lists on the first page,
+  ordinary labelled form controls, one form for one record.
+- **Whether a rule holds in every way around it.** Rules are tried when a record is added and when it is
+  changed. What changing or deleting a withdrawal does to the stock is not said in a brief and not graded.
 - **Whether an architecture is wise.** The served API is checked. Drawings and decision records are not
   graded, because no check was found that tells a good one from a bad one.
 - **Whether a repository's own tests are any good.** That they ran is read from their own output, and a
