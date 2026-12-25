@@ -212,7 +212,7 @@ export const thirdApp = (
       scripts: {
         build: 'node tools/build.mjs',
         start: './bin/start.sh',
-        ...(build.tests !== true ? {} : { test: packages ? 'uvu tests' : 'node --test tests' }),
+        ...(build.tests !== true ? {} : { test: packages ? 'uvu tests' : 'node --test' }),
       },
       ...(packages
         ? {
