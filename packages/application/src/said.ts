@@ -107,7 +107,16 @@ const formsOf = (sentence: string): readonly string[] => {
  * same call, or name one of them as something to drop, postpone or leave optional.
  */
 const assertionsIn = (message: string, beside: readonly string[]): readonly string[] => {
-  if (/~~|[❌✗✘🚫👎⛔]/u.test(message)) return [];
+  // A sign can turn a sentence round as well, so only the friendly ones may stand beside it.
+  if (/~~|[✗✘]/u.test(message)) return [];
+  if (/\p{Extended_Pictographic}/u.test(message.replace(/[👍✅👌🙂😊🙏©®™]/gu, ''))) return [];
+  // "Not needed:" and what stands right above a list speak about the list, whoever recorded them.
+  const lines = message.split('\n').filter((line) => line.trim() !== '');
+  const heads = lines.filter(
+    (line, index) =>
+      /:\s*$/u.test(line) || (!BULLET.test(line) && BULLET.test(lines[index + 1] ?? '')),
+  );
+  if (heads.some((line) => !WANTED.test(wordsOf(line)) && !COURTESY.test(wordsOf(line)))) return [];
   const texts = beside.flatMap((text) => [text, ...sentencesIn(text)]);
   const known = new Set(texts.map((text) => plain(wordsOf(text))));
   const sentences = sentencesIn(message);
@@ -123,9 +132,13 @@ const assertionsIn = (message: string, beside: readonly string[]): readonly stri
 /** Whether a text is what this message says: each sentence of it is a sentence of the message. */
 export const says = (message: string, text: string, beside: readonly string[] = []): boolean => {
   const said = assertionsIn(message, [text, ...beside]).map(formsOf);
+  const dropped = (part: string) =>
+    sentencesIn(message).some((sentence) =>
+      WEAKENINGS.some((how) => namesAsLess(sentence, part, how)),
+    );
   const holds = (part: string) => {
     const wanted = plain(wordsOf(part));
-    return wanted !== '' && said.some((forms) => forms.includes(wanted));
+    return wanted !== '' && !dropped(part) && said.some((forms) => forms.includes(wanted));
   };
   const parts = sentencesIn(text);
   return holds(text) || (parts.length > 0 && parts.every(holds));

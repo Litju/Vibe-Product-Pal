@@ -102,23 +102,48 @@ describe('whose words a new item is', () => {
     );
   });
 
-  it('leaves out what the model added to their words, and says so', () => {
-    const { discovery, notes } = act(
-      talk(['We must have email reminders before loans are due.']),
-      requirement('Email reminders before loans are due', {
-        said: 'We must have email reminders',
-        scope: 'out',
-        priority: 'could',
-        detail: 'Sent through a paid SMS vendor',
-      }),
-    );
-    expect(discovery!.items[0]!.content).toEqual({
-      text: 'Email reminders before loans are due',
-      type: 'functional',
-      priority: 'should',
-      scope: 'mvp',
+  it('keeps what the model added to their words apart from them, and says so', () => {
+    const text = 'Email reminders before loans are due';
+    const said = `We must have email reminders before loans are due.`;
+    const detailed = act(talk([said]), requirement(text, { said, detail: 'Sent by a vendor' }));
+    expect(detailed.discovery!.items[0]).toMatchObject({ stamp: { authority: 'user' } });
+    expect(detailed.discovery!.items[0]!.content).not.toHaveProperty('detail');
+    expect(detailed.notes!.join(' ')).toMatch(/left out detail/u);
+    for (const field of [{ scope: 'out' }, { scope: 'later' }, { priority: 'could' }])
+      expect(act(talk([said]), requirement(text, { said, ...field })).discovery!.items[0]).toEqual(
+        expect.objectContaining({
+          stamp: expect.objectContaining({ authority: 'product-pal' }),
+          content: expect.objectContaining(field),
+        }),
+      );
+  });
+
+  it.each([
+    ['Not needed:\n- Online payments', { kind: 'requirement', text: 'Not needed' }],
+    ['Out of scope\n\n- Online payments', { kind: 'requirement', text: 'Out of scope' }],
+    ['Online payments. Nobody liked it.', { kind: 'evidence', text: 'Nobody liked it' }],
+    ['Online payments. I am not sure.', { kind: 'question', text: 'I am not sure' }],
+    ['Online payments. Remove online payments.', undefined],
+    ['Online payments 🤮', undefined],
+  ] as const)('"%s" stays a proposal even with the rest on record', (message, beside) => {
+    const { discovery } = act(talk([message]), {
+      add: [
+        { kind: 'requirement', text: 'Online payments', said: 'Online payments' },
+        ...(beside === undefined ? [] : [beside]),
+      ],
     });
-    expect(notes!.join(' ')).toMatch(/left out scope, priority, detail/u);
+    expect(discovery!.items[0]!.stamp.authority).toBe('product-pal');
+  });
+
+  it('does not make a proposal theirs because they said a detail of it', () => {
+    const before = planOf(act(talk(['Hello']), requirement('Members pay 50 euros')));
+    const said = 'At the desk.';
+    const after = act(
+      talk(['Hello', said]),
+      { change: [{ id: 'req-001', action: 'revise', detail: 'At the desk', said }] },
+      before,
+    );
+    expect(discoveryAuthorityOf(planOf(after).items[0]!)).toBe('product-pal');
   });
 });
 
@@ -275,18 +300,19 @@ describe('what is not settled', () => {
   });
 
   it('answers a question only in the reply to it', () => {
-    const answer = (answered?: string) =>
+    const answer = (answered: string, reply = 'The members') =>
       act(
-        talk(['Hello', 'The members'], answered),
+        talk(['Hello', reply], answered),
         {
-          change: [
-            { id: 'question-001', action: 'resolve', resolution: 'The members', said: 'members' },
-          ],
+          change: [{ id: 'question-001', action: 'resolve', resolution: reply, said: reply }],
         },
         both,
       ).refused === undefined;
     expect(answer('One thing: who pays?')).toBe(true);
     expect(answer('Who runs the desk?')).toBe(false);
+    expect(answer('Who pays? And how much?')).toBe(false);
+    for (const reply of ['I will ask my wife', 'You decide', 'Whatever you think', 'Skip', 'Later'])
+      expect(answer('Who pays?', reply), reply).toBe(false);
   });
 
   it('cannot be removed by Product Pal alone', () => {

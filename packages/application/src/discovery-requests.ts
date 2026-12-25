@@ -178,17 +178,26 @@ const weakeningsIn = (
   ];
 };
 
-/** Every text the plan holds, so that a sentence of the person can be found in it. */
+/**
+ * What says something about the product itself. A sentence kept as evidence, a question or a detail
+ * may be a remark about another sentence, such as "nobody liked it".
+ */
+const TAKES_UP: ReadonlySet<DiscoveryKind> = new Set([
+  'requirement',
+  'person',
+  'need',
+  'criterion',
+]);
+/** The texts of the plan that can take up a sentence, so that a sentence of the person can be found in it. */
 export const planTexts = (payload: unknown): readonly string[] => {
   const read = readPlanDiscovery(payload);
   const lines =
     isRecord(payload) && Array.isArray(payload.decisions) ? payload.decisions.filter(isRecord) : [];
   return [
     ...lines.flatMap(({ value }) => (typeof value === 'string' ? [value] : [])),
-    ...(read.ok ? activeDiscoveryItems(read.value) : []).flatMap(({ content }) => [
-      content.text,
-      ...(content.detail === undefined ? [] : [content.detail]),
-    ]),
+    ...(read.ok ? activeDiscoveryItems(read.value) : []).flatMap(({ kind, content }) =>
+      TAKES_UP.has(kind) ? [content.text] : [],
+    ),
   ];
 };
 
@@ -217,13 +226,12 @@ export const planDiscoveryChanges = (
     ...context.person,
     beside: [
       ...planTexts(payload),
-      ...(request.add ?? []).flatMap(({ text, detail, criteria }) => [
-        text,
-        ...textList(detail),
+      ...(request.add ?? []).flatMap(({ kind, text, criteria }) => [
+        ...(TAKES_UP.has(kind) ? [text] : []),
         ...textList(criteria),
       ]),
-      ...(request.change ?? []).flatMap(({ text, detail, resolution, criteria }) => [
-        ...[text, detail, resolution].flatMap(textList),
+      ...(request.change ?? []).flatMap(({ id, text, criteria }) => [
+        ...(TAKES_UP.has(byId.get(id)?.kind ?? 'question') ? textList(text) : []),
         ...textList(criteria),
       ]),
     ],
@@ -303,24 +311,31 @@ export const planDiscoveryChanges = (
     if (ignored.length > 0)
       notes.push(`"${text}": left out ${ignored.join(', ')}, which a ${entry.kind} does not have.`);
     const found = behind(text, said);
+    // Out of the plan, later or optional is another thing than what they said. It is kept so, as a
+    // proposal: storing it in the first version as theirs would turn "not needed" round.
+    const less = byPerson
+      ? undefined
+      : weakeningsIn(content, discoveryDefaultsFor(entry.kind)).find(
+          ({ how }) => found !== null && !asksTo(person, found, text, how),
+        );
     const authority: DiscoveryAuthority =
       entry.kind === 'assumption' || (entry.assumed === true && found === null)
         ? 'assumption'
-        : byPerson || found !== null
+        : byPerson || (found !== null && less === undefined)
           ? 'user'
           : 'product-pal';
-    // Their words stand behind the text. What the model adds to it has to be in them too.
+    if (less !== undefined)
+      notes.push(
+        `"${text}" is kept as your proposal, because the person did not say its ${less.field}.`,
+      );
+    // Their words stand behind the text. A detail that the model adds has to be in them too.
     const added =
-      found === null || authority !== 'user'
-        ? []
-        : [
-            ...weakeningsIn(content, discoveryDefaultsFor(entry.kind))
-              .filter(({ how }) => !asksTo(person, found, text, how))
-              .map(({ field }) => field),
-            ...(content.detail === undefined || behind(content.detail, said) !== null
-              ? []
-              : (['detail'] as const)),
-          ];
+      found !== null &&
+      authority === 'user' &&
+      content.detail !== undefined &&
+      behind(content.detail, said) === null
+        ? ['detail']
+        : [];
     if (added.length > 0)
       notes.push(
         `"${text}": left out ${added.join(', ')}, because the person did not say that. Ask them, then revise it.`,
@@ -348,9 +363,7 @@ export const planDiscoveryChanges = (
         kind: entry.kind,
         key: `@${index}`,
         content: {
-          ...Object.fromEntries(
-            Object.entries(content).filter(([key]) => !(added as readonly string[]).includes(key)),
-          ),
+          ...Object.fromEntries(Object.entries(content).filter(([key]) => !added.includes(key))),
           ...(reason === undefined ? {} : { reason }),
           text,
           ...(linked.length === 0 ? {} : { links: linked }),
@@ -414,10 +427,11 @@ export const planDiscoveryChanges = (
         // Less of what they asked for takes words that ask for less, not only words about it.
         weaker.every((how) => asksTo(person, found, item.content.text, how)) &&
         (entry.detail === undefined || stands(person, found, entry.detail)) &&
-        (text !== undefined ||
-          weaker.length > 0 ||
-          entry.detail !== undefined ||
-          stands(person, found, item.content.text)));
+        // The stamp covers the whole item. For a proposal, its text has to be theirs as well, and
+        // saying it again says nothing about the other fields of what is theirs already.
+        (owned
+          ? text !== undefined || weaker.length > 0 || entry.detail !== undefined
+          : stands(person, found, text ?? item.content.text)));
     if (entry.action === 'confirm') {
       // The person cannot have agreed, in the same message, to something written after it.
       const early = !byPerson && latest.instructionReference === person.current?.id && !owned;

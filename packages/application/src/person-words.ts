@@ -132,6 +132,13 @@ export const wordsSince = (
     : { quote: said.trim(), messageId: message.id, message: message.text };
 };
 
+/** "I will ask my wife" is a reply and no answer. */
+const leavesOpen = (text: string): boolean =>
+  doesNotKnow(text) ||
+  /\b(?:i ll|i will|let me|ask|check|think|you (?:decide|choose|tell)|up to you|whatever|either|any|skip|pass|later|next|good question|depends|maybe|perhaps|voy a|pregunto|preguntar|decide|decides|elige|lo que|cualquiera|luego|despues|depende|quizas|paso|buena pregunta)\b/u.test(
+    normalizedText(text),
+  );
+
 const isCurrent = (person: PersonWords, found: FoundQuote): boolean =>
   found.messageId === person.current?.id;
 
@@ -160,7 +167,10 @@ export const settles = (
   (saidYesTo(person, 'settle', [question, answer]) ||
     (saysNow(person, answer) &&
       (sides === undefined
-        ? shows(person.answered ?? '', question)
+        ? // With two questions in the message, nobody can tell which one was answered.
+          (person.answered ?? '').split('?').length === 2 &&
+          shows(person.answered!, question) &&
+          !leavesOpen(answer)
         : sides.some((side) => sameText(side, answer)))));
 
 /**
