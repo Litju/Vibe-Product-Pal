@@ -42,9 +42,10 @@ const sandbox = (name: string, status = 'running') => {
     delete: vi.fn(async () => undefined),
   };
 };
+const pauses: number[] = [];
 const create = async (made: ReturnType<typeof sandbox>) => {
   sdk.Sandbox.create.mockResolvedValue(made);
-  return createVercelSandboxFactory().create({
+  return createVercelSandboxFactory(undefined, async (ms) => void pauses.push(ms)).create({
     name: made.name,
     timeoutMs: 1_000,
     ports: [],
@@ -54,7 +55,10 @@ const create = async (made: ReturnType<typeof sandbox>) => {
   });
 };
 const command = { cmd: 'node', args: ['-v'], cwd: '/', timeoutMs: 5_000 };
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  pauses.length = 0;
+});
 
 describe('the Vercel Sandbox factory', () => {
   it('never starts a sandbox that has ended', async () => {
@@ -102,6 +106,28 @@ describe('the Vercel Sandbox factory', () => {
     expect([...(await machine.routes())]).toEqual([[3000, 'https://p3000.vercel.run']]);
     await expect(machine.setPorts([])).rejects.toThrow(/did not change/u);
     await expect(machine.setPorts([4173])).rejects.toThrow(/did not change/u);
+  });
+
+  it('gives the service a few seconds to show a change of addresses', async () => {
+    const machine = await create(sandbox('one'));
+    const showing = (...ports: readonly number[]) => ({
+      ...sandbox('one'),
+      routes: ports.map((port) => ({ port })),
+      domain: (port: number) => `https://p${port}.vercel.run`,
+    });
+    sdk.Sandbox.get
+      .mockResolvedValueOnce(showing(3000, 4173))
+      .mockResolvedValueOnce(showing(3000))
+      .mockResolvedValue(showing());
+    await expect(machine.setPorts([])).resolves.toBeUndefined();
+    expect(pauses).toHaveLength(2);
+    // It is not waited for without end.
+    pauses.length = 0;
+    sdk.Sandbox.get.mockResolvedValue(showing(3000));
+    await expect(machine.setPorts([])).rejects.toThrow(/did not change/u);
+    const waited = pauses.reduce((sum, ms) => sum + ms, 0);
+    expect(waited).toBeGreaterThanOrEqual(3_000);
+    expect(waited).toBeLessThanOrEqual(6_000);
   });
 
   it('reads no more of a file than it is allowed to', async () => {

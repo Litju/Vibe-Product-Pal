@@ -663,6 +663,93 @@ describe('the app of a project on several server instances', () => {
     }
   });
 
+  const prepare = async () => {
+    const all = await setup();
+    await all.here.editWorkingTree({
+      sandbox: all.sandbox,
+      ...revision,
+      edits: [{ path: 'src/New.tsx', expectedSha256: null, content: 'export {};' }],
+    });
+    return all;
+  };
+
+  it('says what was lost when a start is stopped and its cleanup ends the sandbox', async () => {
+    const { here, start, machine } = await prepare();
+    let installing!: () => void;
+    const reached = new Promise<void>((resolve) => (installing = resolve));
+    machine.onRun = ({ args, signal }) => {
+      if (args[0] !== 'install') return;
+      installing();
+      machine.portsFixed = true;
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+      );
+    };
+    const starting = expect(start()).rejects.toThrow(
+      /stopped while it was starting.*whole sandbox was ended, with any prepared change/u,
+    );
+    await reached;
+    await here.stopApps('project-stop');
+    await starting;
+    expect(machine.stopped).toBe(true);
+    expect(await here.discardedChanges('project-stop')).toBe(true);
+  });
+
+  it('says what was lost when a start fails and its cleanup ends the sandbox', async () => {
+    const { here, start, machine } = await prepare();
+    machine.onRun = ({ args }) => {
+      if (args[0] !== 'install') return;
+      machine.portsFixed = true;
+      throw new Error('The registry did not answer.');
+    };
+    await expect(start()).rejects.toThrow(
+      /registry did not answer.*whole sandbox was ended, with any prepared change/u,
+    );
+    expect(await here.discardedChanges('project-stop')).toBe(true);
+    // A cleanup that costs nothing says nothing.
+    const fine = await prepare();
+    fine.machine.onRun = ({ args }) => {
+      if (args[0] === 'install') throw new Error('The registry did not answer.');
+    };
+    await expect(fine.start()).rejects.toThrow(/did not answer\.$/u);
+    expect(await fine.here.discardedChanges('project-stop')).toBe(false);
+  });
+
+  it.each(['opens', 'closes'])(
+    'does not bring addresses back that a stop took away while a check %s its own',
+    async (moment) => {
+      const { here, there, sandbox, start, machine } = await setup();
+      await start();
+      if (moment === 'opens') machine.open = [3000, 4173];
+      const setPorts = machine.setPorts.bind(machine);
+      let interfere = moment === 'opens';
+      machine.setPorts = async (ports) => {
+        if (interfere) {
+          interfere = false;
+          await there.stopApps('project-stop');
+        }
+        await setPorts(ports);
+      };
+      const target = await here.openAcceptance({ sandbox, ...revision });
+      if (moment === 'opens') expect(machine.open).toEqual([3001]);
+      interfere = moment === 'closes';
+      machine.closed = true;
+      await target.close();
+      expect(machine.open).toEqual([]);
+    },
+  );
+
+  it('leaves the app a person has open its address after a check', async () => {
+    const { here, there, sandbox, start, machine } = await setup();
+    await there.stopApps('project-stop');
+    await start({ askedAt: Date.now() + 1_000 });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const target = await here.openAcceptance({ sandbox, ...revision });
+    machine.closed = true;
+    await target.close();
+    expect(machine.open).toEqual([4173]);
+  });
+
   it('spares the evaluator’s port only while a check uses it', async () => {
     const { here, there, sandbox, start, machine } = await setup();
     const spared = () => {
