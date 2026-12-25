@@ -46,7 +46,7 @@ const personWrites = async (projectId: string, turnId: string) => {
         projectId,
         arena: 'brainstorm',
         actor: 'user',
-        content: Object.values(completeBrief).flat().join('. '),
+        content: `- ${Object.values(completeBrief).flat().join('\n- ')}`,
         status: 'completed',
       }).persistence,
   );

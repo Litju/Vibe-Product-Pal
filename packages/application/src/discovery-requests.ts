@@ -19,7 +19,8 @@ import {
   asksTo,
   doesNotKnow,
   normalizedText,
-  sharesWords,
+  replaces,
+  settles,
   speaksOf,
   stands,
   wordsBehind,
@@ -28,6 +29,7 @@ import {
   type PersonWords,
   type Weakening,
 } from './person-words';
+import { questionFor } from './said';
 
 /** The names Product Pal uses for the eight brief lines. */
 export const BRIEF_FIELD_IDS: Readonly<Record<string, (typeof BRIEF_LINE_IDS)[number]>> = {
@@ -306,7 +308,7 @@ export const planDiscoveryChanges = (
     } else {
       if (said !== undefined && found === null && !byPerson)
         notes.push(
-          `"${text}" is kept as your proposal: "${said}" is not something the person wrote that says exactly this. Show them the text and ask, then confirm it.`,
+          `"${text}" is kept as your proposal: "${said}" is not a whole sentence of theirs that says exactly this. That is fine. To make it theirs, ask: ${questionFor('keep', [text])}`,
         );
       const reason =
         discoveryFieldsFor(entry.kind).includes('reason') && content.reason === undefined
@@ -352,7 +354,7 @@ export const planDiscoveryChanges = (
         problems.push(`"${entry.id}" is not written yet, so there is nothing to confirm.`);
       else if (!byPerson && (found === null || !stands(context.person, found, value)))
         problems.push(
-          `To confirm "${entry.id}", show the person exactly this text: "${value}". When they say yes to it, put their exact words of agreement from their latest message in "said".`,
+          `To confirm "${entry.id}", ask exactly this, as your only question: ${questionFor('keep', [value])} When they say yes, put that answer in "said".`,
         );
       else confirmedLines.push({ id, stamp: stamp('user', why, found) });
       continue;
@@ -378,9 +380,7 @@ export const planDiscoveryChanges = (
       (found !== null &&
         (text === undefined
           ? weaker.length > 0 || speaksOf(found, item.content.text)
-          : stands(context.person, found, text, [item.content.text]) &&
-            // Repeating it is no change, and words about something else are none either.
-            sharesWords(found.message, text)) &&
+          : replaces(context.person, found, item.content.text, text)) &&
         // Less of what they asked for takes words that ask for less, not only words about it.
         weaker.every((how) => asksTo(context.person, found, item.content.text, how)) &&
         (entry.detail === undefined || stands(context.person, found, entry.detail)));
@@ -395,7 +395,7 @@ export const planDiscoveryChanges = (
         problems.push(
           early
             ? `The person has not seen ${id} yet. Show it to them and confirm it after they answer.`
-            : `To confirm ${id}, show the person exactly this text: "${item.content.text}". When they say yes to it, put their exact words of agreement in "said".`,
+            : `To confirm ${id}, ask exactly this, as your only question: ${questionFor('keep', [item.content.text])} Several items can stand in one list below "Shall I put these in the plan?". When they say yes, put that answer in "said".`,
         );
       else changes.push({ type: 'confirm', id, stamp: stamp('user', why, found) });
       continue;
@@ -412,12 +412,13 @@ export const planDiscoveryChanges = (
         !byPerson &&
         (found === null ||
           doesNotKnow(found.quote) ||
-          !stands(context.person, found, resolution, [item.content.text]))
+          doesNotKnow(resolution) ||
+          !settles(context.person, found, item.content.text, resolution))
       )
         problems.push(
           said !== undefined && doesNotKnow(said)
             ? `The person does not know the answer to ${id}. Leave it open and add an assumption that links ${id}.`
-            : `Only the person can settle ${id}, and in "resolution" stands what they said. Write it in their own words, or show them your wording and ask. Then put their words in "said".`,
+            : `Only the person can settle ${id}, and in "resolution" stands what they said. Write a whole sentence of theirs, or ask exactly this, as your only question: ${questionFor('settle', [item.content.text, resolution])} Then put their answer in "said".`,
         );
       else
         changes.push({
@@ -430,7 +431,13 @@ export const planDiscoveryChanges = (
     }
     if (owned && !proven) {
       problems.push(
-        `The person said ${id}: "${item.content.text}". Only they can change it. Use their own words from a later message that ask for this change, or ask them: "Shall I ${entry.action === 'remove' ? 'remove' : 'change'} this: ${text ?? item.content.text}?"`,
+        `The person said ${id}: "${item.content.text}". Only they can change it. They can do so in the plan themselves, or you ask exactly this, as your only question: ${
+          text !== undefined
+            ? questionFor('change', [item.content.text, text])
+            : weaker[0] !== undefined
+              ? questionFor(weaker[0], [item.content.text])
+              : `what should change in ${id}?`
+        } When they say yes, put that answer in "said".`,
       );
       continue;
     }

@@ -194,7 +194,7 @@ describe('an ambiguous idea', () => {
       ['question-001', 'your proposal, not confirmed'],
     ]);
     // The invented quote is caught and said out loud.
-    expect(first.notes?.join(' ')).toContain('is not something the person wrote');
+    expect(first.notes?.join(' ')).toContain('is not a whole sentence of theirs');
     await talk.pal('Would a noticeboard help, or a shared tool shed? What goes wrong today?');
 
     await talk.person('The shared tool shed. A noticeboard is what we have and nobody reads it.');
@@ -344,7 +344,7 @@ describe('a contradiction half way', () => {
           {
             kind: 'requirement',
             key: 'shared',
-            text: 'No accounts: one shared phone',
+            text: 'No accounts, everyone shares one phone',
             said: 'No accounts, everyone shares one phone',
           },
           {
@@ -380,21 +380,35 @@ describe('a contradiction half way', () => {
     });
     await talk.pal('Private notes need accounts. Shared notes, or accounts?');
 
-    await talk.person('Then the notes are shared, forget the private notes');
-    const settled = succeed(
+    await talk.person('Forget the private notes. Then the notes are shared.');
+    succeed(
       await talk.tool('brainstorm_revise', {
         changes: [
           {
             id: 'conflict-001',
             action: 'resolve',
-            resolution: 'Notes are shared, no accounts',
+            resolution: 'The notes are shared',
             said: 'the notes are shared',
           },
+        ],
+      }),
+    );
+    // Clear for a person, and still not the item in full. The refusal names the one question.
+    const refused = await talk.tool('brainstorm_revise', {
+      changes: [{ id: 'req-003', action: 'remove', said: 'Forget the private notes' }],
+    });
+    const question = 'Shall I remove this from the plan: "Each volunteer keeps private notes"?';
+    expect(refused.message).toContain(question);
+    await talk.pal(question);
+    await talk.person('Yes, remove it');
+    const settled = succeed(
+      await talk.tool('brainstorm_revise', {
+        changes: [
           {
             id: 'req-003',
             action: 'remove',
             why: 'Private notes would need accounts',
-            said: 'forget the private notes',
+            said: 'Yes, remove it',
           },
         ],
       }),
@@ -430,7 +444,7 @@ describe('a smaller first version', () => {
     );
     await talk.pal('I would start with lending. Reminders later, and no report?');
 
-    await talk.person('Yes, reminders later. Drop the report from this for good.');
+    await talk.person('Yes, reminders later. Drop the yearly report.');
     succeed(
       await talk.tool('brainstorm_revise', {
         changes: [
@@ -441,7 +455,7 @@ describe('a smaller first version', () => {
             why: 'Lending comes first',
             said: 'reminders later',
           },
-          { id: 'req-003', action: 'revise', scope: 'out', said: 'Drop the report' },
+          { id: 'req-003', action: 'revise', scope: 'out', said: 'Drop the yearly report' },
         ],
       }),
     );
@@ -491,10 +505,7 @@ describe('a requirement revised after Structure was accepted', () => {
     const before = await talk.project();
     expect(currentAcceptedSnapshot(before, 'System')).not.toBeNull();
 
-    await talk.person(
-      'One change: we write down who borrows a tool and for at most 14 days',
-      'Design',
-    );
+    await talk.person('Record who borrows a tool, for at most 14 days', 'Design');
     const { canonicalRevision } = succeed(
       await talk.tool('inspect_workspace', { arena: 'Brainstorm' }),
     );
@@ -612,7 +623,7 @@ describe('a person who does not know', () => {
       await talk.tool('brainstorm_update', {
         changes: {
           productDirection: 'A tool library desk',
-          problem: 'Nobody knows who has what tool',
+          problem: 'Write down who borrows a tool',
           successCriteria: 'Ninety percent retention',
         },
         suggested: ['successCriteria'],
@@ -664,15 +675,15 @@ describe('a person who does not know', () => {
     expect((await status('problem'))?.value).toBe('Volunteers lose track of tools');
 
     await talk.pal('Any you like.');
-    await talk.person('Actually, neighbours keep drills for months');
+    await talk.person('Volunteers lose track of drills');
     succeed(
       await talk.tool('brainstorm_update', {
-        changes: { problem: 'Neighbours keep drills for months' },
+        changes: { problem: 'Volunteers lose track of drills' },
       }),
     );
     expect(await status('problem')).toMatchObject({
       status: 'Confirmed',
-      value: 'Neighbours keep drills for months',
+      value: 'Volunteers lose track of drills',
     });
   });
 
@@ -692,7 +703,7 @@ describe('a person who does not know', () => {
       ).decisions.find(({ id }) => id === 'value-proposition')?.status;
     // Nothing the person wrote says anything like it, so it is not theirs.
     expect(await status()).toBe('Proposed');
-    await talk.pal('The value would be: peace of mind at a glance. Is that right?');
+    await talk.pal('Shall I put this in the plan: "Peace of mind at a glance"?');
 
     await talk.person('Hmm, let me think');
     expect(
@@ -701,8 +712,8 @@ describe('a person who does not know', () => {
           changes: [{ id: 'valueProposition', action: 'confirm', said: 'yes, that is right' }],
         })
       ).message,
-    ).toContain('exact words of agreement from their latest message');
-    await talk.pal('Take your time. My proposal was: peace of mind at a glance.');
+    ).toContain('Shall I put this in the plan: "Peace of mind at a glance"?');
+    await talk.pal('Take your time. Shall I put this in the plan: "Peace of mind at a glance"?');
     await talk.person('Yes, that is right');
     succeed(
       await talk.tool('brainstorm_revise', {
@@ -715,7 +726,7 @@ describe('a person who does not know', () => {
   it('takes a yes to a drafted plan as agreement to what the draft said, and no more', async () => {
     const talk = conversation('discovery-draft');
     await talk.person('Something for lending tools');
-    await talk.pal('Draft: volunteers see overdue tools in red. Shall I write that down?');
+    await talk.pal('Shall I put this in the plan?\n- Volunteers see overdue tools in red');
     await talk.person('Yes, that is right. Please write all of that into the plan.');
     const { items } = succeed(
       await talk.tool('brainstorm_record', {

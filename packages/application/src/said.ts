@@ -1,10 +1,11 @@
 /**
  * Whether somebody's words say a text, and nothing but it.
  *
- * Nothing here understands a sentence, so nothing here tries to. A text counts as said when one
- * statement has its words, in their order, and no other word that could change the meaning. Which
- * words cannot is a short list. Every other difference means no, so a paraphrase is not recognised.
- * That is the safe way to be wrong: the text is then shown to the person, who can say yes to it.
+ * Nothing here understands a sentence, so nothing here takes one apart. There are two ways for a
+ * text to be the person's: a whole sentence of theirs is that text, or they gave a plain yes to a
+ * question in a fixed form that shows it word for word. Every other wording is a proposal. That is
+ * the safe way to be wrong, because the plan has buttons to confirm, edit and remove, and Product
+ * Pal is told the exact question to ask.
  */
 const NUMBERS = new Map(
   [
@@ -39,286 +40,352 @@ const spelledOut = (text: string): string =>
     .replace(/(?<=\d)[ ,.'](?=\d{3}(?!\d))/gu, '')
     .replace(/(?<=\d),(?=\d)/gu, '.');
 
-/** Words, numbers with their decimals, and single signs of writing without spaces. */
+/** Words, numbers with their decimals, signs that carry meaning, and writing without spaces. */
 export const tokensOf = (text: string): readonly string[] =>
   (
     spelledOut(text)
       .normalize('NFD')
       .replace(/\p{M}/gu, '')
       .match(
-        /\d+(?:\.\d+)?|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]|[\p{L}\p{N}]+/gu,
+        /\d+(?:\.\d+)?|[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]|[\p{L}\p{N}]+|[%<>≤≥=+]|\p{Sc}|(?<![\p{L}\p{N}])-(?=\d)|(?<=\d)[/:](?=\d)/gu,
       ) ?? []
   ).map((word) => NUMBERS.get(word) ?? word.replace(/^0+(?=\d)/u, ''));
 
-/** One form for "loan" and "loans", "lend" and "lending". Too short a rest is left alone. */
-const root = (word: string): string => {
-  if (/\d/u.test(word)) return word;
-  const cut = word.replace(/(?<=\p{L}{3})(?:ing|ed|es|s)$/u, '');
-  return cut.replace(/(?<=\p{L}{3})e$/u, '');
-};
-export const same = (left: string, right: string): boolean => root(left) === root(right);
-const has = (list: readonly string[], word: string): boolean =>
-  list.some((entry) => same(entry, word));
+const wordsOf = (text: string): string => tokensOf(text).join(' ');
+const words = (list: string): ReadonlySet<string> => new Set(list.split(/\s+/u).filter(Boolean));
 
-const list = (words: string): ReadonlySet<string> => new Set(words.split(/\s+/u).filter(Boolean));
-/** An item may add these to what was said. */
-const ARTICLES = list('a an the of el la los las un una unos unas lo de');
-/** What was said may have these besides the item: they say how, and never whether or which. */
-const FILLER = new Set([
-  ...ARTICLES,
-  ...list(`i we you they it our my your us me them he she
-    please so then well just really very also too and that this these those there here ones one
-    want wants wanted need needs would like should must will shall can could may have has had
-    be is are was were do does app system actually yes ok okay hello hi thanks to of in for
-    nos nosotros yo tu usted ustedes ellos ellas mi tu su sus nuestro nuestra por favor pues
-    entonces bueno tambien y que esto eso hay ya queremos quiero necesitamos necesito debe deben
-    puede pueden es son ser si hola gracias de en para al del se`),
-]);
-/** "Make it 14 days" changes what is on record already. */
-const CHANGES = list(`make change set now instead better rather
-  cambia cambialo pon ponlo hazlo ahora mejor`);
-/** A statement with one of these is taken whole or not at all, at least from there on. */
-const TURNS = list(`no not never none neither nor without except unless only avoid hate stop against
-  dislike refuse forbid forbidden prohibit prohibited ban banned bad if when until maybe perhaps
-  nunca jamas tampoco ni ningun ninguna ninguno sin salvo excepto solo solamente evitar evita odio
-  prohibir prohibido prohibidos prohibida prohibidas nobody nadie cuando hasta quizas`);
+const ARTICLES = words('a an the el la los las');
+const plain = (tokens: string): string =>
+  tokens
+    .split(' ')
+    .filter((word) => !ARTICLES.has(word))
+    .join(' ');
 
-/** Sentences, and the halves around a "but". A "no" or "yes" that opens an answer stands alone. */
-export const statementsIn = (text: string): readonly string[] =>
-  text
-    .split(/(?<=\?)|[.!;:](?=\s|$)|\n+|\b(?:but|pero|sino)\b/iu)
-    .map((part) =>
-      part
-        .replace(/^[\s¿¡*\-–•]*(?:(?:no|nope|yes|yep|ok|okay|si|sí|vale)\s*[,–—]\s*)?/iu, '')
-        .trim(),
-    )
-    .filter((part) => /[\p{L}\p{N}]/u.test(part));
+/** What may stand before a wish without changing it: "we need", "the app should". */
+const GREETING =
+  /^(?:(?:so|and|also|well|then|ok|okay|yes|please|hello|hi|y|tambien|entonces|pues|hola|por favor) )+/u;
+const WISH =
+  /^(?:(?:we|i) (?:also )?(?:need|want|would like|d like|must have|should have) |(?:the )?(?:app|system) (?:should|must) |there (?:should|must) be |(?:tambien )?(?:necesitamos|necesito|queremos|quiero|quisieramos|quisiera) (?:que )?|(?:we|i) )/u;
+const CLOSING = /(?: (?:please|thanks|thank you|too|also|por favor|gracias|tambien))+$/u;
 
-/** The statement, and its parts. With a word that governs others, only the part that has it. */
-const readings = (statement: string): readonly (readonly string[])[] => {
-  const whole = tokensOf(statement);
-  const parts = statement.split(/,\s+|\s+(?:and|y|e)\s+/iu).map(tokensOf);
-  if (parts.length === 1) return [whole];
-  const turn = parts.findIndex((part) => part.some((word) => TURNS.has(word)));
-  // "Only on Sundays" at the end limits what stands before it, and "no fees, deposits" what follows.
-  const free = turn < 0 ? parts : [parts[turn]!];
-  return [whole, ...free];
-};
+/** A sentence that asks, also without its question mark. */
+const ASKS = words(`do does did should shall can could would will may might is are was were has have
+  what how who which why when where if whether que como quien cual cuanto cuando donde podemos
+  puedo podria deberia deberiamos debemos si`);
+/** A sentence that opens with one of these may take back, or limit, the one before it. */
+const TAKES_BACK = words(`no not nope nah never actually just kidding joking scrap forget wait wrong
+  sorry instead nevermind except unless but only however though although if when until maybe perhaps
+  or later cancel drop remove ignore false lol jk hmm mejor pero salvo excepto solo
+  solamente nunca espera perdon olvida olvidalo broma si cuando hasta quizas aunque o y tampoco`);
+/** Anywhere in a later message, these may be about anything said before. */
+const CHANGES_MIND = words(`no not never actually scrap forget wait wrong instead nevermind except
+  unless only but cancel drop remove ignore change make kidding mind longer less more mejor pero
+  salvo solo nunca olvida olvidalo cambia cambialo quita ponlo broma`);
 
-/** All the words of the item in this order, and besides them only words that change nothing. */
-const matches = (
-  spoken: readonly string[],
-  item: readonly string[],
-  known: readonly string[],
-): boolean => {
-  const passes = (word: string): boolean =>
-    FILLER.has(word) || (known.length > 0 && CHANGES.has(word));
-  let at = 0;
-  let found = 0;
-  for (const word of item) {
-    const next = spoken.findIndex((candidate, index) => index >= at && same(candidate, word));
-    if (next < 0) {
-      if (ARTICLES.has(word) || has(known, word)) continue;
-      return false;
+const BULLET = /^\s*(?:[-*•–]|\d+[.)])\s+/u;
+/** Headings under which a list is what they want. */
+const WANTED =
+  /^(?:(?:we|i) (?:need|want|would like|must have)|(?:the )?(?:app|system) (?:should|must)(?: have)?|(?:the )?(?:requirements|features|must haves)|necesitamos|necesito|queremos|quiero|(?:los )?requisitos)$/u;
+
+interface Statement {
+  readonly text: string;
+  /** Stands under a line that may govern it, such as "Not needed:". */
+  readonly governed: boolean;
+  readonly bullet: boolean;
+}
+
+/** Sentences and list entries. Commas, colons and "but" never end one. */
+const statementsIn = (message: string): readonly Statement[] => {
+  // A line that goes on in lower case is the same sentence.
+  const lines = message
+    .replace(/([^\s.!?:;])[ \t]*\n(?!\s*(?:[-*•–]|\d+[.)])\s)[ \t]*(?=\p{Ll})/gu, '$1 ')
+    .split('\n');
+  const found: Statement[] = [];
+  let head: string | null = null;
+  let under = false;
+  for (const line of lines) {
+    if (line.trim() === '') {
+      if (under) head = null;
+      continue;
     }
-    if (!spoken.slice(at, next).every(passes)) return false;
-    if (!FILLER.has(word)) found += 1;
-    at = next + 1;
+    const bullet = BULLET.test(line);
+    const governs = head !== null && !WANTED.test(wordsOf(head));
+    const governed = head !== null && (bullet || !/[.!?]\s*$/u.test(head)) && governs;
+    if (head !== null) under = true;
+    for (const text of line.replace(BULLET, '').split(/(?<=[.!?])\s+/u))
+      if (/[\p{L}\p{N}]/u.test(text)) found.push({ text: text.trim(), governed, bullet });
+    if (!bullet && !governed) {
+      head = line;
+      under = false;
+    }
   }
-  return found > 0 && spoken.slice(at).every(passes);
+  return found;
 };
-const isQuestion = (statement: string): boolean => /\?\s*$/u.test(statement);
 
-/** Whether one message says one part of a text. A question asserts nothing. */
-const states = (message: string, part: string, known: readonly string[], asked: boolean) =>
-  statementsIn(message)
-    .filter((statement) => asked || !isQuestion(statement))
-    .some((statement) =>
-      readings(statement).some((spoken) => matches(spoken, tokensOf(part), known)),
-    );
+const isQuestion = (text: string): boolean =>
+  /\?/u.test(text) || ASKS.has(wordsOf(text).replace(GREETING, '').split(' ')[0]!);
+
+/** The sentences of a message that assert something and are not taken back by the next one. */
+const assertionsIn = (message: string): readonly { words: string; bare: string }[] => {
+  const all = statementsIn(message);
+  return all.flatMap(({ text, governed, bullet }, index) => {
+    const next = all[index + 1];
+    if (governed || isQuestion(text) || /:\s*$/u.test(text)) return [];
+    if (next !== undefined) {
+      const after = tokensOf(next.text.replace(/^(?:and|y)\s+/iu, ''));
+      // "No accounts" as an entry of the same list is an entry. "No" alone is not.
+      const entry = bullet && next.bullet && after.length > 2;
+      if (!entry && TAKES_BACK.has(after[0] ?? '')) return [];
+    }
+    const spoken = wordsOf(text).replace(GREETING, '').replace(CLOSING, '');
+    const bare = spoken.replace(WISH, '');
+    // "I tell you what I hate. Online payments." Two words after a sentence say nothing alone.
+    if (index > 0 && !bullet && bare === spoken && spoken.split(' ').length < 3) return [];
+    return [{ words: spoken, bare }];
+  });
+};
+
+const saysText = (message: string, text: string): boolean => {
+  const wanted = plain(wordsOf(text));
+  return (
+    wanted !== '' &&
+    assertionsIn(message).some(({ words: spoken, bare }) =>
+      // "We want members to pay" is "members pay".
+      [spoken, bare, ...(bare === spoken ? [] : [bare.replace(/^((?:\S+ ){0,3})to /u, '$1')])].some(
+        (form) => plain(form) === wanted,
+      ),
+    )
+  );
+};
+
+/** One form for "loan" and "loans". Short words are left alone: "notes" is not "not". */
+const root = (word: string): string =>
+  word.length < 5 || /\d/u.test(word) ? word : word.replace(/(?:es|s|e)$/u, '');
+const NO_SUBJECT =
+  words(`a an the of to in on at by for from with and or we i you they it he she our
+  my your us me them this that these those there here is are was were be been do does did can could
+  will would shall should may might must have has had need want like so then well just very really
+  also too please thanks yes no not ok okay know think see mean guess honestly app system make
+  el la los las lo un una de del al en por para con y o que se es son su sus mi nos si no como mas
+  saber creo quiero queremos necesitamos puede pueden debe deben`);
+/** Content words two texts share, whatever their order. */
+export const inCommon = (left: string, right: string): number => {
+  const other = new Set(tokensOf(right).map(root));
+  return new Set(
+    tokensOf(left)
+      .filter((word) => !NO_SUBJECT.has(word))
+      .map(root)
+      .filter((word) => other.has(word)),
+  ).size;
+};
 
 export interface Spoken {
   /** The message the claim is about, and what the same person wrote before and after it. */
   readonly about: string;
   readonly before?: readonly string[];
   readonly after?: readonly string[];
-  /** Texts that need no proof: the item as it stands, or the question that was answered. */
-  readonly known?: readonly string[];
-  /** Read questions too. Only for a message that was shown to the person, who then said yes. */
-  readonly asked?: boolean;
 }
 
-/** Words that make no subject: "I don't know" is not about "nobody knows who has the drill". */
-const NO_SUBJECT = list('know think see mean guess honestly se saber creo');
-/** Content words two texts share, whatever their order. */
-export const inCommon = (left: string, right: string): number => {
-  const other = tokensOf(right);
-  return [...new Set(tokensOf(left))].filter(
-    (word) => !FILLER.has(word) && !has([...NO_SUBJECT], word) && has(other, word),
-  ).length;
-};
+/** Whether a later message leaves this sentence as it was. */
+const leaves = (message: string, part: string): boolean =>
+  saysText(message, part) ||
+  (inCommon(message, part) === 0 &&
+    // "I do not know" answers a question and takes nothing back.
+    !wordsOf(message)
+      .replace(/^(?:i do not know|no lo se|no se|not sure)\b/u, '')
+      .split(' ')
+      .some((word) => CHANGES_MIND.has(word)));
 
 /**
- * Whether a text is what the person said. Each part has to be, and at least one in the message the
- * claim is about. A part they came back to later has to be said there too: the last word counts.
+ * Whether a text is what the person said. Each sentence of it has to be a sentence of theirs, at
+ * least one in the message the claim is about, and nothing they wrote later may touch it.
  */
-export const saysAll = (
-  { about, before = [], after = [], known = [], asked = false }: Spoken,
-  text: string,
-): boolean => {
-  const parts = statementsIn(text).flatMap((statement) => {
-    const pieces = statement.split(/,\s+/u);
-    // A part of the item that only names a limit belongs to what stands before it.
-    return pieces.length > 1 && pieces.every((piece) => tokensOf(piece).length > 1)
-      ? pieces
-      : [statement];
-  });
-  const words = known.flatMap(tokensOf).filter((word) => !TURNS.has(word));
-  const isKnown = (part: string) => known.some((entry) => states(entry, part, [], true));
-  const said = (message: string, part: string) => states(message, part, words, asked);
-  const upheld = (part: string, later: readonly string[]) =>
-    later.every((message) => inCommon(message, part) === 0 || said(message, part));
+export const saysAll = ({ about, before = [], after = [] }: Spoken, text: string): boolean => {
+  const messages = [...before, about, ...after];
+  const parts = text.split(/(?<=[.!?])\s+|\n+/u).filter((part) => /[\p{L}\p{N}]/u.test(part));
+  const upheld = (part: string, at: number) =>
+    saysText(messages[at]!, part) &&
+    messages.slice(at + 1).every((message) => leaves(message, part));
   return (
-    parts.some((part) => said(about, part)) &&
-    parts.every(
-      (part) =>
-        (said(about, part) && upheld(part, after)) ||
-        isKnown(part) ||
-        before.some(
-          (message, index) =>
-            said(message, part) && upheld(part, [...before.slice(index + 1), about, ...after]),
-        ),
-    )
+    parts.some((part) => upheld(part, before.length)) &&
+    parts.every((part) => messages.some((_message, at) => at <= before.length && upheld(part, at)))
   );
 };
-
-const AGREEMENT = list(`yes yeah yep yup ok okay right correct exactly agreed agree sure good great
-  perfect fine confirm confirmed confirms approve approved happy looks look sounds
-  si vale claro correcto exacto exactamente perfecto bien confirmo confirmado acuerdo adelante
-  dale genial`);
-/** Asking for the next step is part of a yes. */
-const NEXT_STEP = list(`write save add keep put mark go on move next step all everything into plan
-  structure design as it with now at let start build
-  escribe escribelo guarda guardalo anade todo siguiente paso plan estructura diseno ahora`);
-
-/** The questions in a message: with more than one, or with a choice in it, a yes answers none. */
-const offersChoice = (text: string): boolean => {
-  const questions = text.split(/(?<=[.!?])\s+|\n+/u).filter(isQuestion);
-  return (
-    questions.length > 1 ||
-    questions.some((question) =>
-      /(?<!\p{L})(?:or|o|u|which|cual|cuál|cuales|cuáles)(?!\p{L})/iu.test(question),
-    )
-  );
-};
-
-/** Whether a message is a plain yes: nothing in it asks, limits or adds anything. */
-export const isYes = (text: string, answered = ''): boolean => {
-  if (/\?/u.test(text)) return false;
-  const words = tokensOf(text.replace(/\bno (?:problem|worries|hay problema)\b/giu, ' '));
-  const echo = tokensOf(answered);
-  return (
-    words.some((word) => AGREEMENT.has(word)) &&
-    // "Yes, remove them" repeats what was proposed. "Ok, drop the deposit" does not.
-    words.every(
-      (word) => AGREEMENT.has(word) || FILLER.has(word) || NEXT_STEP.has(word) || has(echo, word),
-    ) &&
-    // A "not" is never an echo that agrees.
-    !words.some((word) => TURNS.has(word))
-  );
-};
-
-/** What a yes agrees to: the message before it, without sentences that leave something to choose. */
-export const agreedText = (answered: string): string =>
-  offersChoice(answered)
-    ? ''
-    : answered
-        .split(/(?<=[.!?])\s+|\n+/u)
-        .filter((sentence) => !/(?<!\p{L})(?:or|o|u)(?!\p{L})/iu.test(sentence))
-        .join('\n');
 
 /** What a change does to something they asked for. */
 export type Weakening = 'remove' | 'later' | 'lower';
-const DROP = list(`drop remove delete skip cut scrap forget cancel
-  quita quitar quito quite elimina eliminar elimino elimine olvida olvidar olvide`);
-const bag = (words: string): string => words.split(' ').sort().join(' ');
-const LEFT: Readonly<Record<Weakening, ReadonlySet<string>>> = {
-  remove: new Set(
-    [
-      'no',
-      'without',
-      'sin',
-      'not',
-      'not part',
-      'out scope',
-      'no longer',
-      'not any more',
-      'no necesitamos',
-      'no necesito',
-      'no queremos',
-      'no quiero',
-    ].map(bag),
-  ),
-  later: new Set(
-    [
-      'later',
-      'come later',
-      'wait',
-      'next version',
-      '2 version',
-      'second version',
-      'later version',
-      'not now',
-      'not yet',
-      'postpone',
-      'luego',
-      'despues',
-      'mas adelante',
-      'mas tarde',
-      'aplaza',
-    ].map(bag),
-  ),
-  lower: new Set(
-    [
-      'nice',
-      'only nice',
-      'optional',
-      'less important',
-      'not important',
-      'not urgent',
-      'not essential',
-      'opcional',
-      'menos importante',
-      'no urgente',
-    ].map(bag),
-  ),
-};
-const PASSING =
-  /\b(?:after all|for good|at all|from this|from the app|for the first version|in the first version|del todo|por completo)\b/giu;
-/** Words before the first of these name the thing; those after it say more about it. */
-const BEFORE_DETAILS =
-  /\s(?:before|after|for|that|with|when|of|by|at|from|on|so|which|who|in|para|con|de|que|por|cuando|antes)\s/iu;
+/** What Product Pal can ask in one question. */
+export type Ask = 'keep' | 'change' | 'settle' | Weakening;
 
-const weakens = (part: string, item: string, how: Weakening): boolean => {
-  const spoken = tokensOf(part.replace(PASSING, ' ')).filter(
-    (word) => !FILLER.has(word) || word === 'no',
-  );
-  const things = tokensOf(item).filter((word) => !FILLER.has(word));
-  const head = tokensOf(item.split(BEFORE_DETAILS)[0]!).filter((word) => !FILLER.has(word));
-  const named = head.filter((word) => has(spoken, word)).length;
-  if (named === 0 || (named < 2 && named * 2 < head.length)) return false;
-  const rest = spoken.filter((word) => !has(things, word));
-  // The verb comes first: "members cancel a booking" cancels nothing in the plan.
-  if (how === 'remove' && rest.length === 1 && DROP.has(rest[0]!)) return spoken[0] === rest[0];
-  return LEFT[how].has([...rest].sort().join(' '));
+const MAY = '(?:so |then |ok )?(?:shall|should|may|can) i ';
+/** The whole question besides the texts it shows. A choice or a condition in it does not fit. */
+const QUESTIONS: Readonly<Record<Ask, RegExp>> = {
+  keep: new RegExp(
+    `^(?:${MAY}(?:put|add|keep|record|save|write) (?:this|these|it|them)? ?(?:in|into|to) (?:the|your) (?:plan|brief)|(?:pongo|anado|guardo|apunto) (?:esto|estos|estas) en (?:el|tu) (?:plan|brief))$`,
+    'u',
+  ),
+  remove: new RegExp(
+    `^(?:${MAY}(?:remove|drop|delete) (?:this|these)? ?from (?:the|your) plan|(?:quito|elimino) (?:esto|estos|estas) del plan)$`,
+    'u',
+  ),
+  later: new RegExp(
+    `^(?:${MAY}move (?:this|these)? ?to a later version|(?:dejo|paso) (?:esto|estos|estas) (?:para|a) una version posterior)$`,
+    'u',
+  ),
+  lower: new RegExp(
+    `^(?:${MAY}make (?:this|these)? ?optional|(?:dejo|marco) (?:esto|estos|estas) como opcional(?:es)?)$`,
+    'u',
+  ),
+  change: new RegExp(`^(?:${MAY}change § to §|cambio § por §)$`, 'u'),
+  settle: new RegExp(`^(?:${MAY}settle § with §|resuelvo § con §)$`, 'u'),
 };
+
+/** The question to ask, in the only form a yes is taken for. */
+export const questionFor = (ask: Ask, texts: readonly string[]): string => {
+  const quoted = texts.map((text) => `"${text}"`);
+  if (ask === 'change') return `Shall I change ${quoted.join(' to ')}?`;
+  if (ask === 'settle') return `Shall I settle ${quoted.join(' with ')}?`;
+  const form = {
+    keep: 'Shall I put this in the plan',
+    remove: 'Shall I remove this from the plan',
+    later: 'Shall I move this to a later version',
+    lower: 'Shall I make this optional',
+  }[ask];
+  return texts.length === 1 && !/["“”«»\n]/u.test(texts[0]!)
+    ? `${form}: ${quoted[0]}?`
+    : `${form}?\n${texts.map((text) => `- ${text}`).join('\n')}`;
+};
+
+export interface Asked {
+  readonly ask: Ask;
+  readonly texts: readonly string[];
+}
+
+const shown = (entry: string): string =>
+  entry
+    .replace(BULLET, '')
+    .replace(/^[a-z]+-\d{3}\s*[:—–-]\s*/iu, '')
+    .trim()
+    .replace(/^["“«]([^"“”«»]*)["”»][.,;]?$/u, '$1');
 
 /**
- * Whether these words ask for something to go, to wait or to matter less. A statement that says
- * anything else besides, such as where, for whom or when, asks for something else.
+ * What a message asked, when it asked one thing, in a form above. The texts stand in quotes in the
+ * question, after its colon, or in the list right below it.
  */
-export const asksFor = (text: string, item: string, how: Weakening, asked = false): boolean =>
-  statementsIn(text)
-    .filter((statement) => asked || !isQuestion(statement))
-    .flatMap((statement) => [statement, ...statement.split(/,\s+|\s+(?:and|y)\s+/iu)])
-    .some((part) => weakens(part, item, how));
+export const askedIn = (message: string): Asked | null => {
+  const lines = message.replace(/\*\*|__|`/gu, '').split('\n');
+  const texts: string[] = [];
+  const masked = lines.map((line) =>
+    BULLET.test(line)
+      ? line
+      : line.replace(
+          /["“«]([^"“”«»]+)["”»]/gu,
+          (_all, text: string) => `⟦${texts.push(text) - 1}⟧`,
+        ),
+  );
+  const at = masked.findIndex((line) => line.includes('?'));
+  if (at < 0) return null;
+  let end = at + 1;
+  while (end < lines.length && (lines[end]!.trim() === '' || BULLET.test(lines[end]!))) end += 1;
+  const rest = [...masked.slice(at + 1, end).filter((l) => !BULLET.test(l)), ...masked.slice(end)];
+  // Two questions, or one inside a list above it: nobody can tell which one a yes answers.
+  if (rest.some((line) => line.includes('?')) || masked[at]!.split('?').length !== 2) return null;
+  if (BULLET.test(lines[at]!) || !/\?\s*$/u.test(masked[at]!)) return null;
+  const sentence = masked[at]!.split(/(?<=[.!])\s+/u)
+    .at(-1)!
+    .replace(/^[\s¿]+|\?\s*$/gu, '');
+  const [form, ...inline] = sentence.split(/:\s+/u);
+  const marks = [...sentence.matchAll(/⟦(\d+)⟧/gu)].map(([, index]) => texts[Number(index)]!);
+  const wordsIn = (text: string) =>
+    text.split(/⟦\d+⟧/u).map(wordsOf).join(' § ').replace(/\s+/gu, ' ').trim();
+  const pair = (['change', 'settle'] as const).find((ask) =>
+    QUESTIONS[ask].test(wordsIn(sentence)),
+  );
+  if (pair !== undefined) return { ask: pair, texts: marks };
+  const kind = (['keep', 'remove', 'later', 'lower'] as const).find((ask) =>
+    QUESTIONS[ask].test(wordsIn(form!).replace(/ ?§ ?/u, ' ')),
+  );
+  if (kind === undefined) return null;
+  const listed = lines
+    .slice(at + 1, end)
+    .filter((line) => BULLET.test(line))
+    .map(shown);
+  const after = inline.join(': ');
+  const direct =
+    marks.length > 0
+      ? /^(?:⟦\d+⟧(?:,? and |, )?)*$/u.test(after)
+        ? marks
+        : []
+      : after === ''
+        ? []
+        : [after];
+  if (after !== '' && direct.length === 0) return null;
+  const all = [...direct, ...listed];
+  return all.length === 0 ? null : { ask: kind, texts: all };
+};
+/** Whether two texts are the same but for capitals, signs of punctuation and accents. */
+export const sameText = (left: string, right: string): boolean =>
+  wordsOf(left) !== '' && wordsOf(left) === wordsOf(right);
+
+const YES =
+  /(?<!\S)(?:yes|yeah|yep|yup|y|ok|okay|correct|exactly|agreed|i agree|approved|confirmed|i confirm|perfect|absolutely|definitely|of course|sure(?: thing)?|(?:(?:that|it|this|all)(?: is| s)? |all )?(?:right|correct|fine|good|great|perfect)|(?:that|it|this) (?:works|looks (?:good|great|right|fine))|(?:looks|sounds) (?:good|great|right|fine)(?: to me)?|go ahead|do it|(?:i )?love it|that(?: is| s) it|si|claro(?: que si)?|vale|correcto|exacto|exactamente|perfecto|de acuerdo|asi es|(?:todo |esta )(?:bien|correcto)|adelante|dale|por supuesto|confirmo|confirmado)(?!\S)/gu;
+/** What may come with a yes: thanks, "all of them", and asking for the next step. */
+const WITH_YES =
+  /(?<!\S)(?:please|thanks|thank you|gracias|por favor|and|y|then|now|ahora|all of (?:it|them|that|this)|both|everything|todo|no (?:problem|worries|hay problema)|let s go(?: on)?|(?:go|move) on(?: to the (?:next step|structure|system|design))?|next|(?:write|save|add|put|record|keep) (?:all of )?(?:it|them|that|this|these|everything)(?: (?:in|into|to) the (?:plan|brief))?|guardalo|ponlo|apuntalo)(?!\S)/gu;
+const DOES: Readonly<Record<Ask, RegExp | null>> = {
+  keep: null,
+  change: /(?<!\S)(?:change (?:it|them|that)|cambialo|cambiala)(?!\S)/gu,
+  settle: null,
+  remove:
+    /(?<!\S)(?:(?:remove|drop|delete) (?:it|them|that|this)|quitalos?|quitalas?|eliminalos?)(?!\S)/gu,
+  later: /(?<!\S)(?:move (?:it|them|that)|later is (?:fine|ok|okay|good)|mas adelante)(?!\S)/gu,
+  lower: /(?<!\S)(?:make (?:it|them|that) optional|optional is (?:fine|ok|okay|good))(?!\S)/gu,
+};
+/** Whether a message is a plain yes: when all agreement is taken out, nothing is left. */
+export const isYes = (text: string, ask: Ask = 'keep'): boolean => {
+  if (/\?/u.test(text)) return false;
+  if (/^[\s👍✅👌🏻-🏿\uFE0F]+$/u.test(text) && /[👍✅👌]/u.test(text)) return true;
+  const spoken = wordsOf(text);
+  const doing = DOES[ask] === null ? spoken : spoken.replace(DOES[ask], ' ');
+  const rest = doing
+    .replace(/\bmark (?:it|them|that) (?:as )?confirmed\b/u, ' and ')
+    .replace(YES, ' ');
+  return rest !== doing && rest.replace(WITH_YES, ' ').trim() === '';
+};
+
+const DROP = '(?:drop|remove|delete|skip|cut|forget|quita|elimina|olvida)';
+const BE = '(?:is|are|can be|son|es)';
+/** The few whole sentences that take something away, with the item in full between them. */
+const LESS: Readonly<Record<Weakening, readonly (readonly [string, string])[]>> = {
+  remove: [
+    [`${DROP} `, ''],
+    ['', ` ${BE} not needed`],
+    ['', ` ${BE} no longer needed`],
+    ['', ' no (?:hace falta|hacen falta)'],
+  ],
+  later: [
+    ['(?:postpone|aplaza) ', ''],
+    ['move ', ' to (?:later|a later version)'],
+    ['', ' can (?:come|wait until) later'],
+    ['', ' (?:puede|pueden) (?:esperar|venir despues)'],
+  ],
+  lower: [
+    ['', ` ${BE} optional`],
+    ['', ` ${BE} (?:only )?nice to have`],
+    ['', ` ${BE} opcional(?:es)?`],
+  ],
+};
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
+
+/** Whether a sentence of theirs names the item in full and asks for less of it. */
+export const asksFor = (message: string, item: string, how: Weakening): boolean => {
+  const name = literal(plain(wordsOf(item)));
+  return (
+    name !== '' &&
+    assertionsIn(message).some(({ words: spoken }) =>
+      LESS[how].some(([before, after]) =>
+        new RegExp(`^${before}${name}${after}$`, 'u').test(plain(spoken)),
+      ),
+    )
+  );
+};
