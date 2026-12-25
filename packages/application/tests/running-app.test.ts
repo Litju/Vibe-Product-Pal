@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { context, createFixture, projectId } from './running-app-fixture';
+import { CanonicalProjectService, PrototypeApplicationService } from '../src';
+import { context, createFixture, FakeSandbox, projectId } from './running-app-fixture';
 
 describe('stopping a running app', () => {
   it('stops it after the project moved on to Export, without opening or syncing a sandbox', async () => {
@@ -78,6 +79,64 @@ describe('stopping a running app', () => {
       success: true,
       data: { status: 'unknown', reason: 'The sandbox service did not answer.' },
     });
+  });
+
+  it('tells a start on another server, which had no sandbox yet, about a stop', async () => {
+    const { service, sandbox, repository } = await createFixture();
+    Object.assign(sandbox, { shared: true });
+    const answers: boolean[] = [];
+    const preview = sandbox.preview.bind(sandbox);
+    sandbox.preview = async (input) => {
+      answers.push(await input.stillWanted!());
+      // Another server is asked: it finds nothing to stop, and keeps only the time.
+      const there = new PrototypeApplicationService(
+        new CanonicalProjectService(repository, {
+          now: () => '',
+          createProductPal: () => {
+            throw new Error('not used');
+          },
+        }),
+        Object.assign(new FakeSandbox(), { shared: true }),
+        { now: () => '' },
+      );
+      expect(await there.stopRunningApps(projectId)).toMatchObject({ data: { stopped: 0 } });
+      answers.push(await input.stillWanted!());
+      return preview(input);
+    };
+    const revision = repository.record!.project.revision;
+    await service.previewPrototype({ ...context('start'), action: 'start' });
+    expect(answers).toEqual([true, false]);
+    // It is not a change to the project, so nobody's page falls behind.
+    expect(repository.record!.project.revision).toBe(revision);
+    sandbox.preview = async (input) => {
+      answers.push(await input.stillWanted!());
+      return preview(input);
+    };
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await service.previewPrototype({ ...context('again'), action: 'start' });
+    expect(answers.at(-1)).toBe(true);
+    const wanted = answers.length;
+    sandbox.preview = async (input) => {
+      repository.record = null;
+      answers.push(await input.stillWanted!());
+      return preview(input);
+    };
+    await service.previewPrototype({ ...context('deleted'), action: 'start' });
+    expect(answers.slice(wanted)).toEqual([false]);
+  });
+
+  it('does not call an app stopped when another server could not be told', async () => {
+    const { service, sandbox, repository } = await createFixture();
+    Object.assign(sandbox, { shared: true });
+    repository.persist = async () => ({
+      ok: false,
+      error: { code: 'STORAGE_FAILURE', message: 'away' },
+    });
+    expect(await service.stopRunningApps(projectId)).toMatchObject({
+      success: false,
+      error: { code: 'PERSISTENCE_FAILED' },
+    });
+    expect(sandbox.calls).toContain('stop-apps');
   });
 
   it('ends the sandboxes of a project only once its app has stopped', async () => {

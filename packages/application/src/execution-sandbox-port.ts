@@ -132,6 +132,8 @@ export interface RunningApp {
 }
 
 export interface ExecutionSandboxPort {
+  /** Set when several server processes serve one project, so a stop must be kept for all. */
+  readonly shared?: boolean;
   probe(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
   /** Optional: a one-time setup of this computer, run only when a person asks for it. */
   prepare?(): Promise<{ readonly ok: boolean; readonly backend: string; readonly detail: string }>;
@@ -156,6 +158,8 @@ export interface ExecutionSandboxPort {
     readonly action: 'start' | 'restart' | 'stop';
     /** When the person asked, in milliseconds. A stop that came later wins over this start. */
     readonly askedAt?: number;
+    /** Answers false once a stop that is kept outside every sandbox came after `askedAt`. */
+    readonly stillWanted?: () => Promise<boolean>;
   }): Promise<{
     readonly status: string;
     readonly url?: string;

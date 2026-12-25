@@ -42,6 +42,8 @@ class FakeMachine implements RemoteSandboxMachine {
   public process: { readonly run: string | undefined; answers: boolean } | null = null;
   /** A process that no signal ends. */
   public stuck = false;
+  /** Nothing answers on the evaluator's port any more. */
+  public closed = false;
   /** Called with each command before it runs, so a test can act in the middle of a start. */
   public onRun: (command: Parameters<RemoteSandboxMachine['run']>[0]) => Promise<void> | void =
     () => undefined;
@@ -66,6 +68,7 @@ class FakeMachine implements RemoteSandboxMachine {
     if (this.stopped) throw new RemoteSandboxGoneError();
   }
   private script(source: string): number {
+    if (source.startsWith('const pageIsServed')) return this.closed ? 1 : 0;
     if (source.includes('SIGTERM')) {
       if (this.process === null) return 3;
       if (this.stuck) return 1;
@@ -534,12 +537,86 @@ describe('the app of a project on several server instances', () => {
     expect(name.startsWith(factory.prefixes[0]!)).toBe(true);
   });
 
-  it('says so when an app would not stop, and when it cannot be known what runs', async () => {
-    const { there, start, machine } = await setup();
+  it('ends the whole sandbox when its app cannot be ended, and says so when even that fails', async () => {
+    const { here, there, sandbox, start, machine } = await setup();
     await start();
     machine.stuck = true;
+    machine.stop = async () => undefined;
     await expect(there.stopApps('project-stop')).rejects.toThrow(/did not stop/u);
-    machine.stuck = false;
+    delete (machine as { stop?: unknown }).stop;
+    expect(await there.stopApps('project-stop')).toBe(1);
+    expect(machine.stopped).toBe(true);
+    expect(await here.runningApps('project-stop')).toEqual([]);
+    expect((await here.ensurePrototypeSession(identity)).id).not.toBe(sandbox.id);
+  });
+
+  it('spares the evaluator’s port only while a check uses it', async () => {
+    const { here, there, sandbox, start, machine } = await setup();
+    const spared = () => {
+      const stops = machine.commands.filter(({ args }) => args[1]?.includes('SIGTERM') === true);
+      return stops.at(-1)!.args[1]!.includes("'PORT=3001'");
+    };
+    await start();
+    await there.stopApps('project-stop');
+    expect(spared()).toBe(false);
+    // No app has to run for this: only what is asked of the sandbox matters.
+    machine.onRun = ({ args, detached }) => {
+      if (detached === true) return;
+      if (args[1]?.includes('127.0.0.1:3001') === true) machine.process = null;
+    };
+    const target = await here.openAcceptance({ sandbox, ...revision });
+    await there.stopApps('project-stop');
+    expect(spared()).toBe(true);
+    machine.closed = true;
+    await target.close();
+    await there.stopApps('project-stop');
+    expect(spared()).toBe(false);
+  });
+
+  it('gives up a start when a stop is kept outside, from before the sandbox existed', async () => {
+    const { here, sandbox, machine } = await setup();
+    let wanted = true;
+    machine.onRun = ({ detached }) => {
+      if (detached === true) wanted = false;
+    };
+    await expect(
+      here.preview({ sandbox, ...revision, action: 'start', stillWanted: async () => wanted }),
+    ).rejects.toThrow(/stopped while it was starting/u);
+    expect(machine.process).toBeNull();
+  });
+
+  it('can still be looked at after an edit that was refused or failed', async () => {
+    const { here, sandbox, start, machine } = await setup();
+    await start();
+    const shown = async () => (await here.runningApps('project-stop'))[0]!.sourceFingerprint;
+    const app = source.find(({ path }) => path === 'src/App.tsx')!;
+    const edit = (more: object) =>
+      here.editWorkingTree({
+        sandbox,
+        ...revision,
+        edits: [{ path: app.path, expectedSha256: sha(app.content), content: 'x', ...more }],
+      });
+    await expect(edit({ expectedSha256: sha('older') })).rejects.toThrow(/stale/u);
+    expect(await shown()).toBe(revision.workspaceFingerprint);
+    const writeFiles = machine.writeFiles.bind(machine);
+    machine.writeFiles = async () => {
+      throw new Error('the service did not answer');
+    };
+    await expect(edit({})).rejects.toThrow(/did not answer/u);
+    expect(await shown()).toBe(revision.workspaceFingerprint);
+    // Stopped elsewhere while it is written: the record must not come back.
+    machine.writeFiles = async (entries) => {
+      machine.process = null;
+      await writeFiles(entries);
+    };
+    await edit({});
+    expect(await here.runningApps('project-stop')).toEqual([]);
+    expect(await here.appCrashed('project-stop')).toBe(false);
+  });
+
+  it('says so when it cannot be known what runs', async () => {
+    const { there, start, machine } = await setup();
+    await start();
     machine.process!.answers = false;
     await expect(there.runningApps('project-stop')).rejects.toThrow(/does not answer/u);
     machine.process = null;

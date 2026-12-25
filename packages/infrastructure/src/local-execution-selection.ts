@@ -41,8 +41,11 @@ const failureMessage = (probe: LocalExecutionProbe): string =>
   (probe.detail.startsWith('runtime-image-missing')
     ? 'Apps run in an isolated container, and this computer needs a one-time setup for that first. ' +
       'Open Preview and press "Set up this computer". It downloads about 100 MB. '
-    : 'Apps run in an isolated container, and Docker is not ready on this computer. ' +
-      'Install or start Docker Desktop, then try again. ') +
+    : probe.detail.startsWith('docker-too-old')
+      ? 'Apps run in an isolated container, and Docker on this computer is too old for that. ' +
+        'Update Docker Desktop, or Docker Engine to version 28 or newer, then try again. '
+      : 'Apps run in an isolated container, and Docker is not ready on this computer. ' +
+        'Install or start Docker Desktop, then try again. ') +
   `(Detail: ${probe.detail}) ` +
   `Setting ${TRUSTED_LOCAL_EXECUTION_ENV}=1 runs prototype code WITHOUT containment on this machine; use it only for code you trust.`;
 

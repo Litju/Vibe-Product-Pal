@@ -68,7 +68,7 @@ class FakeEngine implements ContainerRuntime {
     const name = args[args.indexOf('--name') + 1] ?? '';
     switch (args[0]) {
       case 'version':
-        return { stdout: 'linux\n' };
+        return { stdout: 'linux 29.1.0\n' };
       case 'image':
         return this.imageReady ? { stdout: 'sha256:abc\n' } : { exitCode: 1 };
       case 'build':
@@ -123,7 +123,7 @@ const engineWithApp = async (): Promise<FakeEngine> => {
 };
 
 const files: readonly CanonicalSourceFile[] = [
-  { path: 'package.json', content: JSON.stringify({ scripts: { dev: 'vite' } }) },
+  { path: 'package.json', content: JSON.stringify({ scripts: { dev: 'vite', lint: 'x' } }) },
 ];
 const start = async (port: ExecutionSandboxPort, projectId: string, sessionId: string) => {
   const sandbox = await port.ensurePrototypeSession({ projectId, sessionId });
@@ -311,6 +311,39 @@ describe('ending a local app for certain', () => {
     const unused = await engineWithApp();
     await new SelectedLocalExecutionSandboxPort({}, () => unused).close();
     expect(unused.calls).toEqual([]);
+  });
+
+  it('does not let a check that is under way keep the app alive when the program closes', async () => {
+    const { engine, port, sandbox, revision } = await running();
+    engine.endless = 'lint';
+    const checking = port.executeTask({
+      sandbox,
+      ...revision,
+      task: { task: 'package_script', name: 'lint' },
+    });
+    checking.catch(() => undefined);
+    while (!engine.calls.some((args) => args.at(-1) === 'lint'))
+      await new Promise((resolve) => setImmediate(resolve));
+    await port.close();
+    expect(engine.leftovers()).toBe(0);
+    expect((await checking).ok).toBe(false);
+  }, 4_000);
+
+  it('says of a clean room whether it was removed', async () => {
+    const engine = await engineWithApp();
+    const port = new ContainerExecutionSandboxPort(engine);
+    engine.tree = files;
+    const qualify = () =>
+      port.qualifyExport({
+        projectId: 'mine',
+        sessionId: 'person',
+        canonicalRevision: 1,
+        workspaceFingerprint: workspaceFingerprintFor(files),
+        files,
+      });
+    expect((await qualify()).destroyed).toBe(true);
+    engine.stuck = true;
+    expect((await qualify()).destroyed).toBe(false);
   });
 
   it('follows the edits a development server shows, and no edit half made', async () => {

@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, readlink } from 'node:fs/promises';
 import { connect, createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /**
@@ -39,3 +42,72 @@ export const ownerLockIsHeld = (instance: string): Promise<boolean | null> =>
       answer(code === 'ECONNREFUSED' || (code === 'ENOENT' && !isFile) ? false : null);
     });
   });
+
+const short = (value: string): string =>
+  createHash('sha256').update(value).digest('hex').slice(0, 12);
+
+const outputOf = (command: string, args: readonly string[]): Promise<string> =>
+  new Promise((resolve) => {
+    execFile(command, [...args], { timeout: 5_000, windowsHide: true }, (error, stdout) =>
+      resolve(error === null ? stdout.trim() : ''),
+    );
+  });
+
+/**
+ * Where an owner's name can be asked for: `system.machine.boot.network`. On Linux such a name
+ * belongs to one network namespace, so another dev container on the same Docker cannot see it.
+ */
+export const ownerHost = async (): Promise<string> => {
+  const read = (path: string) =>
+    readFile(path, 'utf8').then(
+      (text) => text.trim(),
+      () => '',
+    );
+  if (process.platform === 'linux') {
+    const [machine, boot, network] = await Promise.all([
+      read('/etc/machine-id'),
+      read('/proc/sys/kernel/random/boot_id'),
+      readlink('/proc/self/ns/net').catch(() => ''),
+    ]);
+    return ['linux', machine === '' ? 'none' : short(machine), short(boot), short(network)].join(
+      '.',
+    );
+  }
+  const id =
+    process.platform === 'win32'
+      ? await outputOf('reg', [
+          'query',
+          'HKLM\\SOFTWARE\\Microsoft\\Cryptography',
+          '/v',
+          'MachineGuid',
+        ])
+      : await outputOf('sysctl', ['-n', 'kern.uuid']);
+  return [process.platform, short(`${hostname()} ${id}`), 'any', 'any'].join('.');
+};
+
+/**
+ * Whether an owner on that host is gone, as seen from this one. Null means that it is the same
+ * place, where its name can be asked for. Anywhere else it counts as alive, with one exception:
+ * this very machine before it was started again, where nothing can still run.
+ */
+export const ownerHostIsGone = (
+  owner: string,
+  here: string,
+  dockerHost: string | undefined = process.env.DOCKER_HOST,
+): boolean | null => {
+  if (owner === here) return null;
+  const [system, machine, boot] = owner.split('.');
+  const [hereSystem, hereMachine, hereBoot] = here.split('.');
+  // Machines made from one image can share an id, so a Docker that others may use proves nothing.
+  const local = dockerHost === undefined || dockerHost === '' || dockerHost.startsWith('unix://');
+  return (
+    local &&
+    system === 'linux' &&
+    system === hereSystem &&
+    machine !== undefined &&
+    machine !== 'none' &&
+    machine === hereMachine &&
+    boot !== undefined &&
+    boot !== hereBoot
+  );
+};

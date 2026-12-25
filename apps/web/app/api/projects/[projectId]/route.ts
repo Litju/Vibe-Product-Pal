@@ -96,18 +96,21 @@ export async function DELETE(
   try {
     const refused = await projectDirectoryService.mayDelete(projectId, principal);
     if (refused !== null) return directoryResponse(refused);
-    const ended = await prototypeApplicationServiceForRequest(
+    const prototypes = prototypeApplicationServiceForRequest(
       request.headers.get('x-vercel-oidc-token') ?? undefined,
-    ).removeSandboxes(projectId);
+    );
+    const ended = await prototypes.removeSandboxes(projectId);
     if (!ended.success)
       return serviceFailure(
         `The project was not deleted, because its app could not be stopped. ${ended.error.message}`,
         503,
       );
     const deleted = await projectDirectoryService.delete(projectId, principal);
-    return deleted.ok
-      ? NextResponse.json({ success: true, projectId })
-      : directoryResponse(deleted);
+    if (!deleted.ok) return directoryResponse(deleted);
+    // A command that was already under way may have opened one in between. Nothing can start in
+    // it any more, and it ends by itself, so a failure here does not undo the deletion.
+    await prototypes.removeSandboxes(projectId).catch(() => undefined);
+    return NextResponse.json({ success: true, projectId });
   } catch (error) {
     return serviceFailure(
       error instanceof Error ? error.message : 'The project could not be deleted.',
